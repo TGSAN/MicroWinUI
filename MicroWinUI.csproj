@@ -1,34 +1,66 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
-  <PropertyGroup>
-    <OutputType>WinExe</OutputType>
-    <TargetFramework>net48</TargetFramework>
-    <TargetPlatformVersion>10.0.26100.0</TargetPlatformVersion>
-    <TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
-    <LangVersion>latest</LangVersion>
-    <ApplicationManifest>App.manifest</ApplicationManifest>
-    <UseWindowsForms>true</UseWindowsForms>
-    <!-- Add workaround for WinRT support in the old .NET SDK -->
-    <SupportedOSPlatformVersion>$(TargetPlatformMinVersion)</SupportedOSPlatformVersion>
-    <PlatformTarget>x64</PlatformTarget>
-    <RuntimeIdentifier>win10-x64</RuntimeIdentifier>
-    <MileXamlNoSunValleyXamlStyle>false</MileXamlNoSunValleyXamlStyle>
-    <Platforms>x64</Platforms>
-  </PropertyGroup>
-  
-  <ItemGroup>
-    <PackageReference Include="Mile.Xaml" Version="2.5.1250" />
-    <PackageReference Include="System.Numerics.Vectors" Version="4.6.1" />
-    <PackageReference Include="Win2D.uwp" Version="1.28.2" GeneratePathProperty="true" />
-    <PackageReference Include="Microsoft.VCRTForwarders.140" Version="1.0.7" GeneratePathProperty="true" ExcludeAssets="all" />
-  </ItemGroup>
+	<PropertyGroup>
+		<OutputType>WinExe</OutputType>
+		<TargetFramework>net48</TargetFramework>
+		<TargetPlatformVersion>10.0.26100.0</TargetPlatformVersion>
+		<TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+		<LangVersion>latest</LangVersion>
+		<ApplicationManifest>App.manifest</ApplicationManifest>
+		<UseWindowsForms>true</UseWindowsForms>
+		<!-- Add workaround for WinRT support in the old .NET SDK -->
+		<SupportedOSPlatformVersion>$(TargetPlatformMinVersion)</SupportedOSPlatformVersion>
+		<PlatformTarget>x64</PlatformTarget>
+		<RuntimeIdentifier>win10-x64</RuntimeIdentifier>
+		<MileXamlNoSunValleyXamlStyle>false</MileXamlNoSunValleyXamlStyle>
+		<MileXamlManagedNoNativeBackend>true</MileXamlManagedNoNativeBackend>
+		<Platforms>x64</Platforms>
+		<DisableEmbeddedXbf>false</DisableEmbeddedXbf>
+		<GenerateLibraryLayout>true</GenerateLibraryLayout>
+	</PropertyGroup>
 
-  <Target Name="CopyWin2DAssets" AfterTargets="Build">
-    <Copy SourceFiles="$(PkgWin2D_uwp)\runtimes\win-x64\native\Microsoft.Graphics.Canvas.dll" DestinationFolder="$(OutDir)" />
-    <!-- 手动复制 VCRT Forwarders，Win2D UWP 依赖这些 _app.dll -->
-    <Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\msvcp140_app.dll" DestinationFolder="$(OutDir)" />
-    <Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\vcruntime140_app.dll" DestinationFolder="$(OutDir)" />
-    <Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\vcruntime140_1_app.dll" DestinationFolder="$(OutDir)" />
-  </Target>
+	<ItemGroup>
+		<PackageReference Include="Costura.Fody" Version="3.3.3" />
+		<PackageReference Include="Mile.Xaml" Version="2.5.1250" />
+		<PackageReference Include="System.Numerics.Vectors" Version="4.6.1" />
+		<PackageReference Include="Win2D.uwp" Version="1.28.2" GeneratePathProperty="true" />
+		<PackageReference Include="Microsoft.VCRTForwarders.140" Version="1.0.7" GeneratePathProperty="true" ExcludeAssets="all" />
+	</ItemGroup>
+
+	<Target Name="EmbedMileXamlStyles" BeforeTargets="ResolveReferences">
+		<ItemGroup>
+			<_MileXamlStyleItem Include="@(ReferenceCopyLocalPaths)" Condition="'%(Filename)%(Extension)' == 'Mile.Xaml.Styles.SunValley.xbf'" />
+
+			<!-- 从复制列表中移除 xbf -->
+			<ReferenceCopyLocalPaths Remove="@(_MileXamlStyleItem)" />
+
+			<!-- xbf 添加到嵌入列表 -->
+			<_EmbedFile Include="@(_MileXamlStyleItem)">
+				<TargetPath>Mile.Xaml.Styles.SunValley.xbf</TargetPath>
+				<!-- 手动指定 OutputGroup 元数据来 Hack 构建脚本防止报错 -->
+				<OutputGroup>EmbedOutputGroupForPackaging</OutputGroup>
+				<ProjectName>$(ProjectName)</ProjectName>
+			</_EmbedFile>
+		</ItemGroup>
+	</Target>
+
+	<Target Name="RenameOutputPri" AfterTargets="Build">
+		<PropertyGroup>
+			<_OldFile>$(TargetDir)$(TargetName).pri</_OldFile>
+			<_NewFile>$(TargetDir)resources.pri</_NewFile>
+		</PropertyGroup>
+
+		<Message Importance="high" Text="正在重命名输出文件: $(TargetName).pri -&gt; resources.pri" />
+
+		<Move SourceFiles="$(_OldFile)" DestinationFiles="$(_NewFile)" OverwriteReadOnlyFiles="true" />
+	</Target>
+
+	<Target Name="CopyWin2DAssets" AfterTargets="Build">
+		<Copy SourceFiles="$(PkgWin2D_uwp)\runtimes\win-x64\native\Microsoft.Graphics.Canvas.dll" DestinationFolder="$(OutDir)" />
+		<!-- 手动复制 VCRT Forwarders，Win2D UWP 依赖这些 _app.dll -->
+		<Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\msvcp140_app.dll" DestinationFolder="$(OutDir)" />
+		<Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\vcruntime140_app.dll" DestinationFolder="$(OutDir)" />
+		<Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\vcruntime140_1_app.dll" DestinationFolder="$(OutDir)" />
+	</Target>
 
 </Project>
