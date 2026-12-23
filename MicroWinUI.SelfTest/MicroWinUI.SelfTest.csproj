@@ -1,0 +1,39 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+	<PropertyGroup>
+		<OutputType>Exe</OutputType>
+		<TargetFramework>net48</TargetFramework>
+		<TargetPlatformVersion>10.0.26100.0</TargetPlatformVersion>
+		<TargetPlatformMinVersion>10.0.19041.0</TargetPlatformMinVersion>
+		<SupportedOSPlatformVersion>$(TargetPlatformMinVersion)</SupportedOSPlatformVersion>
+		<LangVersion>latest</LangVersion>
+		<PlatformTarget>x64</PlatformTarget>
+		<RuntimeIdentifier>win10-x64</RuntimeIdentifier>
+		<Platforms>x64</Platforms>
+		<ApplicationManifest>..\App.manifest</ApplicationManifest>
+	</PropertyGroup>
+
+	<ItemGroup>
+		<PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.19041.1" />
+		<PackageReference Include="System.Runtime.WindowsRuntime" Version="4.6.0" />
+		<PackageReference Include="System.Runtime.WindowsRuntime.UI.Xaml" Version="4.6.0" />
+		<PackageReference Include="System.Numerics.Vectors" Version="4.6.1" />
+		<PackageReference Include="Win2D.uwp" Version="1.28.2" GeneratePathProperty="true" />
+		<PackageReference Include="Microsoft.VCRTForwarders.140" Version="1.0.7" GeneratePathProperty="true" ExcludeAssets="all" />
+		<PackageReference Include="PhotoSauce.NativeCodecs.Libjxl" Version="0.11.1-preview2" GeneratePathProperty="true" ExcludeAssets="all" />
+	</ItemGroup>
+
+	<ItemGroup>
+		<Compile Include="..\Imaging\*.cs" Link="Imaging\%(Filename)%(Extension)" />
+		<Compile Include="..\Rendering\*.cs" Link="Rendering\%(Filename)%(Extension)" />
+	</ItemGroup>
+
+	<Target Name="CopyNativeAssets" AfterTargets="Build">
+		<Copy SourceFiles="$(PkgWin2D_uwp)\runtimes\win-x64\native\Microsoft.Graphics.Canvas.dll" DestinationFolder="$(OutDir)" />
+		<Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\msvcp140_app.dll" DestinationFolder="$(OutDir)" />
+		<Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\vcruntime140_app.dll" DestinationFolder="$(OutDir)" />
+		<Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\vcruntime140_1_app.dll" DestinationFolder="$(OutDir)" />
+		<Copy SourceFiles="$(PkgPhotoSauce_NativeCodecs_Libjxl)\runtimes\win-x64\native\jxl.dll" DestinationFolder="$(OutDir)" />
+	</Target>
+
+</Project>

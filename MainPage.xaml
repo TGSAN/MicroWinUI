@@ -12,16 +12,17 @@
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
+            <RowDefinition Height="Auto"/>
         </Grid.RowDefinitions>
 
-        <!-- Toolbar Area -->
+        <!-- 工具栏区域 -->
         <Grid Grid.Row="0" Background="Transparent" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
-            <InkToolbar x:Name="MainInkToolbar" TargetInkCanvas="{x:Bind inkCanvas}" Grid.Column="0" VerticalAlignment="Center" ActiveToolChanged="InkToolbar_ActiveToolChanged" IsEnabled="False">
+            <InkToolbar x:Name="MainInkToolbar" TargetInkCanvas="{x:Bind inkCanvas}" Grid.Column="0" VerticalAlignment="Center" ActiveToolChanged="InkToolbar_ActiveToolChanged" InkDrawingAttributesChanged="MainInkToolbar_InkDrawingAttributesChanged" EraseAllClicked="MainInkToolbar_EraseAllClicked" IsEnabled="False">
                 <InkToolbarCustomToggleButton x:Name="HandToolButton" Click="HandToolButton_Click" ToolTipService.ToolTip="抓手工具" IsEnabled="{x:Bind IsCheckedNegation(HandToolButton.IsChecked), Mode=OneWay}">
                     <FontIcon Glyph="&#xE7C9;"/>
                 </InkToolbarCustomToggleButton>
@@ -31,11 +32,50 @@
             </InkToolbar>
 
             <CommandBar Grid.Column="1" DefaultLabelPosition="Right" Background="Transparent" HorizontalAlignment="Right" OverflowButtonVisibility="Collapsed">
+                <AppBarButton x:Name="SdrLayerButton" Icon="Setting" Label="SDR 层" Visibility="Collapsed" ToolTipService.ToolTip="HDR 独立 SDR 层预览与调节（支持 Ultra HDR JPEG / PNG，不影响 HDR 层）">
+                    <AppBarButton.Flyout>
+                        <Flyout Placement="BottomEdgeAlignedRight">
+                            <StackPanel Width="280" Spacing="10" Padding="4">
+                                <TextBlock Text="独立 SDR 层调节 (Ultra HDR JPEG / PNG)" FontWeight="SemiBold" FontSize="14"/>
+                                <TextBlock Text="仅影响 Ultra HDR JPEG / PNG 的 SDR 基础层显示与导出，HDR 高光与色彩完全保留；笔迹在 SDR 层以原色叠加。" FontSize="11" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                <ToggleSwitch x:Name="PreviewSdrLayerToggle" Header="预览 SDR 层" OnContent="SDR 层" OffContent="HDR 层" Toggled="PreviewSdrLayerToggle_Toggled"/>
+                                <CheckBox x:Name="UseOriginalSdrCheckBox" Content="保留原图 SDR 层" IsChecked="True" Checked="SdrLayerSetting_Changed" Unchecked="SdrLayerSetting_Changed"/>
+
+                                <Grid>
+                                    <TextBlock Text="曝光 (EV)" FontSize="12"/>
+                                    <TextBlock x:Name="SdrExposureValueText" Text="0.00" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </Grid>
+                                <Slider x:Name="SdrExposureSlider" Minimum="-2.0" Maximum="2.0" StepFrequency="0.05" Value="0.0" ValueChanged="SdrLayerSlider_ValueChanged"/>
+
+                                <Grid>
+                                    <TextBlock Text="对比度" FontSize="12"/>
+                                    <TextBlock x:Name="SdrContrastValueText" Text="1.00" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </Grid>
+                                <Slider x:Name="SdrContrastSlider" Minimum="0.5" Maximum="1.5" StepFrequency="0.02" Value="1.0" ValueChanged="SdrLayerSlider_ValueChanged"/>
+
+                                <Grid>
+                                    <TextBlock Text="饱和度" FontSize="12"/>
+                                    <TextBlock x:Name="SdrSaturationValueText" Text="1.00" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </Grid>
+                                <Slider x:Name="SdrSaturationSlider" Minimum="0.0" Maximum="2.0" StepFrequency="0.05" Value="1.0" ValueChanged="SdrLayerSlider_ValueChanged"/>
+
+                                <Grid>
+                                    <TextBlock Text="高光滚降膝点" FontSize="12"/>
+                                    <TextBlock x:Name="SdrKneeValueText" Text="0.85" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </Grid>
+                                <Slider x:Name="SdrKneeSlider" Minimum="0.50" Maximum="0.98" StepFrequency="0.01" Value="0.85" ValueChanged="SdrLayerSlider_ValueChanged"/>
+
+                                <Button Content="重置默认" HorizontalAlignment="Right" Click="ResetSdrLayerButton_Click"/>
+                            </StackPanel>
+                        </Flyout>
+                    </AppBarButton.Flyout>
+                </AppBarButton>
                 <AppBarButton Icon="OpenFile" Label="打开" Click="OpenButton_Click"/>
                 <AppBarButton x:Name="SaveButton" Icon="Save" Label="保存" Click="SaveButton_Click" IsEnabled="False"/>
             </CommandBar>
         </Grid>
 
+        <!-- 主画布区域：Win2D CanvasSwapChainPanel 自绘 HDR/SDR 图像 + InkCanvas + CropControl -->
         <Grid Grid.Row="1" Background="{ThemeResource LayerOnAcrylicFillColorDefaultBrush}">
             <ScrollViewer x:Name="MainScrollViewer" 
                           HorizontalScrollBarVisibility="Auto" 
@@ -48,9 +88,9 @@
                           PointerReleased="MainScrollViewer_PointerReleased"
                           PointerCanceled="MainScrollViewer_PointerReleased">
                 <Grid x:Name="ImageGrid" HorizontalAlignment="Center" VerticalAlignment="Center">
-                    <Image x:Name="DisplayImage" Stretch="Fill" UseLayoutRounding="True" />
-                    <InkCanvas x:Name="inkCanvas" />
-                    <local:CropControl x:Name="cropControl" Visibility="Collapsed" CropConfirmed="CropControl_CropConfirmed" CropCancelled="CropControl_CropCancelled" SelectionChanged="CropControl_SelectionChanged" />
+                    <canvas:CanvasSwapChainPanel x:Name="DisplayCanvasPanel" HorizontalAlignment="Left" VerticalAlignment="Top" CompositionScaleChanged="DisplayCanvasPanel_CompositionScaleChanged" />
+                    <InkCanvas x:Name="inkCanvas" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                    <local:CropControl x:Name="cropControl" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed" CropConfirmed="CropControl_CropConfirmed" CropCancelled="CropControl_CropCancelled" SelectionChanged="CropControl_SelectionChanged" />
                 </Grid>
             </ScrollViewer>
 
@@ -58,6 +98,16 @@
                 <Button Content="确认裁剪" Click="ConfirmCrop_Click" Style="{ThemeResource AccentButtonStyle}" Margin="0,0,10,0"/>
                 <Button Content="取消" Click="CancelCrop_Click" Style="{StaticResource DefaultButtonStyle}"/>
             </StackPanel>
+        </Grid>
+
+        <!-- 底部色彩与显示状态栏 -->
+        <Grid Grid.Row="2" Padding="12,5" Background="{ThemeResource LayerFillColorDefaultBrush}" BorderThickness="0,1,0,0" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="Auto"/>
+            </Grid.ColumnDefinitions>
+            <TextBlock x:Name="ImageStatusText" Grid.Column="0" Text="未打开图像（支持 JXR / PNG / Ultra HDR PNG / JPEG / Ultra HDR JPEG / JXL）" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
+            <TextBlock x:Name="DisplayStatusText" Grid.Column="1" Margin="16,0,0,0" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
         </Grid>
     </Grid>
 </Page>

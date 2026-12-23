@@ -20,11 +20,17 @@
 	</PropertyGroup>
 
 	<ItemGroup>
+		<Compile Remove="MicroWinUI.SelfTest\**" />
+		<None Remove="MicroWinUI.SelfTest\**" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<PackageReference Include="Costura.Fody" Version="3.3.3" />
 		<PackageReference Include="Mile.Xaml" Version="2.5.1250" />
 		<PackageReference Include="System.Numerics.Vectors" Version="4.6.1" />
 		<PackageReference Include="Win2D.uwp" Version="1.28.2" GeneratePathProperty="true" />
 		<PackageReference Include="Microsoft.VCRTForwarders.140" Version="1.0.7" GeneratePathProperty="true" ExcludeAssets="all" />
+		<PackageReference Include="PhotoSauce.NativeCodecs.Libjxl" Version="0.11.1-preview2" GeneratePathProperty="true" ExcludeAssets="all" />
 	</ItemGroup>
 
 	<Target Name="EmbedMileXamlStyles" BeforeTargets="ResolveReferences">
@@ -61,6 +67,7 @@
 		<Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\msvcp140_app.dll" DestinationFolder="$(OutDir)" />
 		<Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\vcruntime140_app.dll" DestinationFolder="$(OutDir)" />
 		<Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\vcruntime140_1_app.dll" DestinationFolder="$(OutDir)" />
+		<Copy SourceFiles="$(PkgPhotoSauce_NativeCodecs_Libjxl)\runtimes\win-x64\native\jxl.dll" DestinationFolder="$(OutDir)" />
 	</Target>
 
 </Project>

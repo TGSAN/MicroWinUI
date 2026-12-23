@@ -1,21 +1,22 @@
-﻿using Microsoft.Graphics.Canvas.Effects;
-using Microsoft.Graphics.Canvas;
+﻿using Microsoft.Graphics.Canvas;
+using MicroWinUI.Imaging;
+using MicroWinUI.Rendering;
 using MicroWinUICore;
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Threading.Tasks;
-using Windows.Graphics.DirectX;
 using Windows.Graphics.Display;
 using Windows.Storage;
 using Windows.Storage.Pickers;
+using Windows.UI;
 using Windows.UI.Core;
+using Windows.UI.Input.Inking;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
-using Windows.UI.Xaml.Media.Imaging;
-using System.Numerics;
 using Windows.UI.Xaml.Media;
-using Windows.Storage.Streams;
 
 namespace MicroWinUI
 {
@@ -29,8 +30,35 @@ namespace MicroWinUI
 
     public sealed partial class MainPage : Page
     {
-        private IslandWindow coreWindowHost;
-        private CanvasBitmap rawBitmap; // 用于保存的原始数据
+        private readonly IslandWindow _coreWindowHost;
+        private readonly Win2DImageRenderer _renderer;
+        private LoadedImageDocument _document;
+        private DisplayColorState _displayState;
+        private DisplayInformation _displayInfo;
+        private readonly string _initialFilePath;
+
+        // Custom Drying：将干笔迹（含荧光笔）统一合成到 Win2D HDR SwapChain，彻底避免 XAML Backdrop 荧光笔白框过曝
+        private readonly InkSynchronizer _inkSynchronizer;
+        private readonly InkStrokeContainer _dryStrokeContainer = new InkStrokeContainer();
+        private bool _isCurrentToolHighlighter = false;
+        private bool _isEraserMode = false;
+        private bool _isUpdatingWetAttributes = false;
+        private Color _highlighterBaseColor = Colors.Yellow;
+        private Windows.Foundation.Point? _lastErasePoint;
+        private double _currentLogicalWidth = 0;
+        private double _currentLogicalHeight = 0;
+        private bool _isUpdatingSdrLayerUi = false;
+
+        // 纯 GPU 实时荧光笔拖拽 + CompositionTarget.Rendering 帧合并（零 CPU 回读/上传）
+        private bool _isDrawingLiveHighlighter = false;
+        private bool _liveHighlighterDirty = false;
+        private bool _isLiveHighlighterRenderingHooked = false;
+        private readonly List<InkPoint> _liveHighlighterPoints = new List<InkPoint>();
+        private InkDrawingAttributes _liveHighlighterTemplateAttrs = null;
+
+        // 缓存的 SDR 层底图 GPU 纹理（仅在开启「预览 SDR 层」或参数变动时重建）
+        private CanvasBitmap _cachedSdrBaseGpuBitmap = null;
+
         private bool _isHandMode = false;
         private Windows.Foundation.Point? _lastDragPoint;
         // 惯性滚动相关字段
@@ -40,18 +68,655 @@ namespace MicroWinUI
         private const double Friction = 0.88;
         private const double VelocityThreshold = 0.1;
 
-        public MainPage(IslandWindow coreWindowHost)
+        public MainPage(IslandWindow coreWindowHost, string initialFilePath = null)
         {
-            this.coreWindowHost = coreWindowHost;
+            _coreWindowHost = coreWindowHost;
+            _initialFilePath = initialFilePath;
+            _renderer = new Win2DImageRenderer(CanvasDevice.GetSharedDevice());
+            _displayState = new DisplayColorState();
+
             coreWindowHost.Backdrop = IslandWindow.SystemBackdrop.Tabbed;
             this.InitializeComponent();
 
-            // 初始化 InkCanvas 支持的输入类型
+            // 必须在 Loaded 之前激活 Custom Drying
             inkCanvas.InkPresenter.InputDeviceTypes = CoreInputDeviceTypes.Mouse | CoreInputDeviceTypes.Pen | CoreInputDeviceTypes.Touch;
+            _inkSynchronizer = inkCanvas.InkPresenter.ActivateCustomDrying();
+            inkCanvas.InkPresenter.StrokesCollected += InkPresenter_StrokesCollected;
+            inkCanvas.InkPresenter.StrokeInput.StrokeStarted += StrokeInput_StrokeStarted;
+            inkCanvas.InkPresenter.UnprocessedInput.PointerPressed += UnprocessedInput_PointerPressed;
+            inkCanvas.InkPresenter.UnprocessedInput.PointerMoved += UnprocessedInput_PointerMoved;
+            inkCanvas.InkPresenter.UnprocessedInput.PointerReleased += UnprocessedInput_PointerReleased;
+            inkCanvas.InkPresenter.UnprocessedInput.PointerLost += UnprocessedInput_PointerLost;
 
-            // 默认启用抓手模式
-            Loaded += (s, e) => EnableHandMode();
+            Loaded += MainPage_Loaded;
+            Unloaded += MainPage_Unloaded;
         }
+
+        private async void MainPage_Loaded(object sender, RoutedEventArgs e)
+        {
+            AttachDisplayEvents();
+            RefreshDisplayStateAndRender();
+            EnableHandMode();
+
+            if (!string.IsNullOrEmpty(_initialFilePath) && File.Exists(_initialFilePath))
+            {
+                await OpenImageFromPathAsync(_initialFilePath);
+            }
+        }
+
+        private void MainPage_Unloaded(object sender, RoutedEventArgs e)
+        {
+            StopInertia();
+            StopLiveHighlighterRendering();
+            DetachDisplayEvents();
+            inkCanvas.InkPresenter.StrokesCollected -= InkPresenter_StrokesCollected;
+            inkCanvas.InkPresenter.StrokeInput.StrokeStarted -= StrokeInput_StrokeStarted;
+            inkCanvas.InkPresenter.UnprocessedInput.PointerPressed -= UnprocessedInput_PointerPressed;
+            inkCanvas.InkPresenter.UnprocessedInput.PointerMoved -= UnprocessedInput_PointerMoved;
+            inkCanvas.InkPresenter.UnprocessedInput.PointerReleased -= UnprocessedInput_PointerReleased;
+            inkCanvas.InkPresenter.UnprocessedInput.PointerLost -= UnprocessedInput_PointerLost;
+            _cachedSdrBaseGpuBitmap?.Dispose();
+            _cachedSdrBaseGpuBitmap = null;
+            _renderer.DetachPanel(DisplayCanvasPanel);
+            _document?.Dispose();
+            _document = null;
+            _renderer.Dispose();
+        }
+
+        #region Custom Drying 与防 HDR 荧光笔白框
+
+        private InkDrawingAttributes CaptureCurrentHighlighterAttributes()
+        {
+            var baseAttrs = inkCanvas.InkPresenter.CopyDefaultDrawingAttributes();
+            var attrs = new InkDrawingAttributes
+            {
+                DrawAsHighlighter = true,
+                PenTip = PenTipShape.Rectangle,
+                IgnorePressure = baseAttrs.IgnorePressure,
+                FitToCurve = baseAttrs.FitToCurve,
+                PenTipTransform = baseAttrs.PenTipTransform,
+                Size = baseAttrs.Size
+            };
+
+            Color color = _highlighterBaseColor;
+            if (MainInkToolbar.ActiveTool is InkToolbarHighlighterButton hlBtn)
+            {
+                if (hlBtn.SelectedBrush is SolidColorBrush scb)
+                {
+                    color = Color.FromArgb(255, scb.Color.R, scb.Color.G, scb.Color.B);
+                }
+                else
+                {
+                    color = Color.FromArgb(255, baseAttrs.Color.R, baseAttrs.Color.G, baseAttrs.Color.B);
+                }
+
+                double w = hlBtn.SelectedStrokeWidth;
+                if (w > 0)
+                {
+                    attrs.Size = new Windows.Foundation.Size(w, w * 2.0);
+                }
+            }
+            else
+            {
+                color = Color.FromArgb(255, baseAttrs.Color.R, baseAttrs.Color.G, baseAttrs.Color.B);
+            }
+
+            _highlighterBaseColor = color;
+            attrs.Color = color;
+            return attrs;
+        }
+
+        private void SyncWetInkAttributesForHdr()
+        {
+            if (_isUpdatingWetAttributes) return;
+            _isUpdatingWetAttributes = true;
+            try
+            {
+                if (MainInkToolbar.ActiveTool is InkToolbarHighlighterButton)
+                {
+                    _isCurrentToolHighlighter = true;
+                    // 荧光笔改为通过 UnprocessedInput + Win2D 局部脏矩形实时自绘，
+                    // 松开前即展示 100% 最终透明 Multiply 效果且零 HDR 白框
+                    _liveHighlighterTemplateAttrs = CaptureCurrentHighlighterAttributes();
+                    if (!_isEraserMode)
+                    {
+                        inkCanvas.InkPresenter.InputProcessingConfiguration.Mode = InkInputProcessingMode.None;
+                    }
+                }
+                else
+                {
+                    _isCurrentToolHighlighter = false;
+                }
+            }
+            finally
+            {
+                _isUpdatingWetAttributes = false;
+            }
+        }
+
+        private void MainInkToolbar_InkDrawingAttributesChanged(InkToolbar sender, object args)
+        {
+            SyncWetInkAttributesForHdr();
+        }
+
+        private void StrokeInput_StrokeStarted(InkStrokeInput sender, PointerEventArgs args)
+        {
+            // 若用户刚在属性弹层切换了颜色/粗细，确保落笔前湿墨水仍处于安全模式
+            SyncWetInkAttributesForHdr();
+        }
+
+        private void InkPresenter_StrokesCollected(InkPresenter sender, InkStrokesCollectedEventArgs args)
+        {
+            IReadOnlyList<InkStroke> wetStrokes = null;
+            try
+            {
+                wetStrokes = _inkSynchronizer.BeginDry();
+                if (wetStrokes != null && wetStrokes.Count > 0)
+                {
+                    var clonedList = new List<InkStroke>(wetStrokes.Count);
+                    foreach (var s in wetStrokes)
+                    {
+                        var clone = s.Clone();
+                        if (_isCurrentToolHighlighter)
+                        {
+                            var attr = clone.DrawingAttributes;
+                            attr.DrawAsHighlighter = true;
+                            attr.Color = _highlighterBaseColor;
+                            clone.DrawingAttributes = attr;
+                        }
+                        clonedList.Add(clone);
+                    }
+                    _dryStrokeContainer.AddStrokes(clonedList);
+                }
+            }
+            finally
+            {
+                _inkSynchronizer.EndDry();
+            }
+
+            RebuildCompositedDisplayAndRender();
+        }
+
+        private void MainInkToolbar_EraseAllClicked(InkToolbar sender, object args)
+        {
+            _dryStrokeContainer.Clear();
+            RebuildCompositedDisplayAndRender();
+        }
+
+        private void UnprocessedInput_PointerPressed(InkUnprocessedInput sender, PointerEventArgs args)
+        {
+            if (_document == null) return;
+
+            if (_isCurrentToolHighlighter && !_isEraserMode)
+            {
+                BeginLiveHighlighterStroke(args.CurrentPoint);
+                args.Handled = true;
+                return;
+            }
+
+            if (_isEraserMode)
+            {
+                _lastErasePoint = args.CurrentPoint.Position;
+                TryEraseSegment(_lastErasePoint.Value, _lastErasePoint.Value);
+                args.Handled = true;
+            }
+        }
+
+        private void UnprocessedInput_PointerMoved(InkUnprocessedInput sender, PointerEventArgs args)
+        {
+            if (_document == null) return;
+
+            if (_isDrawingLiveHighlighter)
+            {
+                UpdateLiveHighlighterStroke(args.CurrentPoint);
+                args.Handled = true;
+                return;
+            }
+
+            if (_isEraserMode && _lastErasePoint.HasValue)
+            {
+                var cur = args.CurrentPoint.Position;
+                TryEraseSegment(_lastErasePoint.Value, cur);
+                _lastErasePoint = cur;
+                args.Handled = true;
+            }
+        }
+
+        private void UnprocessedInput_PointerReleased(InkUnprocessedInput sender, PointerEventArgs args)
+        {
+            if (_isDrawingLiveHighlighter)
+            {
+                CommitLiveHighlighterStroke(args.CurrentPoint);
+                args.Handled = true;
+                return;
+            }
+
+            if (_isEraserMode)
+            {
+                _lastErasePoint = null;
+                args.Handled = true;
+            }
+        }
+
+        private void UnprocessedInput_PointerLost(InkUnprocessedInput sender, PointerEventArgs args)
+        {
+            if (_isDrawingLiveHighlighter)
+            {
+                CommitLiveHighlighterStroke(null);
+                args.Handled = true;
+            }
+            _lastErasePoint = null;
+        }
+
+        private void BeginLiveHighlighterStroke(Windows.UI.Input.PointerPoint pointerPoint)
+        {
+            _liveHighlighterTemplateAttrs = CaptureCurrentHighlighterAttributes();
+            _liveHighlighterPoints.Clear();
+            float pressure = pointerPoint.Properties.Pressure > 0 ? pointerPoint.Properties.Pressure : 0.5f;
+            _liveHighlighterPoints.Add(new InkPoint(pointerPoint.Position, pressure));
+            _isDrawingLiveHighlighter = true;
+            _liveHighlighterDirty = true;
+            StartLiveHighlighterRendering();
+        }
+
+        private void UpdateLiveHighlighterStroke(Windows.UI.Input.PointerPoint pointerPoint)
+        {
+            var pos = pointerPoint.Position;
+            if (_liveHighlighterPoints.Count > 0)
+            {
+                var prev = _liveHighlighterPoints[_liveHighlighterPoints.Count - 1].Position;
+                double dx = pos.X - prev.X;
+                double dy = pos.Y - prev.Y;
+                if (dx * dx + dy * dy < 0.25) return; // 过滤 <0.5 DIP 微抖动点
+            }
+
+            // 仅记录坐标并置脏标志，由 CompositionTarget.Rendering 每 VSync 帧合并渲染 1 次
+            float pressure = pointerPoint.Properties.Pressure > 0 ? pointerPoint.Properties.Pressure : 0.5f;
+            _liveHighlighterPoints.Add(new InkPoint(pos, pressure));
+            _liveHighlighterDirty = true;
+        }
+
+        private void CommitLiveHighlighterStroke(Windows.UI.Input.PointerPoint pointerPoint)
+        {
+            StopLiveHighlighterRendering();
+
+            if (pointerPoint != null)
+            {
+                var pos = pointerPoint.Position;
+                float pressure = pointerPoint.Properties.Pressure > 0 ? pointerPoint.Properties.Pressure : 0.5f;
+                if (_liveHighlighterPoints.Count == 0 ||
+                    Math.Abs(_liveHighlighterPoints[_liveHighlighterPoints.Count - 1].Position.X - pos.X) > 0.1 ||
+                    Math.Abs(_liveHighlighterPoints[_liveHighlighterPoints.Count - 1].Position.Y - pos.Y) > 0.1)
+                {
+                    _liveHighlighterPoints.Add(new InkPoint(pos, pressure));
+                }
+            }
+
+            try
+            {
+                if (_document != null && _liveHighlighterPoints.Count > 0)
+                {
+                    var finalStroke = BuildLiveHighlighterStroke();
+                    _dryStrokeContainer.AddStroke(finalStroke);
+                }
+            }
+            finally
+            {
+                _isDrawingLiveHighlighter = false;
+                _liveHighlighterDirty = false;
+                _liveHighlighterPoints.Clear();
+                _renderer.ClearLiveHighlighterMask();
+            }
+
+            // 纯 GPU 零回读将新落笔迹并入干笔迹预览纹理，零闪烁无缝衔接
+            RebuildCompositedDisplayAndRender();
+        }
+
+        private void StartLiveHighlighterRendering()
+        {
+            if (!_isLiveHighlighterRenderingHooked)
+            {
+                CompositionTarget.Rendering += OnLiveHighlighterRendering;
+                _isLiveHighlighterRenderingHooked = true;
+            }
+        }
+
+        private void StopLiveHighlighterRendering()
+        {
+            if (_isLiveHighlighterRenderingHooked)
+            {
+                CompositionTarget.Rendering -= OnLiveHighlighterRendering;
+                _isLiveHighlighterRenderingHooked = false;
+            }
+        }
+
+        private void OnLiveHighlighterRendering(object sender, object e)
+        {
+            if (!_isDrawingLiveHighlighter || !_liveHighlighterDirty || _document == null || _liveHighlighterPoints.Count == 0)
+                return;
+
+            _liveHighlighterDirty = false;
+
+            double inkW = _currentLogicalWidth > 0 ? _currentLogicalWidth : inkCanvas.Width;
+            double inkH = _currentLogicalHeight > 0 ? _currentLogicalHeight : inkCanvas.Height;
+            if (inkW <= 0 || inkH <= 0) return;
+
+            var stroke = BuildLiveHighlighterStroke();
+            _renderer.UpdateLiveHighlighterMask(stroke, inkW, inkH, _document);
+            _renderer.RenderToPanel(DisplayCanvasPanel, _document, _displayState, inkW, inkH, syncVBlank: false);
+        }
+
+        private InkStroke BuildLiveHighlighterStroke()
+        {
+            var builder = new InkStrokeBuilder();
+            builder.SetDefaultDrawingAttributes(_liveHighlighterTemplateAttrs ?? CaptureCurrentHighlighterAttributes());
+
+            if (_liveHighlighterPoints.Count == 1)
+            {
+                var p0 = _liveHighlighterPoints[0];
+                var p1 = new InkPoint(new Windows.Foundation.Point(p0.Position.X + 0.1, p0.Position.Y), p0.Pressure);
+                return builder.CreateStrokeFromInkPoints(new[] { p0, p1 }, Matrix3x2.Identity);
+            }
+
+            return builder.CreateStrokeFromInkPoints(_liveHighlighterPoints, Matrix3x2.Identity);
+        }
+
+        private void TryEraseSegment(Windows.Foundation.Point p0, Windows.Foundation.Point p1)
+        {
+            _dryStrokeContainer.SelectWithLine(p0, p1);
+            var deletedRect = _dryStrokeContainer.DeleteSelected();
+            if (!deletedRect.IsEmpty && (deletedRect.Width > 0 || deletedRect.Height > 0))
+            {
+                RebuildCompositedDisplayAndRender();
+            }
+        }
+
+        private void InvalidateCachedSdrBase()
+        {
+            _cachedSdrBaseGpuBitmap?.Dispose();
+            _cachedSdrBaseGpuBitmap = null;
+        }
+
+        private CanvasBitmap EnsureCachedSdrBaseGpuBitmap()
+        {
+            if (_cachedSdrBaseGpuBitmap != null)
+                return _cachedSdrBaseGpuBitmap;
+
+            float[] sdrBase = ImageEditorPipeline.BuildUltraHdrSdrBaseLinearRgba(_document, _document.SdrLayerSettings);
+            byte[] fp16 = ColorMath.PackLinearStraightToFp16Premul(sdrBase, _document.PixelWidth, _document.PixelHeight);
+            _cachedSdrBaseGpuBitmap = CanvasBitmap.CreateFromBytes(
+                _renderer.Device,
+                fp16,
+                _document.PixelWidth,
+                _document.PixelHeight,
+                Windows.Graphics.DirectX.DirectXPixelFormat.R16G16B16A16Float,
+                96.0f,
+                CanvasAlphaMode.Premultiplied);
+            return _cachedSdrBaseGpuBitmap;
+        }
+
+        private void RebuildCompositedDisplayAndRender()
+        {
+            if (_document == null) return;
+
+            var strokes = _dryStrokeContainer.GetStrokes();
+            double inkW = _currentLogicalWidth > 0 ? _currentLogicalWidth : inkCanvas.Width;
+            double inkH = _currentLogicalHeight > 0 ? _currentLogicalHeight : inkCanvas.Height;
+
+            if (_document.PreviewSdrLayer)
+            {
+                // 纯 GPU 在缓存的 SDR 底图上以 SDR 原色 (gain=1.0) 叠加干笔迹
+                var sdrBaseBmp = EnsureCachedSdrBaseGpuBitmap();
+                var gpuPreview = Win2DImageRenderer.CompositeDryInkOnGpu(
+                    _renderer.Device, sdrBaseBmp, strokes, inkW, inkH, inkWhiteGain: 1.0f);
+                _document.SetPreviewGpuBitmap(gpuPreview);
+            }
+            else if (strokes.Count == 0)
+            {
+                _document.SetPreviewGpuBitmap(null);
+            }
+            else
+            {
+                // 纯 GPU 在 HDR 原图上合成干笔迹（零 CPU 回读/上传）
+                float gain = ImageEditorPipeline.ComputeInkWhiteGain(_document.ColorInfo, _displayState);
+                var gpuPreview = Win2DImageRenderer.CompositeDryInkOnGpu(
+                    _renderer.Device, _document.WorkingGpuBitmap, strokes, inkW, inkH, gain);
+                _document.SetPreviewGpuBitmap(gpuPreview);
+            }
+
+            RenderCurrentDocument();
+        }
+
+        private void SyncSdrLayerUiFromDocument()
+        {
+            _isUpdatingSdrLayerUi = true;
+            try
+            {
+                bool isHdr = _document != null && _document.ColorInfo.IsHdr;
+                SdrLayerButton.Visibility = isHdr ? Visibility.Visible : Visibility.Collapsed;
+                if (!isHdr || _document == null) return;
+
+                var s = _document.SdrLayerSettings;
+                bool hasOriginal = _document.OriginalSdrBaseLinearRgba != null;
+                PreviewSdrLayerToggle.IsOn = _document.PreviewSdrLayer;
+                UseOriginalSdrCheckBox.IsEnabled = hasOriginal;
+                UseOriginalSdrCheckBox.IsChecked = hasOriginal && s.UseOriginalSdrBase;
+                SdrExposureSlider.Value = s.ExposureEv;
+                SdrContrastSlider.Value = s.Contrast;
+                SdrSaturationSlider.Value = s.Saturation;
+                SdrKneeSlider.Value = s.HighlightRollOffKnee;
+                SdrKneeSlider.IsEnabled = !(hasOriginal && s.UseOriginalSdrBase);
+
+                UpdateSdrLayerValueLabels();
+            }
+            finally
+            {
+                _isUpdatingSdrLayerUi = false;
+            }
+        }
+
+        private void UpdateSdrLayerValueLabels()
+        {
+            SdrExposureValueText.Text = $"{SdrExposureSlider.Value:+0.00;-0.00;0.00}";
+            SdrContrastValueText.Text = $"{SdrContrastSlider.Value:0.00}";
+            SdrSaturationValueText.Text = $"{SdrSaturationSlider.Value:0.00}";
+            SdrKneeValueText.Text = $"{SdrKneeSlider.Value:0.00}";
+        }
+
+        private void ApplySdrLayerUiToDocument()
+        {
+            if (_isUpdatingSdrLayerUi || _document == null) return;
+            var s = _document.SdrLayerSettings;
+            bool hasOriginal = _document.OriginalSdrBaseLinearRgba != null;
+            s.UseOriginalSdrBase = hasOriginal && (UseOriginalSdrCheckBox.IsChecked == true);
+            s.ExposureEv = (float)SdrExposureSlider.Value;
+            s.Contrast = (float)SdrContrastSlider.Value;
+            s.Saturation = (float)SdrSaturationSlider.Value;
+            s.HighlightRollOffKnee = (float)SdrKneeSlider.Value;
+            SdrKneeSlider.IsEnabled = !s.UseOriginalSdrBase;
+            UpdateSdrLayerValueLabels();
+
+            if (_document.PreviewSdrLayer)
+            {
+                InvalidateCachedSdrBase();
+                RebuildCompositedDisplayAndRender();
+            }
+            else
+            {
+                InvalidateCachedSdrBase();
+            }
+        }
+
+        private void PreviewSdrLayerToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_isUpdatingSdrLayerUi || _document == null) return;
+            _document.PreviewSdrLayer = PreviewSdrLayerToggle.IsOn;
+            if (_document.PreviewSdrLayer) InvalidateCachedSdrBase();
+            RebuildCompositedDisplayAndRender();
+            UpdateStatusText();
+        }
+
+        private void SdrLayerSetting_Changed(object sender, RoutedEventArgs e)
+        {
+            ApplySdrLayerUiToDocument();
+        }
+
+        private void SdrLayerSlider_ValueChanged(object sender, Windows.UI.Xaml.Controls.Primitives.RangeBaseValueChangedEventArgs e)
+        {
+            ApplySdrLayerUiToDocument();
+        }
+
+        private void ResetSdrLayerButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_document == null) return;
+            _document.SdrLayerSettings.Reset();
+            InvalidateCachedSdrBase();
+            SyncSdrLayerUiFromDocument();
+            if (_document.PreviewSdrLayer)
+            {
+                RebuildCompositedDisplayAndRender();
+            }
+        }
+
+        #endregion
+
+        #region 显示器与布局同步
+
+        private void AttachDisplayEvents()
+        {
+            try
+            {
+                _displayInfo = DisplayInformation.GetForCurrentView();
+                if (_displayInfo != null)
+                {
+                    _displayInfo.AdvancedColorInfoChanged += DisplayInfo_Changed;
+                    _displayInfo.DpiChanged += DisplayInfo_Changed;
+                }
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"订阅 DisplayInformation 事件失败: {ex.Message}");
+            }
+        }
+
+        private void DetachDisplayEvents()
+        {
+            if (_displayInfo != null)
+            {
+                _displayInfo.AdvancedColorInfoChanged -= DisplayInfo_Changed;
+                _displayInfo.DpiChanged -= DisplayInfo_Changed;
+                _displayInfo = null;
+            }
+        }
+
+        private void DisplayInfo_Changed(DisplayInformation sender, object args)
+        {
+            _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
+            {
+                RefreshDisplayStateAndRender();
+                UpdateLayoutSizeFromDocument();
+            });
+        }
+
+        private void DisplayCanvasPanel_CompositionScaleChanged(SwapChainPanel sender, object args)
+        {
+            RenderCurrentDocument();
+        }
+
+        private double GetEffectiveRasterizationScale()
+        {
+            if (this.XamlRoot != null && this.XamlRoot.RasterizationScale > 0)
+                return this.XamlRoot.RasterizationScale;
+            if (_displayState.RawPixelsPerViewPixel > 0)
+                return _displayState.RawPixelsPerViewPixel;
+            return 1.0;
+        }
+
+        private void RefreshDisplayStateAndRender()
+        {
+            _displayState = DisplayColorState.FromCurrentView();
+            DisplayStatusText.Text = _displayState.ToDisplayString();
+            RebuildCompositedDisplayAndRender();
+        }
+
+        private void UpdateLayoutSizeFromDocument()
+        {
+            if (_document == null) return;
+            double scaleFactor = GetEffectiveRasterizationScale();
+            double logicalW = Math.Max(1.0, _document.PixelWidth / scaleFactor);
+            double logicalH = Math.Max(1.0, _document.PixelHeight / scaleFactor);
+
+            double oldW = _currentLogicalWidth;
+            double oldH = _currentLogicalHeight;
+            _currentLogicalWidth = logicalW;
+            _currentLogicalHeight = logicalH;
+
+            // 同步 ImageGrid、CanvasSwapChainPanel 与 InkCanvas 的逻辑尺寸，确保滚动范围和坐标 100% 一致
+            ImageGrid.Width = logicalW;
+            ImageGrid.Height = logicalH;
+            DisplayCanvasPanel.Width = logicalW;
+            DisplayCanvasPanel.Height = logicalH;
+            inkCanvas.Width = logicalW;
+            inkCanvas.Height = logicalH;
+            cropControl.Width = logicalW;
+            cropControl.Height = logicalH;
+
+            // 如果跨显示器 DPI 变化导致逻辑尺寸改变，按比例缩放已有干笔迹坐标
+            if (oldW > 0 && oldH > 0 && (Math.Abs(logicalW - oldW) > 0.5 || Math.Abs(logicalH - oldH) > 0.5))
+            {
+                var strokes = _dryStrokeContainer.GetStrokes();
+                if (strokes.Count > 0)
+                {
+                    var scaleMat = Matrix3x2.CreateScale((float)(logicalW / oldW), (float)(logicalH / oldH));
+                    foreach (var stroke in strokes)
+                    {
+                        stroke.PointTransform = Matrix3x2.Multiply(stroke.PointTransform, scaleMat);
+                    }
+                    RebuildCompositedDisplayAndRender();
+                    return;
+                }
+            }
+
+            RenderCurrentDocument();
+        }
+
+        private void RenderCurrentDocument()
+        {
+            if (_document == null) return;
+            double w = _currentLogicalWidth > 0 ? _currentLogicalWidth : DisplayCanvasPanel.Width;
+            double h = _currentLogicalHeight > 0 ? _currentLogicalHeight : DisplayCanvasPanel.Height;
+            if (w <= 0 || h <= 0) return;
+
+            try
+            {
+                _renderer.RenderToPanel(DisplayCanvasPanel, _document, _displayState, w, h);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"Win2D 渲染失败: {ex.Message}");
+            }
+        }
+
+        private void UpdateStatusText()
+        {
+            if (_document == null)
+            {
+                ImageStatusText.Text = "未打开图像（支持 JXR / PNG / Ultra HDR PNG / JPEG / Ultra HDR JPEG / JXL）";
+                return;
+            }
+
+            string fmt = ImageCodecService.GetFormatDisplayName(_document.OriginalFormat);
+            string colorDesc = _document.ColorInfo.DisplaySummary;
+            string extra = _document.ColorInfo.IsHdr
+                ? $" | 峰值约 {_document.ColorInfo.EstimatedMaxLuminanceNits:F0} nits"
+                : string.Empty;
+            string sdrTag = _document.PreviewSdrLayer ? " | [预览 SDR 层]" : string.Empty;
+            ImageStatusText.Text = $"{fmt} | {_document.PixelWidth}×{_document.PixelHeight} | {colorDesc}{extra}{sdrTag}";
+        }
+
+        #endregion
+
+        #region 打开与保存
 
         private async void OpenButton_Click(object sender, RoutedEventArgs e)
         {
@@ -68,247 +733,197 @@ namespace MicroWinUI
             try
             {
                 var picker = new FileOpenPicker();
-
-                // 初始化窗口句柄
-                ((IInitializeWithWindow)(object)picker).Initialize(coreWindowHost.Handle);
+                ((IInitializeWithWindow)(object)picker).Initialize(_coreWindowHost.Handle);
 
                 picker.ViewMode = PickerViewMode.Thumbnail;
                 picker.SuggestedStartLocation = PickerLocationId.PicturesLibrary;
                 picker.FileTypeFilter.Add(".jxr");
-                picker.FileTypeFilter.Add(".jpg");
                 picker.FileTypeFilter.Add(".png");
+                picker.FileTypeFilter.Add(".jpg");
+                picker.FileTypeFilter.Add(".jpeg");
+                picker.FileTypeFilter.Add(".jxl");
 
                 StorageFile file = await picker.PickSingleFileAsync();
                 if (file != null)
                 {
-                    // 1. 用于显示的 BitmapImage (系统自动处理 HDR -> SDR 映射或直接 HDR 显示)
-                    using (var stream = await file.OpenReadAsync())
-                    {
-                        var bitmapImage = new BitmapImage();
-                        // 关键：忽略缓存，避免重复打开同一文件时属性不刷新
-                        bitmapImage.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
-                        await bitmapImage.SetSourceAsync(stream);
-
-                        DisplayImage.Source = bitmapImage;
-
-                        // 调整 InkCanvas 尺寸以匹配图片像素尺寸 (Image Stretch=None)
-                        // 注意：如果 DisplayImage 进行了缩放(Zoom)，InkCanvas 应该放在 ScrollViewer 内部随之缩放，
-                        // 这里我们设置 InkCanvas 的实际大小等于图片像素大小。
-                        var displayInfo = DisplayInformation.GetForCurrentView();
-                        double scaleFactor = displayInfo.RawPixelsPerViewPixel;
-
-                        DisplayImage.Width = bitmapImage.PixelWidth / scaleFactor;
-                        DisplayImage.Height = bitmapImage.PixelHeight / scaleFactor;
-                        inkCanvas.Width = bitmapImage.PixelWidth / scaleFactor;
-                        inkCanvas.Height = bitmapImage.PixelHeight / scaleFactor;
-                    }
-
-                    // 2. 用于保存的 CanvasBitmap (保留原始 FP16 数据)
-                    // 需要重新打开流，因为之前的流已被 BitmapImage 占用
-                    using (var stream = await file.OpenReadAsync())
-                    {
-                        var device = CanvasDevice.GetSharedDevice();
-                        rawBitmap = await CanvasBitmap.LoadAsync(device, stream);
-
-                        System.Diagnostics.Debug.WriteLine($"Image Loaded. Format: {rawBitmap.Format}, Size: {rawBitmap.SizeInPixels.Width}x{rawBitmap.SizeInPixels.Height}");
-
-                        // 打开新图片后默认切换回抓手模式
-                        SaveButton.IsEnabled = true;
-                        MainInkToolbar.IsEnabled = true;
-                        EnableHandMode();
-
-                        // 清除旧笔迹
-                        inkCanvas.InkPresenter.StrokeContainer.Clear();
-                    }
+                    var doc = await ImageCodecService.LoadFromFileAsync(file, _renderer.Device);
+                    SetActiveDocument(doc);
                 }
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"OpenImageAsync Error: {ex.Message}");
+                await ShowErrorDialogAsync("打开图像失败", ex.Message);
             }
+        }
+
+        public async Task OpenImageFromPathAsync(string path)
+        {
+            try
+            {
+                var doc = await ImageCodecService.LoadFromPathAsync(path, _renderer.Device);
+                SetActiveDocument(doc);
+            }
+            catch (Exception ex)
+            {
+                await ShowErrorDialogAsync("打开图像失败", ex.Message);
+            }
+        }
+
+        private void SetActiveDocument(LoadedImageDocument doc)
+        {
+            StopLiveHighlighterRendering();
+            _renderer.ClearLiveHighlighterMask();
+            InvalidateCachedSdrBase();
+            var old = _document;
+            _document = doc;
+            old?.Dispose();
+
+            _dryStrokeContainer.Clear();
+            _currentLogicalWidth = 0;
+            _currentLogicalHeight = 0;
+
+            _displayState = DisplayColorState.FromCurrentView();
+            DisplayStatusText.Text = _displayState.ToDisplayString();
+
+            SyncSdrLayerUiFromDocument();
+            UpdateLayoutSizeFromDocument();
+            UpdateStatusText();
+
+            // 重置滚动位置和缩放，避免残留偏移导致局部不可见
+            MainScrollViewer.ChangeView(0, 0, 1.0f, true);
+
+            SaveButton.IsEnabled = true;
+            MainInkToolbar.IsEnabled = true;
+            EnableHandMode();
         }
 
         private async Task SaveImageAsync()
         {
-            if (rawBitmap == null) return;
+            if (_document == null) return;
 
             try
             {
-                var picker = new FileSavePicker();
+                var options = ImageCodecService.BuildSaveFormatOptions(_document.OriginalFormat, _document.ColorInfo.IsHdr);
+                string suggestedBase = !string.IsNullOrEmpty(_document.SourceFilePath)
+                    ? Path.GetFileNameWithoutExtension(_document.SourceFilePath) + "_edited"
+                    : "EditedImage";
 
-                // 初始化窗口句柄
-                ((IInitializeWithWindow)(object)picker).Initialize(coreWindowHost.Handle);
-
-                picker.SuggestedStartLocation = PickerLocationId.PicturesLibrary;
-                picker.FileTypeChoices.Add("JPEG XR", new List<string>() { ".jxr" });
-                picker.SuggestedFileName = "EditedImage";
-
-                StorageFile file = await picker.PickSaveFileAsync();
-                if (file != null)
+                string initialDir = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
+                if (!string.IsNullOrEmpty(_document.SourceFilePath))
                 {
-                    using (var stream = await file.OpenAsync(FileAccessMode.ReadWrite))
+                    string srcDir = Path.GetDirectoryName(_document.SourceFilePath);
+                    if (!string.IsNullOrEmpty(srcDir) && Directory.Exists(srcDir))
                     {
-                        var device = CanvasDevice.GetSharedDevice();
-
-                        // 创建 RenderTarget，尺寸和 DPI 与原始图片一致
-                        // 这样保存出来的图片像素尺寸才会和原图一样
-                        using (var renderTarget = new CanvasRenderTarget(
-                            device,
-                            (float)rawBitmap.SizeInPixels.Width,
-                            (float)rawBitmap.SizeInPixels.Height,
-                            rawBitmap.Dpi,
-                            DirectXPixelFormat.R16G16B16A16Float,
-                            CanvasAlphaMode.Premultiplied))
-                        {
-                            using (var ds = renderTarget.CreateDrawingSession())
-                            {
-                                ds.Clear(Windows.UI.Colors.Transparent);
-                                // 绘制原图
-                                ds.DrawImage(rawBitmap);
-
-                                // 绘制笔迹
-                                // 注意：InkCanvas 也是设置为 PixelWidth/Height，所以坐标系应当是一致的 (DIPs = Pixels at 96 DPI logic)
-                                // 如果 rawBitmap.Dpi 不是 96，但 InkCanvas 是按 96 布局的，可能需要 Transform。
-                                // 我们的逻辑是：InkCanvas.Width = BitmapImage.PixelWidth.
-                                // 假设 BitmapImage.PixelWidth == rawBitmap.SizeInPixels.Width.
-                                // InkCanvas 的笔迹坐标是基于其尺寸的。
-                                // RenderTarget 的尺寸也是 SizeInPixels (单位是 DIPs, 如果 DPI=96)。
-                                // 实际上 CanvasRenderTarget(w, h, dpi) -> 物理像素 = w * dpi/96.
-                                // 我们传入了 (SizeInPixels.W, SizeInPixels.H, rawBitmap.Dpi)。
-                                // 物理像素 = SizeInPixels * (Dpi/96)。这可能会导致输出尺寸变大如果 Dpi != 96。
-                                // 为了确保 1:1 输出，我们可以强制 RenderTarget DPI = 96。
-                                // 这样 RenderTarget 的逻辑尺寸(DIPs) = 物理像素尺寸。
-
-                                // 重新创建以确保 1:1
-                            }
-                        }
-
-                        // 重新修正 Save 逻辑以确保绝对 1:1 (忽略原始 DPI)
-                        // 重新修正 Save 逻辑以确保绝对 1:1 (忽略原始 DPI)
-                        using (var renderTarget = new CanvasRenderTarget(
-                            device,
-                            (float)rawBitmap.SizeInPixels.Width,
-                            (float)rawBitmap.SizeInPixels.Height,
-                            96.0f, // 强制 96 DPI
-                            DirectXPixelFormat.R16G16B16A16Float,
-                            CanvasAlphaMode.Premultiplied))
-                        {
-                            // 1. 先将笔迹绘制到一个临时的 sRGB RenderTarget 上
-                            // 这样我们明确了笔迹是在 sRGB 空间中定义的
-                            using (var inkRenderTarget = new CanvasRenderTarget(
-                                device,
-                                (float)rawBitmap.SizeInPixels.Width,
-                                (float)rawBitmap.SizeInPixels.Height,
-                                96.0f,
-                                DirectXPixelFormat.B8G8R8A8UIntNormalized, // 标准 sRGB 格式
-                                CanvasAlphaMode.Premultiplied))
-                            {
-                                using (var dsInk = inkRenderTarget.CreateDrawingSession())
-                                {
-                                    dsInk.Clear(Windows.UI.Colors.Transparent);
-
-                                    // 计算缩放并应用
-                                    float scaleX = (float)(rawBitmap.SizeInPixels.Width / inkCanvas.Width);
-                                    float scaleY = (float)(rawBitmap.SizeInPixels.Height / inkCanvas.Height);
-                                    if (!float.IsNaN(scaleX) && !float.IsNaN(scaleY) && !float.IsInfinity(scaleX) && !float.IsInfinity(scaleY))
-                                    {
-                                        dsInk.Transform = Matrix3x2.CreateScale(scaleX, scaleY);
-                                    }
-
-                                    dsInk.DrawInk(inkCanvas.InkPresenter.StrokeContainer.GetStrokes());
-                                }
-
-                                // 2. 合成最终图片
-                                using (var ds = renderTarget.CreateDrawingSession())
-                                {
-                                    ds.Clear(Windows.UI.Colors.Transparent);
-
-                                    // 绘制 HDR 原图 (直接保留 rawBitmap 数据)
-                                    ds.DrawImage(rawBitmap, new Windows.Foundation.Rect(0, 0, renderTarget.Size.Width, renderTarget.Size.Height));
-
-                                    // 绘制笔迹层
-                                    // 由于 inkRenderTarget 是 sRGB 的，而目标 renderTarget 是 ScRGB (Linear) 的
-                                    // 我们需要进行 sRGB -> Linear 的转换，即 Gamma 2.2 扩展
-                                    // 这样 0.9 sRGB 才会变成正确的 ~0.79 Linear，而不是被当做 0.9 Linear (过亮)
-                                    // 3. 计算 SDR 白点增益
-                                    // scRGB 标准定义 1.0 = 80 nits。但屏幕的 SDR 白点通常高于 80 nits (e.g. 200 nits)。
-                                    // 为了让 sRGB 笔迹看起来和屏幕上显示的一致 (屏幕上 sRGB White 被映射到了 SdrWhiteLevel)，
-                                    // 我们需要对笔迹应用增益：Gain = SdrWhiteLevel / 80。
-                                    float sdrWhiteGain = 1.0f;
-                                    try
-                                    {
-                                        var mainDisplayInfo = DisplayInformation.GetForCurrentView();
-                                        var colorInfo = mainDisplayInfo.GetAdvancedColorInfo();
-                                        if (colorInfo != null)
-                                        {
-                                            sdrWhiteGain = (float)colorInfo.SdrWhiteLevelInNits / 80.0f;
-                                        }
-                                    }
-                                    catch { /* Fallback to 1.0 */ }
-
-                                    // 4. 生成 sRGB -> Linear 的查找表 (Look-Up Table)
-                                    // 这比简单的 Gamma 2.2 更精确，因为它遵循 sRGB 的分段函数定义
-                                    float[] srgbToLinearTable = new float[256];
-                                    for (int i = 0; i < 256; i++)
-                                    {
-                                        float u = i / 255.0f; // 归一化输入
-                                        float val;
-                                        if (u <= 0.04045f)
-                                        {
-                                            val = u / 12.92f;
-                                        }
-                                        else
-                                        {
-                                            val = (float)Math.Pow((u + 0.055) / 1.055, 2.4);
-                                        }
-                                        // 同时应用白点增益
-                                        srgbToLinearTable[i] = val * sdrWhiteGain;
-                                    }
-
-                                    // 构建渲染链：
-                                    // Ink(Premul) -> UnPremul -> Table(Linearize) -> Premul -> Draw
-                                    // 必须先 UnPremultiply，否则对于半透明像素 (边缘抗锯齿)，
-                                    // R_premul = R * A。直接查表会导致非线性误差 (LUT(R*A) != LUT(R)*A)。
-                                    using (var unpremulEffect = new UnPremultiplyEffect { Source = inkRenderTarget })
-                                    using (var tableEffect = new TableTransferEffect
-                                    {
-                                        Source = unpremulEffect,
-                                        RedTable = srgbToLinearTable,
-                                        GreenTable = srgbToLinearTable,
-                                        BlueTable = srgbToLinearTable,
-                                        // AlphaTable 留空，默认为 Identity
-                                        ClampOutput = false
-                                    })
-                                    using (var premulEffect = new PremultiplyEffect { Source = tableEffect })
-                                    {
-                                        ds.DrawImage(premulEffect);
-                                    }
-                                }
-                            }
-
-                            await renderTarget.SaveAsync(stream, CanvasBitmapFileFormat.JpegXR);
-                        }
+                        initialDir = srcDir;
                     }
                 }
+
+                string savePath;
+                int filterIndex;
+                using (var dialog = new System.Windows.Forms.SaveFileDialog())
+                {
+                    dialog.Title = "保存图像";
+                    dialog.Filter = ImageCodecService.BuildSaveDialogFilter(options);
+                    dialog.FilterIndex = 1;
+                    dialog.AddExtension = true;
+                    dialog.OverwritePrompt = true;
+                    dialog.FileName = suggestedBase;
+                    dialog.InitialDirectory = initialDir;
+
+                    if (dialog.ShowDialog(_coreWindowHost) != System.Windows.Forms.DialogResult.OK)
+                        return;
+
+                    savePath = dialog.FileName;
+                    filterIndex = dialog.FilterIndex;
+                }
+
+                ImageFileFormat targetFormat = ImageCodecService.ResolveSelectedSaveFormat(
+                    options, filterIndex, savePath, _document.OriginalFormat);
+
+                // 使用干笔迹容器（含荧光笔），与 PreviewGpuBitmap 预览 100% 一致
+                var strokes = _dryStrokeContainer.GetStrokes();
+                double inkW = _currentLogicalWidth > 0 ? _currentLogicalWidth : inkCanvas.Width;
+                double inkH = _currentLogicalHeight > 0 ? _currentLogicalHeight : inkCanvas.Height;
+                float[] composited = ImageEditorPipeline.CompositeInkToLinearRgba(
+                    _document,
+                    strokes,
+                    inkW,
+                    inkH,
+                    _displayState,
+                    _renderer.Device);
+
+                // 仅在目标为 Ultra HDR JPEG / Ultra HDR PNG 时单独构建 SDR 层（Ink 以严格 SDR 原色叠加且应用 SDR 独立调节）
+                float[] explicitSdrBase = null;
+                if (targetFormat == ImageFileFormat.UltraHdrJpeg ||
+                    (targetFormat == ImageFileFormat.Jpeg && _document.ColorInfo.IsHdr) ||
+                    targetFormat == ImageFileFormat.UltraHdrPng)
+                {
+                    explicitSdrBase = ImageEditorPipeline.CompositeUltraHdrSdrLayerRgba(
+                        _document,
+                        strokes,
+                        inkW,
+                        inkH,
+                        _renderer.Device);
+                }
+
+                await ImageCodecService.SaveToPathAsync(
+                    savePath,
+                    composited,
+                    _document.PixelWidth,
+                    _document.PixelHeight,
+                    _document.ColorInfo,
+                    targetFormat,
+                    _document.DpiX,
+                    _document.DpiY,
+                    _document.ExifBytes,
+                    _renderer.Device,
+                    jxlLossless: true,
+                    explicitSdrBaseLinearRgba: explicitSdrBase);
+
+                ImageStatusText.Text = $"已保存: {Path.GetFileName(savePath)} ({ImageCodecService.GetFormatDisplayName(targetFormat)} | {_document.ColorInfo.DisplaySummary})";
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"SaveImageAsync Error: {ex.Message}");
+                await ShowErrorDialogAsync("保存图像失败", ex.Message);
             }
         }
 
+        private async Task ShowErrorDialogAsync(string title, string message)
+        {
+            System.Diagnostics.Debug.WriteLine($"{title}: {message}");
+            try
+            {
+                var dialog = new ContentDialog
+                {
+                    Title = title,
+                    Content = message,
+                    CloseButtonText = "确定",
+                    XamlRoot = this.XamlRoot
+                };
+                await dialog.ShowAsync();
+            }
+            catch
+            {
+                // 若 XamlRoot 尚未就绪，降级为调试日志
+            }
+        }
+
+        #endregion
+
+        #region 裁剪与工具切换
+
         private void CropButton_Click(object sender, RoutedEventArgs e)
         {
-            if (rawBitmap == null) return;
+            if (_document == null) return;
 
-            // 界面状态: 开启裁剪，关闭抓手
             CropButton.IsChecked = true;
             HandToolButton.IsChecked = false;
             MainInkToolbar.ActiveTool = null;
 
-            // 初始化并显示裁剪控件（工具栏由 SelectionChanged 事件控制）
+            double w = _currentLogicalWidth > 0 ? _currentLogicalWidth : DisplayCanvasPanel.Width;
+            double h = _currentLogicalHeight > 0 ? _currentLogicalHeight : DisplayCanvasPanel.Height;
             cropControl.Visibility = Visibility.Visible;
-            cropControl.Initialize(DisplayImage.ActualWidth, DisplayImage.ActualHeight);
+            cropControl.Initialize(w, h);
         }
 
         private void CropControl_SelectionChanged(object sender, bool hasSelection)
@@ -320,94 +935,65 @@ namespace MicroWinUI
         {
             cropControl.Visibility = Visibility.Collapsed;
             CropButtonPanel.Visibility = Visibility.Collapsed;
-
-            // 退出裁剪
             CropButton.IsChecked = false;
-            // 恢复抓手? 由调用方决定
         }
 
-        private async void CropControl_CropConfirmed(object sender, Windows.Foundation.Rect uiCropRect)
+        private void CropControl_CropConfirmed(object sender, Windows.Foundation.Rect uiCropRect)
         {
             try
             {
                 cropControl.Visibility = Visibility.Collapsed;
                 CropButtonPanel.Visibility = Visibility.Collapsed;
-
                 CropButton.IsChecked = false;
                 EnableHandMode();
 
-                // 1. 计算图片空间的裁剪区域
-                double scaleFactor = rawBitmap.SizeInPixels.Width / DisplayImage.ActualWidth;
-                Windows.Foundation.Rect pixelRect = new Windows.Foundation.Rect(
-                    Math.Round(uiCropRect.X * scaleFactor),
-                    Math.Round(uiCropRect.Y * scaleFactor),
-                    Math.Round(uiCropRect.Width * scaleFactor),
-                    Math.Round(uiCropRect.Height * scaleFactor));
+                if (_document == null) return;
 
-                var device = CanvasDevice.GetSharedDevice();
+                double uiW = _currentLogicalWidth > 0 ? _currentLogicalWidth : DisplayCanvasPanel.Width;
+                double uiH = _currentLogicalHeight > 0 ? _currentLogicalHeight : DisplayCanvasPanel.Height;
+                if (uiW <= 0 || uiH <= 0) return;
 
-                // 2. 裁剪图片 (创建新的 rawBitmap)
-                // 使用 RenderTarget 绘制原图的指定区域到新画布
-                var newBitmap = new CanvasRenderTarget(
-                    device,
-                    (float)pixelRect.Width,
-                    (float)pixelRect.Height,
-                    rawBitmap.Dpi,
-                    rawBitmap.Format,
-                    CanvasAlphaMode.Premultiplied);
+                double scaleX = _document.PixelWidth / uiW;
+                double scaleY = _document.PixelHeight / uiH;
+                var pixelRect = new Windows.Foundation.Rect(
+                    Math.Round(uiCropRect.X * scaleX),
+                    Math.Round(uiCropRect.Y * scaleY),
+                    Math.Round(uiCropRect.Width * scaleX),
+                    Math.Round(uiCropRect.Height * scaleY));
 
-                using (var ds = newBitmap.CreateDrawingSession())
-                {
-                    ds.Clear(Windows.UI.Colors.Transparent);
-                    // 将原图向左上移动，相当于截取 cropRect 区域
-                    ds.DrawImage(rawBitmap, (float)-pixelRect.X, (float)-pixelRect.Y);
-                }
+                // 精确像素裁切
+                InvalidateCachedSdrBase();
+                ImageEditorPipeline.Crop(_document, pixelRect, _renderer.Device);
 
-                // 更新 rawBitmap 引用
-                rawBitmap = newBitmap;
+                // 按精确像素换算后的逻辑尺寸更新所有叠加层，防止 0.5px 累积偏移
+                double newLogicalW = _document.PixelWidth / scaleX;
+                double newLogicalH = _document.PixelHeight / scaleY;
+                double translateX = -pixelRect.X / scaleX;
+                double translateY = -pixelRect.Y / scaleY;
 
-                // 3. 更新笔迹位置
-                // 笔迹使用的是 UI 坐标系 (DisplayImage.ActualWidth x ActualHeight)
-                // 裁剪掉左上角 (X, Y)，相当于所有笔迹向左上平移 (-X, -Y)
-                var container = inkCanvas.InkPresenter.StrokeContainer;
-                var strokes = container.GetStrokes();
+                var strokes = _dryStrokeContainer.GetStrokes();
                 if (strokes.Count > 0)
                 {
-                    // 创建平移矩阵
-                    var translation = Matrix3x2.CreateTranslation((float)-uiCropRect.X, (float)-uiCropRect.Y);
-
+                    var translation = Matrix3x2.CreateTranslation((float)translateX, (float)translateY);
                     foreach (var stroke in strokes)
                     {
-                        var transform = stroke.PointTransform;
-                        stroke.PointTransform = Matrix3x2.Multiply(transform, translation);
+                        stroke.PointTransform = Matrix3x2.Multiply(stroke.PointTransform, translation);
                     }
-
-                    // 必须重新赋值 strokes 吗？InkStroke 是引用对象，修改属性应即时生效。
-                    // 但为了触发重绘，可能需要一点操作。MoveSelected 是官方推荐。
-                    // 但 InkStroke.PointTransform 文档说 "This property is read/write".
                 }
 
-                // 4. 更新显示的 Image
-                // 将新的 rawBitmap 转回 BitmapImage 以显示 (保留 HDR 能力)
-                using (var stream = new InMemoryRandomAccessStream())
-                {
-                    await rawBitmap.SaveAsync(stream, CanvasBitmapFileFormat.JpegXR);
-                    stream.Seek(0);
+                _currentLogicalWidth = newLogicalW;
+                _currentLogicalHeight = newLogicalH;
+                ImageGrid.Width = newLogicalW;
+                ImageGrid.Height = newLogicalH;
+                DisplayCanvasPanel.Width = newLogicalW;
+                DisplayCanvasPanel.Height = newLogicalH;
+                inkCanvas.Width = newLogicalW;
+                inkCanvas.Height = newLogicalH;
+                cropControl.Width = newLogicalW;
+                cropControl.Height = newLogicalH;
 
-                    var newImg = new BitmapImage();
-                    newImg.CreateOptions = BitmapCreateOptions.IgnoreImageCache;
-                    await newImg.SetSourceAsync(stream);
-                    DisplayImage.Source = newImg;
-                }
-
-                // 5. 更新控件尺寸
-                DisplayImage.Width = uiCropRect.Width;
-                DisplayImage.Height = uiCropRect.Height;
-                inkCanvas.Width = uiCropRect.Width;
-                inkCanvas.Height = uiCropRect.Height;
-
-                // 清除裁剪控件的状态
-                // (Optional: 可以在 CropControl.Initialize 里重置)
+                RebuildCompositedDisplayAndRender();
+                UpdateStatusText();
             }
             catch (Exception ex)
             {
@@ -428,13 +1014,20 @@ namespace MicroWinUI
 
         private void EnableHandMode()
         {
-            // 如果裁剪处于活动状态，取消它 (仅隐藏 UI，不触发状态循环，因下文会设置状态)
             if (cropControl.Visibility == Visibility.Visible)
             {
                 cropControl.Cancel();
             }
 
             _isHandMode = true;
+            _isEraserMode = false;
+            _isCurrentToolHighlighter = false;
+            _isDrawingLiveHighlighter = false;
+            _liveHighlighterDirty = false;
+            StopLiveHighlighterRendering();
+            _renderer.ClearLiveHighlighterMask();
+            _liveHighlighterPoints.Clear();
+            _lastErasePoint = null;
             inkCanvas.InkPresenter.IsInputEnabled = false;
 
             HandToolButton.IsChecked = true;
@@ -444,14 +1037,34 @@ namespace MicroWinUI
 
         private void EnableInkMode()
         {
-            // 如果裁剪处于活动状态，取消它
             if (cropControl.Visibility == Visibility.Visible)
             {
                 cropControl.Cancel();
             }
 
             _isHandMode = false;
+            _lastErasePoint = null;
             inkCanvas.InkPresenter.IsInputEnabled = true;
+
+            if (MainInkToolbar.ActiveTool is InkToolbarEraserButton)
+            {
+                _isEraserMode = true;
+                _isCurrentToolHighlighter = false;
+                inkCanvas.InkPresenter.InputProcessingConfiguration.Mode = InkInputProcessingMode.None;
+            }
+            else if (MainInkToolbar.ActiveTool is InkToolbarHighlighterButton)
+            {
+                _isEraserMode = false;
+                _isCurrentToolHighlighter = true;
+                inkCanvas.InkPresenter.InputProcessingConfiguration.Mode = InkInputProcessingMode.None;
+                SyncWetInkAttributesForHdr();
+            }
+            else
+            {
+                _isEraserMode = false;
+                _isCurrentToolHighlighter = false;
+                inkCanvas.InkPresenter.InputProcessingConfiguration.Mode = InkInputProcessingMode.Inking;
+            }
 
             HandToolButton.IsChecked = false;
             CropButton.IsChecked = false;
@@ -459,25 +1072,26 @@ namespace MicroWinUI
 
         private void HandToolButton_Click(object sender, RoutedEventArgs e)
         {
-            // 模拟 RadioButton 行为：点击即选中，不允许点击取消
             HandToolButton.IsChecked = true;
             EnableHandMode();
         }
 
         private void InkToolbar_ActiveToolChanged(InkToolbar sender, object args)
         {
-            // 如果切换到了画笔
             if (sender.ActiveTool != null)
             {
                 EnableInkMode();
             }
         }
 
+        #endregion
+
+        #region 抓手拖拽与惯性滚动
+
         private void MainScrollViewer_PointerPressed(object sender, Windows.UI.Xaml.Input.PointerRoutedEventArgs e)
         {
             if (_isHandMode)
             {
-                // 停止惯性滚动
                 StopInertia();
 
                 _lastDragPoint = e.GetCurrentPoint(MainScrollViewer).Position;
@@ -489,8 +1103,6 @@ namespace MicroWinUI
             }
         }
 
-
-
         private void MainScrollViewer_PointerMoved(object sender, Windows.UI.Xaml.Input.PointerRoutedEventArgs e)
         {
             if (_isHandMode && _lastDragPoint.HasValue)
@@ -501,7 +1113,6 @@ namespace MicroWinUI
                 double deltaX = currentPoint.X - _lastDragPoint.Value.X;
                 double deltaY = currentPoint.Y - _lastDragPoint.Value.Y;
 
-                // 计算瞬时速度 (pixels / ms)
                 double dt = (currentTime - _lastMoveTime).TotalMilliseconds;
                 if (dt > 0)
                 {
@@ -524,13 +1135,11 @@ namespace MicroWinUI
                 (sender as UIElement).ReleasePointerCapture(e.Pointer);
                 e.Handled = true;
 
-                // 如果用户在释放前停留了超过 50ms，认为是有意停止，不进行惯性
                 if ((DateTime.Now - _lastMoveTime).TotalMilliseconds > 50)
                 {
                     _velocity = Vector2.Zero;
                 }
 
-                // 如果速度足够大，启动惯性滚动
                 if (_velocity.LengthSquared() > VelocityThreshold * VelocityThreshold)
                 {
                     StartInertia();
@@ -558,23 +1167,21 @@ namespace MicroWinUI
 
         private void OnCompositionTargetRendering(object sender, object e)
         {
-            // 简单物理模拟: 速度衰减与位移更新
-            // 假设帧率为 60fps, dt ~ 16.6ms
             double dt = 16.6;
-
             double dX = _velocity.X * dt;
             double dY = _velocity.Y * dt;
 
             MainScrollViewer.ChangeView(MainScrollViewer.HorizontalOffset - dX, MainScrollViewer.VerticalOffset - dY, null, true);
 
             _velocity *= (float)Friction;
-
-            // 当速度极小时停止
             if (_velocity.LengthSquared() < 0.001)
             {
                 StopInertia();
             }
         }
+
+        #endregion
+
         public bool IsCheckedNegation(bool? value) => !(value == true);
     }
 }
