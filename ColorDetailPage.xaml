@@ -10,26 +10,92 @@
     <Grid Padding="14" Background="Transparent">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
+            <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
         </Grid.RowDefinitions>
 
-        <!-- 顶部 HDR / SDR 颜色预览框（Win2D CanvasSwapChainPanel 自绘，支持半透明棋盘格） -->
-        <Border Grid.Row="0"
-                Height="60"
-                Margin="0,0,0,12"
-                Padding="2"
-                CornerRadius="6"
+        <!-- 顶部左右双颜色预览框：左侧 HDR 颜色，右侧 SDR 颜色（随单选框峰值模式变化） -->
+        <Grid Grid.Row="0" Margin="0,0,0,10">
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="*"/>
+                <ColumnDefinition Width="*"/>
+            </Grid.ColumnDefinitions>
+
+            <StackPanel Grid.Column="0" Margin="0,0,4,0" Spacing="4">
+                <TextBlock Text="HDR 颜色"
+                           FontSize="11"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Margin="2,0,0,0"/>
+                <Border Height="54"
+                        Padding="2"
+                        CornerRadius="6"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                    <canvas:CanvasSwapChainPanel x:Name="HdrPreviewSwapChainPanel"
+                                                 HorizontalAlignment="Stretch"
+                                                 VerticalAlignment="Stretch"
+                                                 SizeChanged="HdrPreviewSwapChainPanel_SizeChanged"/>
+                </Border>
+            </StackPanel>
+
+            <StackPanel Grid.Column="1" Margin="4,0,0,0" Spacing="4">
+                <TextBlock Text="SDR 颜色"
+                           FontSize="11"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           Margin="2,0,0,0"/>
+                <Border Height="54"
+                        Padding="2"
+                        CornerRadius="6"
+                        BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                        BorderThickness="1"
+                        Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+                    <canvas:CanvasSwapChainPanel x:Name="SdrPreviewSwapChainPanel"
+                                                 HorizontalAlignment="Stretch"
+                                                 VerticalAlignment="Stretch"
+                                                 SizeChanged="SdrPreviewSwapChainPanel_SizeChanged"/>
+                </Border>
+            </StackPanel>
+        </Grid>
+
+        <!-- 8 位取色峰值模式切换单选框 -->
+        <Border Grid.Row="1"
+                Margin="0,0,0,10"
+                Padding="12,6"
+                CornerRadius="8"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"
                 Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
-            <canvas:CanvasSwapChainPanel x:Name="PreviewSwapChainPanel"
-                                         HorizontalAlignment="Stretch"
-                                         VerticalAlignment="Stretch"
-                                         SizeChanged="PreviewSwapChainPanel_SizeChanged"/>
+            <Grid>
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+                <TextBlock Grid.Column="0"
+                           Text="8 位基准"
+                           FontSize="12"
+                           Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                           VerticalAlignment="Center"
+                           Margin="0,0,12,0"/>
+                <StackPanel Grid.Column="1" Orientation="Horizontal" Spacing="14" HorizontalAlignment="Right" VerticalAlignment="Center">
+                    <RadioButton x:Name="SystemSdrPeakRadio"
+                                 GroupName="DetailSdrPeakModeGroup"
+                                 Content="系统 SDR 亮度 (80 nits)"
+                                 MinWidth="0"
+                                 FontSize="12"
+                                 Checked="PeakModeRadio_Checked"/>
+                    <RadioButton x:Name="Fixed80NitsPeakRadio"
+                                 GroupName="DetailSdrPeakModeGroup"
+                                 Content="80 尼特峰值"
+                                 MinWidth="0"
+                                 FontSize="12"
+                                 Checked="PeakModeRadio_Checked"/>
+                </StackPanel>
+            </Grid>
         </Border>
 
         <!-- 7 行 3 列颜色信息表格 -->
-        <Border Grid.Row="1"
+        <Border Grid.Row="2"
                 CornerRadius="8"
                 BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
                 BorderThickness="1"

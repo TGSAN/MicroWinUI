@@ -9,21 +9,36 @@ namespace MicroWinUI
 {
     public sealed partial class ColorDetailPage : Page
     {
-        private ColorPickerSwatchRenderer _swatchRenderer;
+        public event EventHandler<SdrColorPeakMode> PeakModeChanged;
+
+        private CanvasDevice _canvasDevice;
+        private ColorPickerSwatchRenderer _hdrSwatchRenderer;
+        private ColorPickerSwatchRenderer _sdrSwatchRenderer;
         private readonly TextBlock[] _valueTexts;
         private readonly FontIcon[] _copyIcons;
         private readonly TextBlock[] _copyLabels;
         private readonly string[] _currentValues = new string[7];
         private readonly DispatcherTimer[] _feedbackTimers = new DispatcherTimer[7];
 
-        private SampledPixelInfo _lastSample;
+        private SampledPixelInfo _rawSample;
+        private SampledPixelInfo _activeSample;
         private ImageColorInfo _lastColorInfo;
         private DisplayColorState _lastDisplayState;
+        private SdrColorPeakMode _currentPeakMode = SdrColorPeakMode.SystemSdrWhite;
         private bool _lastPreviewSdrLayer;
+        private bool _isSyncingPeakModeUi;
 
         public ColorDetailPage()
         {
-            this.InitializeComponent();
+            _isSyncingPeakModeUi = true;
+            try
+            {
+                this.InitializeComponent();
+            }
+            finally
+            {
+                _isSyncingPeakModeUi = false;
+            }
 
             _valueTexts = new[] { ValueText0, ValueText1, ValueText2, ValueText3, ValueText4, ValueText5, ValueText6 };
             _copyIcons = new[] { CopyIcon0, CopyIcon1, CopyIcon2, CopyIcon3, CopyIcon4, CopyIcon5, CopyIcon6 };
@@ -45,65 +60,167 @@ namespace MicroWinUI
 
         public void Initialize(CanvasDevice device)
         {
-            if (_swatchRenderer != null) return;
-            _swatchRenderer = new ColorPickerSwatchRenderer(device);
+            _canvasDevice = device ?? CanvasDevice.GetSharedDevice();
+            if (_hdrSwatchRenderer == null)
+                _hdrSwatchRenderer = new ColorPickerSwatchRenderer(_canvasDevice);
+            if (_sdrSwatchRenderer == null)
+                _sdrSwatchRenderer = new ColorPickerSwatchRenderer(_canvasDevice);
         }
 
         public void UpdateColor(
             SampledPixelInfo info,
             ImageColorInfo colorInfo,
             DisplayColorState displayState,
+            SdrColorPeakMode peakMode = SdrColorPeakMode.SystemSdrWhite,
             bool previewSdrLayer = false)
         {
             if (info == null) return;
 
-            _lastSample = info;
+            _rawSample = info;
             _lastColorInfo = colorInfo;
             _lastDisplayState = displayState;
+            _currentPeakMode = peakMode;
             _lastPreviewSdrLayer = previewSdrLayer;
 
-            _currentValues[0] = info.FormatCoordinate();
-            _currentValues[1] = info.FormatLuminanceValue();
-            _currentValues[2] = info.FormatRgb8Hex();
-            _currentValues[3] = info.FormatRgb8Decimal();
-            _currentValues[4] = info.FormatRgbFloat32();
-            _currentValues[5] = info.FormatHsv8();
-            _currentValues[6] = info.FormatHsl8();
+            _isSyncingPeakModeUi = true;
+            try
+            {
+                SystemSdrPeakRadio.Content = ColorPickerPreferences.FormatPeakModeLabel(SdrColorPeakMode.SystemSdrWhite, displayState);
+                SystemSdrPeakRadio.IsChecked = peakMode == SdrColorPeakMode.SystemSdrWhite;
+                Fixed80NitsPeakRadio.IsChecked = peakMode == SdrColorPeakMode.Peak80Nits;
+            }
+            finally
+            {
+                _isSyncingPeakModeUi = false;
+            }
+
+            RefreshForCurrentPeakMode();
+        }
+
+        public void SetPeakMode(SdrColorPeakMode peakMode)
+        {
+            if (_currentPeakMode == peakMode && _activeSample != null)
+                return;
+
+            _currentPeakMode = peakMode;
+            _isSyncingPeakModeUi = true;
+            try
+            {
+                SystemSdrPeakRadio.IsChecked = peakMode == SdrColorPeakMode.SystemSdrWhite;
+                Fixed80NitsPeakRadio.IsChecked = peakMode == SdrColorPeakMode.Peak80Nits;
+            }
+            finally
+            {
+                _isSyncingPeakModeUi = false;
+            }
+
+            RefreshForCurrentPeakMode();
+        }
+
+        private void RefreshForCurrentPeakMode()
+        {
+            if (_rawSample == null) return;
+
+            _activeSample = ColorSampler.CreateSampleFromLinearPixel(
+                _rawSample.X,
+                _rawSample.Y,
+                _rawSample.LinearR,
+                _rawSample.LinearG,
+                _rawSample.LinearB,
+                _rawSample.Alpha,
+                _lastColorInfo,
+                _lastDisplayState,
+                _lastPreviewSdrLayer,
+                _currentPeakMode);
+
+            _currentValues[0] = _activeSample.FormatCoordinate();
+            _currentValues[1] = _activeSample.FormatLuminanceValue();
+            _currentValues[2] = _activeSample.FormatRgb8Hex();
+            _currentValues[3] = _activeSample.FormatRgb8Decimal();
+            _currentValues[4] = _activeSample.FormatRgbFloat32();
+            _currentValues[5] = _activeSample.FormatHsv8();
+            _currentValues[6] = _activeSample.FormatHsl8();
 
             for (int i = 0; i < _valueTexts.Length; i++)
             {
                 _valueTexts[i].Text = _currentValues[i];
             }
 
-            RenderSwatch();
+            RenderHdrSwatch();
+            RenderSdrSwatch();
         }
 
-        private void RenderSwatch()
+        private void PeakModeRadio_Checked(object sender, RoutedEventArgs e)
         {
-            if (_lastSample == null) return;
-            if (_swatchRenderer == null)
+            if (_isSyncingPeakModeUi || SystemSdrPeakRadio == null || Fixed80NitsPeakRadio == null) return;
+
+            var nextMode = ReferenceEquals(sender, Fixed80NitsPeakRadio) || Fixed80NitsPeakRadio.IsChecked == true
+                ? SdrColorPeakMode.Peak80Nits
+                : SdrColorPeakMode.SystemSdrWhite;
+            if (nextMode == _currentPeakMode) return;
+
+            _currentPeakMode = nextMode;
+            ColorPickerPreferences.CurrentPeakMode = nextMode;
+            RefreshForCurrentPeakMode();
+            PeakModeChanged?.Invoke(this, nextMode);
+        }
+
+        private void RenderHdrSwatch()
+        {
+            if (_activeSample == null || HdrPreviewSwapChainPanel == null) return;
+            if (_hdrSwatchRenderer == null)
             {
-                _swatchRenderer = new ColorPickerSwatchRenderer(CanvasDevice.GetSharedDevice());
+                _hdrSwatchRenderer = new ColorPickerSwatchRenderer(_canvasDevice ?? CanvasDevice.GetSharedDevice());
             }
 
             try
             {
-                _swatchRenderer.RenderToPanel(
-                    PreviewSwapChainPanel,
-                    _lastSample,
+                _hdrSwatchRenderer.RenderToPanel(
+                    HdrPreviewSwapChainPanel,
+                    _activeSample,
                     _lastColorInfo,
                     _lastDisplayState,
-                    _lastPreviewSdrLayer);
+                    _lastPreviewSdrLayer,
+                    SwatchRenderMode.Hdr);
             }
             catch (Exception ex)
             {
-                System.Diagnostics.Debug.WriteLine($"ColorDetailPage 色块渲染失败: {ex.Message}");
+                System.Diagnostics.Debug.WriteLine($"ColorDetailPage HDR 色块渲染失败: {ex.Message}");
             }
         }
 
-        private void PreviewSwapChainPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+        private void RenderSdrSwatch()
         {
-            RenderSwatch();
+            if (_activeSample == null || SdrPreviewSwapChainPanel == null) return;
+            if (_sdrSwatchRenderer == null)
+            {
+                _sdrSwatchRenderer = new ColorPickerSwatchRenderer(_canvasDevice ?? CanvasDevice.GetSharedDevice());
+            }
+
+            try
+            {
+                _sdrSwatchRenderer.RenderToPanel(
+                    SdrPreviewSwapChainPanel,
+                    _activeSample,
+                    _lastColorInfo,
+                    _lastDisplayState,
+                    _lastPreviewSdrLayer,
+                    SwatchRenderMode.Sdr8Bit);
+            }
+            catch (Exception ex)
+            {
+                System.Diagnostics.Debug.WriteLine($"ColorDetailPage SDR 色块渲染失败: {ex.Message}");
+            }
+        }
+
+        private void HdrPreviewSwapChainPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            RenderHdrSwatch();
+        }
+
+        private void SdrPreviewSwapChainPanel_SizeChanged(object sender, SizeChangedEventArgs e)
+        {
+            RenderSdrSwatch();
         }
 
         private void CopyButton_Click(object sender, RoutedEventArgs e)
@@ -131,11 +248,18 @@ namespace MicroWinUI
                 _feedbackTimers[i]?.Stop();
             }
 
-            if (_swatchRenderer != null)
+            if (_hdrSwatchRenderer != null)
             {
-                _swatchRenderer.DetachPanel(PreviewSwapChainPanel);
-                _swatchRenderer.Dispose();
-                _swatchRenderer = null;
+                _hdrSwatchRenderer.DetachPanel(HdrPreviewSwapChainPanel);
+                _hdrSwatchRenderer.Dispose();
+                _hdrSwatchRenderer = null;
+            }
+
+            if (_sdrSwatchRenderer != null)
+            {
+                _sdrSwatchRenderer.DetachPanel(SdrPreviewSwapChainPanel);
+                _sdrSwatchRenderer.Dispose();
+                _sdrSwatchRenderer = null;
             }
         }
     }

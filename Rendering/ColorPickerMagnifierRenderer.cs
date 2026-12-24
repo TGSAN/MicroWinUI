@@ -221,13 +221,25 @@ namespace MicroWinUI.Rendering
     }
 
     /// <summary>
-    /// 颜色详细信息窗口顶部色块预览真 HDR / WCG / SDR 自绘渲染器。
-    /// 复用 Win2DImageRenderer.RenderToSession 管线，支持半透明棋盘格与 HDR 高光准确显示。
+    /// 色块预览渲染模式（HDR FP16 真实高光 vs 纯 SDR 8-bit BGRA8）
+    /// </summary>
+    public enum SwatchRenderMode
+    {
+        /// <summary>HDR 渲染（HDR/WCG 屏使用 FP16 SwapChain 呈现真实高光与广色域，SDR 屏自动 ToneMap）</summary>
+        Hdr = 0,
+        /// <summary>纯 SDR 8 位渲染（始终使用 BGRA8 sRGB 呈现当前 8 位取色模式对应的 SDR 颜色与半透明棋盘格）</summary>
+        Sdr8Bit = 1
+    }
+
+    /// <summary>
+    /// 颜色预览色块真 HDR / 纯 SDR 8-bit 自绘渲染器。
+    /// 支持 Flyout 预览块按格式动态切换 HDR/SDR，以及颜色详情窗口左右双预览块独立渲染。
     /// </summary>
     public sealed class ColorPickerSwatchRenderer : IDisposable
     {
         private readonly CanvasDevice _device;
         private CanvasBitmap _srcBmp;
+        private DirectXPixelFormat _srcFormat;
         private int _srcW;
         private int _srcH;
         private CanvasSwapChain _swapChain;
@@ -323,7 +335,69 @@ namespace MicroWinUI.Rendering
         }
 
         /// <summary>
-        /// 离线渲染顶部色块预览（供 MicroWinUI.SelfTest 定量验证 HDR 高光、棋盘格与 ToneMap）。
+        /// 构建纯 SDR 8 位色块预览的 BGRA8 像素缓冲（不透明精确输出 (B8,G8,R8,255)，半透明在线性 sRGB 空间合成 8px 棋盘格）。
+        /// </summary>
+        public static byte[] BuildSdr8SwatchBgraBytes(SampledPixelInfo sample, int width, int height)
+        {
+            int w = Math.Max(1, width);
+            int h = Math.Max(1, height);
+            var bytes = new byte[w * h * 4];
+            if (sample == null)
+            {
+                for (int i = 3; i < bytes.Length; i += 4) bytes[i] = 255;
+                return bytes;
+            }
+
+            byte r8 = sample.R8;
+            byte g8 = sample.G8;
+            byte b8 = sample.B8;
+            float la = (float)ColorMath.Clamp01(sample.Alpha);
+
+            if (la >= 0.9999f)
+            {
+                for (int i = 0; i < bytes.Length; i += 4)
+                {
+                    bytes[i] = b8;
+                    bytes[i + 1] = g8;
+                    bytes[i + 2] = r8;
+                    bytes[i + 3] = 255;
+                }
+                return bytes;
+            }
+
+            double sr = ColorMath.SrgbToLinear(r8 / 255.0);
+            double sg = ColorMath.SrgbToLinear(g8 / 255.0);
+            double sb = ColorMath.SrgbToLinear(b8 / 255.0);
+            double bgLight = ColorMath.SrgbToLinear(228.0 / 255.0);
+            double bgDark = ColorMath.SrgbToLinear(192.0 / 255.0);
+            double invA = 1.0 - la;
+
+            byte lightR = ColorSampler.LinearToSrgbByte(sr * la + bgLight * invA);
+            byte lightG = ColorSampler.LinearToSrgbByte(sg * la + bgLight * invA);
+            byte lightB = ColorSampler.LinearToSrgbByte(sb * la + bgLight * invA);
+            byte darkR = ColorSampler.LinearToSrgbByte(sr * la + bgDark * invA);
+            byte darkG = ColorSampler.LinearToSrgbByte(sg * la + bgDark * invA);
+            byte darkB = ColorSampler.LinearToSrgbByte(sb * la + bgDark * invA);
+
+            const int tile = 8;
+            for (int y = 0; y < h; y++)
+            {
+                int ty = y / tile;
+                for (int x = 0; x < w; x++)
+                {
+                    bool isLight = ((x / tile) + ty) % 2 == 0;
+                    int idx = (y * w + x) * 4;
+                    bytes[idx] = isLight ? lightB : darkB;
+                    bytes[idx + 1] = isLight ? lightG : darkG;
+                    bytes[idx + 2] = isLight ? lightR : darkR;
+                    bytes[idx + 3] = 255;
+                }
+            }
+            return bytes;
+        }
+
+        /// <summary>
+        /// 离线渲染顶部色块预览（供 MicroWinUI.SelfTest 定量验证 HDR 高光、SDR 8 位模式、棋盘格与 ToneMap）。
         /// </summary>
         public static CanvasRenderTarget RenderSwatchOffline(
             CanvasDevice device,
@@ -333,13 +407,34 @@ namespace MicroWinUI.Rendering
             ImageColorInfo colorInfo,
             DisplayColorState display,
             DirectXPixelFormat targetFormat,
-            bool previewSdrLayer = false)
+            bool previewSdrLayer = false,
+            SwatchRenderMode renderMode = SwatchRenderMode.Hdr)
         {
             if (device == null) throw new ArgumentNullException(nameof(device));
             if (sample == null) throw new ArgumentNullException(nameof(sample));
 
             int w = Math.Max(1, width);
             int h = Math.Max(1, height);
+
+            if (renderMode == SwatchRenderMode.Sdr8Bit)
+            {
+                byte[] bgraBytes = BuildSdr8SwatchBgraBytes(sample, w, h);
+                using (var srcBmp = CanvasBitmap.CreateFromBytes(
+                    device, bgraBytes, w, h,
+                    DirectXPixelFormat.B8G8R8A8UIntNormalized, 96.0f, CanvasAlphaMode.Premultiplied))
+                {
+                    var rt = new CanvasRenderTarget(
+                        device, w, h, 96.0f,
+                        DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied);
+                    using (var ds = rt.CreateDrawingSession())
+                    {
+                        ds.Clear(Colors.Transparent);
+                        ds.DrawImage(srcBmp);
+                    }
+                    return rt;
+                }
+            }
+
             float[] linBuf = BuildSwatchWorkingLinearBuffer(sample, w, h, colorInfo, display, previewSdrLayer);
             byte[] fp16Bytes = ColorMath.PackLinearStraightToFp16Premul(linBuf, w, h);
             var effectiveInfo = ResolveEffectiveColorInfo(colorInfo, previewSdrLayer);
@@ -361,20 +456,25 @@ namespace MicroWinUI.Rendering
         }
 
         /// <summary>
-        /// 将采样颜色渲染到颜色详情窗口顶部 CanvasSwapChainPanel（支持 HDR FP16 / SDR BGRA8）。
+        /// 将采样颜色渲染到 CanvasSwapChainPanel（支持 HDR FP16 与纯 SDR 8-bit BGRA8 动态切换）。
         /// </summary>
         public void RenderToPanel(
             CanvasSwapChainPanel panel,
             SampledPixelInfo sample,
             ImageColorInfo colorInfo,
             DisplayColorState display,
-            bool previewSdrLayer = false)
+            bool previewSdrLayer = false,
+            SwatchRenderMode renderMode = SwatchRenderMode.Hdr)
         {
             if (_disposed || panel == null || sample == null)
                 return;
 
-            double logicalW = panel.ActualWidth > 1 ? panel.ActualWidth : 420.0;
-            double logicalH = panel.ActualHeight > 1 ? panel.ActualHeight : 56.0;
+            double logicalW = panel.ActualWidth > 1
+                ? panel.ActualWidth
+                : (!double.IsNaN(panel.Width) && panel.Width > 1 ? panel.Width : 224.0);
+            double logicalH = panel.ActualHeight > 1
+                ? panel.ActualHeight
+                : (!double.IsNaN(panel.Height) && panel.Height > 1 ? panel.Height : 54.0);
 
             bool opaque = sample.Alpha >= 0.9999f;
             int srcW = opaque ? 1 : Math.Max(16, Math.Min(1024, (int)Math.Ceiling(logicalW)));
@@ -382,23 +482,33 @@ namespace MicroWinUI.Rendering
             int scW = opaque ? 1 : srcW;
             int scH = opaque ? 1 : srcH;
 
-            DirectXPixelFormat targetFormat = SelectTargetPixelFormat(display);
+            bool isSdr8Mode = renderMode == SwatchRenderMode.Sdr8Bit;
+            DirectXPixelFormat targetFormat = isSdr8Mode
+                ? DirectXPixelFormat.B8G8R8A8UIntNormalized
+                : SelectTargetPixelFormat(display);
+            DirectXPixelFormat srcBmpFormat = isSdr8Mode
+                ? DirectXPixelFormat.B8G8R8A8UIntNormalized
+                : DirectXPixelFormat.R16G16B16A16Float;
 
-            float[] linBuf = BuildSwatchWorkingLinearBuffer(sample, srcW, srcH, colorInfo, display, previewSdrLayer);
-            byte[] fp16Bytes = ColorMath.PackLinearStraightToFp16Premul(linBuf, srcW, srcH);
+            byte[] pixelBytes = isSdr8Mode
+                ? BuildSdr8SwatchBgraBytes(sample, srcW, srcH)
+                : ColorMath.PackLinearStraightToFp16Premul(
+                    BuildSwatchWorkingLinearBuffer(sample, srcW, srcH, colorInfo, display, previewSdrLayer),
+                    srcW, srcH);
 
-            if (_srcBmp == null || _srcW != srcW || _srcH != srcH)
+            if (_srcBmp == null || _srcW != srcW || _srcH != srcH || _srcFormat != srcBmpFormat)
             {
                 _srcBmp?.Dispose();
                 _srcBmp = CanvasBitmap.CreateFromBytes(
-                    _device, fp16Bytes, srcW, srcH,
-                    DirectXPixelFormat.R16G16B16A16Float, 96.0f, CanvasAlphaMode.Premultiplied);
+                    _device, pixelBytes, srcW, srcH,
+                    srcBmpFormat, 96.0f, CanvasAlphaMode.Premultiplied);
                 _srcW = srcW;
                 _srcH = srcH;
+                _srcFormat = srcBmpFormat;
             }
             else
             {
-                _srcBmp.SetPixelBytes(fp16Bytes);
+                _srcBmp.SetPixelBytes(pixelBytes);
             }
 
             if (_swapChain == null || _currentFormat != targetFormat || _scW != scW || _scH != scH)
@@ -415,12 +525,22 @@ namespace MicroWinUI.Rendering
 
             _swapChain.TransformMatrix = Win2DImageRenderer.ComputeSwapChainTransform(logicalW, logicalH, scW, scH);
 
-            var effectiveInfo = ResolveEffectiveColorInfo(colorInfo, previewSdrLayer);
-            using (var ds = _swapChain.CreateDrawingSession(Colors.Transparent))
+            if (isSdr8Mode)
             {
-                Win2DImageRenderer.RenderToSession(
-                    ds, _srcBmp, effectiveInfo, display, targetFormat,
-                    new Rect(0, 0, scW, scH), drawCheckerboard: false);
+                using (var ds = _swapChain.CreateDrawingSession(Colors.Transparent))
+                {
+                    ds.DrawImage(_srcBmp, new Rect(0, 0, scW, scH), new Rect(0, 0, srcW, srcH), 1.0f, CanvasImageInterpolation.NearestNeighbor);
+                }
+            }
+            else
+            {
+                var effectiveInfo = ResolveEffectiveColorInfo(colorInfo, previewSdrLayer);
+                using (var ds = _swapChain.CreateDrawingSession(Colors.Transparent))
+                {
+                    Win2DImageRenderer.RenderToSession(
+                        ds, _srcBmp, effectiveInfo, display, targetFormat,
+                        new Rect(0, 0, scW, scH), drawCheckerboard: false);
+                }
             }
 
             _swapChain.Present(0);

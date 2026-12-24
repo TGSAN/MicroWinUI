@@ -22,6 +22,17 @@ namespace MicroWinUI.Rendering
     }
 
     /// <summary>
+    /// 8 位 SDR 颜色取色峰值基准模式（按 Tab 切换）
+    /// </summary>
+    public enum SdrColorPeakMode
+    {
+        /// <summary>基于当前系统 SDR 内容亮度作为 8 位颜色峰值（默认）</summary>
+        SystemSdrWhite = 0,
+        /// <summary>固定以 80 nits 作为 8 位颜色峰值</summary>
+        Peak80Nits = 1
+    }
+
+    /// <summary>
     /// 取色工具颜色格式偏好持久化（记住上次切换的格式作为下次默认格式）
     /// </summary>
     public static class ColorPickerPreferences
@@ -29,6 +40,7 @@ namespace MicroWinUI.Rendering
         private static readonly object SyncRoot = new object();
         private static bool _loaded = false;
         private static ColorValueFormat _currentFormat = ColorValueFormat.DecimalRgb8;
+        private static SdrColorPeakMode _currentPeakMode = SdrColorPeakMode.SystemSdrWhite;
 
         private static string GetSettingsFilePath()
         {
@@ -88,6 +100,61 @@ namespace MicroWinUI.Rendering
                 ColorValueFormat.Float32Rgb => ColorValueFormat.DecimalRgb8,
                 _ => ColorValueFormat.DecimalRgb8
             };
+        }
+
+        /// <summary>
+        /// 当前 8 位取色峰值基准模式（每次启动默认基于当前系统 SDR 内容亮度）
+        /// </summary>
+        public static SdrColorPeakMode CurrentPeakMode
+        {
+            get
+            {
+                lock (SyncRoot)
+                {
+                    return _currentPeakMode;
+                }
+            }
+            set
+            {
+                lock (SyncRoot)
+                {
+                    _currentPeakMode = value;
+                }
+            }
+        }
+
+        public static SdrColorPeakMode CycleNextPeakMode()
+        {
+            lock (SyncRoot)
+            {
+                _currentPeakMode = GetNextPeakMode(_currentPeakMode);
+                return _currentPeakMode;
+            }
+        }
+
+        public static SdrColorPeakMode GetNextPeakMode(SdrColorPeakMode current)
+        {
+            return current == SdrColorPeakMode.SystemSdrWhite
+                ? SdrColorPeakMode.Peak80Nits
+                : SdrColorPeakMode.SystemSdrWhite;
+        }
+
+        public static float GetEffectiveSystemSdrWhiteNits(DisplayColorState displayState)
+        {
+            if (displayState != null && displayState.IsHdrDisplay && displayState.SdrWhiteLevelInNits > 0)
+            {
+                return displayState.SdrWhiteLevelInNits;
+            }
+            return (float)ColorMath.ScRgbWhiteNits;
+        }
+
+        public static string FormatPeakModeLabel(SdrColorPeakMode mode, DisplayColorState displayState)
+        {
+            if (mode == SdrColorPeakMode.Peak80Nits)
+                return "80 尼特峰值 (80 nits)";
+
+            float sdrNits = GetEffectiveSystemSdrWhiteNits(displayState);
+            return $"系统 SDR 亮度 ({sdrNits:F0} nits)";
         }
 
         private static void TryLoadFromDisk()
@@ -166,6 +233,9 @@ namespace MicroWinUI.Rendering
         public int HslS { get; set; }
         public int HslL { get; set; }
 
+        /// <summary>计算 8 位颜色所采用的峰值基准模式</summary>
+        public SdrColorPeakMode PeakMode { get; set; } = SdrColorPeakMode.SystemSdrWhite;
+
         public Color PreviewColor => Color.FromArgb(A8, R8, G8, B8);
 
         public string FormatCoordinate() => $"{X}, {Y}";
@@ -228,7 +298,7 @@ namespace MicroWinUI.Rendering
         public const int MagnifierCenterRow = 4; // 1-based 第 5 行
 
         /// <summary>
-        /// 计算工作空间像素到 80-nits 基准 scRGB 与 8-bit sRGB 归一化的缩放系数
+        /// 计算工作空间像素到 80-nits 基准 scRGB 与 8-bit sRGB 归一化的缩放系数（默认采用系统 SDR 内容亮度峰值）
         /// </summary>
         public static void ComputeScales(
             ImageColorInfo colorInfo,
@@ -237,18 +307,38 @@ namespace MicroWinUI.Rendering
             out double workingToScRgb80Scale,
             out double workingToSdrUnitScale)
         {
+            ComputeScales(
+                colorInfo,
+                displayState,
+                previewSdrLayer,
+                SdrColorPeakMode.SystemSdrWhite,
+                out workingToScRgb80Scale,
+                out workingToSdrUnitScale);
+        }
+
+        /// <summary>
+        /// 按指定 8 位峰值基准模式计算工作空间像素到 80-nits 基准 scRGB 与 8-bit sRGB 归一化的缩放系数
+        /// </summary>
+        public static void ComputeScales(
+            ImageColorInfo colorInfo,
+            DisplayColorState displayState,
+            bool previewSdrLayer,
+            SdrColorPeakMode peakMode,
+            out double workingToScRgb80Scale,
+            out double workingToSdrUnitScale)
+        {
             colorInfo ??= new ImageColorInfo();
             displayState ??= DisplayColorState.CreateSimulatedSdr();
 
-            float displaySdrWhite = displayState.IsHdrDisplay && displayState.SdrWhiteLevelInNits > 0
-                ? displayState.SdrWhiteLevelInNits
-                : (float)ColorMath.ScRgbWhiteNits;
+            float systemSdrWhite = ColorPickerPreferences.GetEffectiveSystemSdrWhiteNits(displayState);
 
             if (previewSdrLayer || colorInfo.LuminanceReference == LuminanceReference.SdrRelative)
             {
                 // SDR 层或普通 SDR 图像：工作空间 1.0 = 当前显示器 SDR 白电平
-                workingToScRgb80Scale = displaySdrWhite / ColorMath.ScRgbWhiteNits;
-                workingToSdrUnitScale = 1.0;
+                workingToScRgb80Scale = systemSdrWhite / ColorMath.ScRgbWhiteNits;
+                workingToSdrUnitScale = peakMode == SdrColorPeakMode.Peak80Nits
+                    ? workingToScRgb80Scale
+                    : 1.0;
             }
             else if (colorInfo.LuminanceReference == LuminanceReference.HdrRelative)
             {
@@ -257,56 +347,48 @@ namespace MicroWinUI.Rendering
                     ? displayState.SdrWhiteLevelInNits
                     : ColorMath.DefaultSdrReferenceWhiteNits;
                 workingToScRgb80Scale = effectiveSdrWhite / ColorMath.ScRgbWhiteNits;
-                workingToSdrUnitScale = 1.0;
+                workingToSdrUnitScale = peakMode == SdrColorPeakMode.Peak80Nits
+                    ? workingToScRgb80Scale
+                    : 1.0;
             }
             else
             {
                 // 绝对亮度 HDR (HdrAbsolute80Nits)：工作空间本身 1.0 = 80 nits
                 workingToScRgb80Scale = 1.0;
-                double sdrWhiteNits = displayState.IsHdrDisplay && displayState.SdrWhiteLevelInNits > 0
-                    ? displayState.SdrWhiteLevelInNits
-                    : ColorMath.DefaultSdrReferenceWhiteNits;
-                workingToSdrUnitScale = ColorMath.ScRgbWhiteNits / sdrWhiteNits;
+                workingToSdrUnitScale = peakMode == SdrColorPeakMode.Peak80Nits
+                    ? 1.0
+                    : (ColorMath.ScRgbWhiteNits / systemSdrWhite);
             }
         }
 
         /// <summary>
-        /// 从线性光 RGBA 浮点缓冲采样指定像素 (x, y)
+        /// 根据单个工作空间线性像素值与指定 8 位峰值基准模式生成完整采样信息（支持详情窗/Flyout 实时切换模式重算）
         /// </summary>
-        public static SampledPixelInfo SamplePixel(
-            float[] linearStraightRgba,
-            int width,
-            int height,
+        public static SampledPixelInfo CreateSampleFromLinearPixel(
             int x,
             int y,
+            float linearR,
+            float linearG,
+            float linearB,
+            float alpha,
             ImageColorInfo colorInfo,
             DisplayColorState displayState,
-            bool previewSdrLayer = false)
+            bool previewSdrLayer = false,
+            SdrColorPeakMode peakMode = SdrColorPeakMode.SystemSdrWhite)
         {
-            if (linearStraightRgba == null) throw new ArgumentNullException(nameof(linearStraightRgba));
-            if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width));
+            float la = (float)ColorMath.Clamp01(alpha);
+            ComputeScales(colorInfo, displayState, previewSdrLayer, peakMode, out double toScRgb, out double toSdrUnit);
 
-            int cx = Math.Max(0, Math.Min(width - 1, x));
-            int cy = Math.Max(0, Math.Min(height - 1, y));
-            int idx = (cy * width + cx) * 4;
-
-            float lr = linearStraightRgba[idx];
-            float lg = linearStraightRgba[idx + 1];
-            float lb = linearStraightRgba[idx + 2];
-            float la = ColorMath.Clamp01(linearStraightRgba[idx + 3]);
-
-            ComputeScales(colorInfo, displayState, previewSdrLayer, out double toScRgb, out double toSdrUnit);
-
-            float f32R = (float)(lr * toScRgb);
-            float f32G = (float)(lg * toScRgb);
-            float f32B = (float)(lb * toScRgb);
+            float f32R = (float)(linearR * toScRgb);
+            float f32G = (float)(linearG * toScRgb);
+            float f32B = (float)(linearB * toScRgb);
 
             double scLuma = 0.2126 * f32R + 0.7152 * f32G + 0.0722 * f32B;
             double luminanceNits = Math.Max(0.0, scLuma * ColorMath.ScRgbWhiteNits);
 
-            byte r8 = LinearToSrgbByte(lr * toSdrUnit);
-            byte g8 = LinearToSrgbByte(lg * toSdrUnit);
-            byte b8 = LinearToSrgbByte(lb * toSdrUnit);
+            byte r8 = LinearToSrgbByte(linearR * toSdrUnit);
+            byte g8 = LinearToSrgbByte(linearG * toSdrUnit);
+            byte b8 = LinearToSrgbByte(linearB * toSdrUnit);
             byte a8 = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(la * 255.0)));
 
             Rgb8ToHsv(r8, g8, b8, out int hsvH, out int hsvS, out int hsvV);
@@ -314,11 +396,11 @@ namespace MicroWinUI.Rendering
 
             return new SampledPixelInfo
             {
-                X = cx,
-                Y = cy,
-                LinearR = lr,
-                LinearG = lg,
-                LinearB = lb,
+                X = x,
+                Y = y,
+                LinearR = linearR,
+                LinearG = linearG,
+                LinearB = linearB,
                 Alpha = la,
                 Float32R = f32R,
                 Float32G = f32G,
@@ -333,8 +415,43 @@ namespace MicroWinUI.Rendering
                 HsvV = hsvV,
                 HslH = hslH,
                 HslS = hslS,
-                HslL = hslL
+                HslL = hslL,
+                PeakMode = peakMode
             };
+        }
+
+        /// <summary>
+        /// 从线性光 RGBA 浮点缓冲采样指定像素 (x, y)
+        /// </summary>
+        public static SampledPixelInfo SamplePixel(
+            float[] linearStraightRgba,
+            int width,
+            int height,
+            int x,
+            int y,
+            ImageColorInfo colorInfo,
+            DisplayColorState displayState,
+            bool previewSdrLayer = false,
+            SdrColorPeakMode peakMode = SdrColorPeakMode.SystemSdrWhite)
+        {
+            if (linearStraightRgba == null) throw new ArgumentNullException(nameof(linearStraightRgba));
+            if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width));
+
+            int cx = Math.Max(0, Math.Min(width - 1, x));
+            int cy = Math.Max(0, Math.Min(height - 1, y));
+            int idx = (cy * width + cx) * 4;
+
+            return CreateSampleFromLinearPixel(
+                cx,
+                cy,
+                linearStraightRgba[idx],
+                linearStraightRgba[idx + 1],
+                linearStraightRgba[idx + 2],
+                linearStraightRgba[idx + 3],
+                colorInfo,
+                displayState,
+                previewSdrLayer,
+                peakMode);
         }
 
         /// <summary>

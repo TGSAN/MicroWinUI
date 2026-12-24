@@ -13,6 +13,8 @@ namespace MicroWinUI
     /// </summary>
     public sealed class ColorDetailWindow : IslandWindow
     {
+        public event EventHandler<SdrColorPeakMode> PeakModeChanged;
+
         private ColorDetailPage _detailPage;
 
         protected override bool ShowWithoutActivation => true;
@@ -28,11 +30,12 @@ namespace MicroWinUI
             StartPosition = FormStartPosition.Manual;
             MinimizeBox = false;
             MaximizeBox = false;
-            ClientSize = new Size(460, 412);
+            ClientSize = new Size(472, 492);
             Backdrop = SystemBackdrop.Tabbed;
 
             _detailPage = new ColorDetailPage();
             _detailPage.Initialize(canvasDevice);
+            _detailPage.PeakModeChanged += (s, mode) => PeakModeChanged?.Invoke(this, mode);
             Content = _detailPage;
         }
 
@@ -40,9 +43,15 @@ namespace MicroWinUI
             SampledPixelInfo info,
             ImageColorInfo colorInfo,
             DisplayColorState displayState,
+            SdrColorPeakMode peakMode = SdrColorPeakMode.SystemSdrWhite,
             bool previewSdrLayer = false)
         {
-            _detailPage?.UpdateColor(info, colorInfo, displayState, previewSdrLayer);
+            _detailPage?.UpdateColor(info, colorInfo, displayState, peakMode, previewSdrLayer);
+        }
+
+        public void SetPeakMode(SdrColorPeakMode peakMode)
+        {
+            _detailPage?.SetPeakMode(peakMode);
         }
 
         public void PositionNearScreenPoint(Point screenPt)

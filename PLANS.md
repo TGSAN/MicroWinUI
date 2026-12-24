@@ -216,3 +216,15 @@
    - 因 UWP `InkToolbar` 内部按 `ButtonKind` 枚举硬编码顺序（圆珠笔→铅笔→荧光笔→橡皮→自定义工具→标尺），将左侧 5 个自定义工具（抓手、文字、矩形、椭圆、箭头）与右侧 2 个自定义工具（取色器、裁剪）均作为对齐 SunValley 原生 8 态视觉的 `ToggleButton` 放置在 `MainInkToolbar` 两侧，中间 `MainInkToolbar`（`InitialControls="None"`）仅保留原生圆珠笔、铅笔、荧光笔、橡皮、标尺及隐藏占位按钮 `ExternalToolPlaceholderButton`，实现严格顺序：`抓手、文字、矩形、椭圆、箭头、圆珠笔、铅笔、荧光笔、橡皮、标尺、取色器、裁剪` 与全栏 12 按钮严格互斥。
    - 外层 `StackPanel` 设 `Padding="2,0"`、全部外部 `ToggleButton` 设 `Margin="2"`、`MainInkToolbar` 设 `Margin="-2,0,-2,0"` 抵消内部 `Panel` 左右 `2 DIP`，保证全部 12 个按钮两两间距精确为 `4 DIP`（与原生一致，零黏连）。
 2. **精简 Tooltip**：移除矩形、椭圆、文字、箭头按钮 Tooltip 中的“（再次点击展开参数）”。
+
+## 十八次增强记录（取色器 Tab 双峰值模式、Flyout 颜色预览块与详情窗左右 HDR/SDR 双预览）
+1. **双 8 位取色峰值模式与 Tab 切换（[ColorSampler.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/ColorSampler.cs)、[MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)）**：
+   - 新增 `SdrColorPeakMode`（默认 `SystemSdrWhite` 基于当前系统 SDR 内容亮度作为 8 位峰值，与 `Peak80Nits` 固定 80 尼特峰值），新增 `ColorSampler.CreateSampleFromLinearPixel` 与 `ComputeScales` 双峰值重载；切换模式实时重算 8 位 RGB/HEX/HSV/HSL，保持 32 位 scRGB 浮点与物理亮度不变。
+   - 在 `HotkeyMessageFilter` 中拦截 `VK_TAB (0x09)` 防止焦点跳转，取色模式下按 `Tab` 切换 8 位峰值基准并同步刷新 Flyout 与已打开的详情窗口。
+2. **Flyout 颜色预览块按格式切换 SDR / HDR 渲染（[ColorPickerMagnifierRenderer.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/ColorPickerMagnifierRenderer.cs)、[ColorPickerOverlay.xaml](file:///e:/source/MicroWinUIScreenshots/ColorPickerOverlay.xaml)、[ColorPickerOverlay.xaml.cs](file:///e:/source/MicroWinUIScreenshots/ColorPickerOverlay.xaml.cs)）**：
+   - `ColorPickerSwatchRenderer` 新增 `SwatchRenderMode`（`Hdr` FP16 与 `Sdr8Bit` BGRA8，支持安全切换格式与 8px 半透明棋盘格）。
+   - Flyout 放大镜下方新增 `224×22` 颜色预览块与当前峰值基准提示：8 位色值格式（`rgb` / `#HEX`）始终使用纯 SDR BGRA8 渲染，32 位 scRGB 格式切换为 FP16 HDR 渲染。
+3. **颜色详细信息窗口单选框与左右双预览块（[ColorDetailPage.xaml](file:///e:/source/MicroWinUIScreenshots/ColorDetailPage.xaml)、[ColorDetailPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/ColorDetailPage.xaml.cs)、[ColorDetailWindow.cs](file:///e:/source/MicroWinUIScreenshots/ColorDetailWindow.cs)）**：
+   - 顶部颜色预览拆分为左右等宽双栏：左栏 `HDR 颜色`（FP16 真实 HDR 渲染）、右栏 `SDR 颜色`（BGRA8 纯 SDR 渲染，随下方单选框模式即时改变颜色），下方新增“系统 SDR 亮度 / 80 尼特峰值”单选框并与主窗口取色模式双向联动。
+4. **自测扩充（[Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs)）**：新增 `14H`（双峰值模式数值精度与 `Tab` 轮换）与 `14I`（左右 HDR/SDR 双预览块 GPU 离线渲染及半透明棋盘格定量校验）。
+5. **修复详情窗弹出崩溃（[ColorDetailPage.xaml](file:///e:/source/MicroWinUIScreenshots/ColorDetailPage.xaml)、[ColorDetailPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/ColorDetailPage.xaml.cs)、[ColorPickerOverlay.xaml.cs](file:///e:/source/MicroWinUIScreenshots/ColorPickerOverlay.xaml.cs)）**：移除 `SystemSdrPeakRadio` 的 `IsChecked="True"`（避免 `InitializeComponent` 阶段同步触发 `PeakModeRadio_Checked` 访问尚未实例化的 `Fixed80NitsPeakRadio` 抛出 `NullReferenceException`），并在构造期间加 `_isSyncingPeakModeUi` 锁、补齐事件与色块面板判空及异常保护。

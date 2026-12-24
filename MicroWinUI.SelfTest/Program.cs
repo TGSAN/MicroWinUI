@@ -2338,7 +2338,87 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                     "14G SDR 屏色块 1000nits 高光经 ToneMap 应接近白色");
             }
 
-            Console.WriteLine("  14A-14G 取色器格式轮换、HDR/SDR/广色域浮点与亮度、HSV/HSL、15x9 边界网格、HDR 放大镜及详情色块渲染全部通过。");
+            // 14H. 双 8 位取色峰值模式（系统 SDR 亮度峰值 vs 80 尼特峰值）与 Tab 切换定量验证
+            var origPeakMode = ColorPickerPreferences.CurrentPeakMode;
+            try
+            {
+                Assert(origPeakMode == SdrColorPeakMode.SystemSdrWhite, "14H 默认取色峰值模式应为 SystemSdrWhite");
+                Assert(ColorPickerPreferences.CycleNextPeakMode() == SdrColorPeakMode.Peak80Nits, "14H 按 Tab 应切换到 Peak80Nits");
+                Assert(ColorPickerPreferences.CycleNextPeakMode() == SdrColorPeakMode.SystemSdrWhite, "14H 再按 Tab 应切回 SystemSdrWhite");
+
+                var hdr160Display = DisplayColorState.CreateSimulatedHdr(160f, 1000f);
+                // 80 nits 亮蓝像素 scRGB = (0.0, 0.5, 1.0)
+                var pxSysSdr = ColorSampler.CreateSampleFromLinearPixel(
+                    5, 6, 0.0f, 0.5f, 1.0f, 1.0f, hdrInfo, hdr160Display, previewSdrLayer: false, SdrColorPeakMode.SystemSdrWhite);
+                var px80Peak = ColorSampler.CreateSampleFromLinearPixel(
+                    5, 6, 0.0f, 0.5f, 1.0f, 1.0f, hdrInfo, hdr160Display, previewSdrLayer: false, SdrColorPeakMode.Peak80Nits);
+
+                // 系统 SDR 亮度 (160 nits) 作为峰值 -> 归一化线性 (0, 0.25, 0.5) -> sRGB (0, 137, 188)
+                Assert(pxSysSdr.R8 == 0 && Math.Abs(pxSysSdr.G8 - 137) <= 1 && Math.Abs(pxSysSdr.B8 - 188) <= 1,
+                    $"14H 系统 SDR 亮度(160nits)峰值下 8 位 RGB 异常: {pxSysSdr.FormatRgb8Decimal()}");
+                // 80 nits 峰值 -> 归一化线性 (0, 0.5, 1.0) -> sRGB (0, 188, 255)
+                Assert(px80Peak.R8 == 0 && Math.Abs(px80Peak.G8 - 188) <= 1 && px80Peak.B8 == 255,
+                    $"14H 80 尼特峰值下 8 位 RGB 异常: {px80Peak.FormatRgb8Decimal()}");
+                Assert(pxSysSdr.FormatRgb8Hex() != px80Peak.FormatRgb8Hex(), "14H 两种峰值模式产出的 8 位色值应明确不同");
+                Assert(pxSysSdr.FormatHsv8() != px80Peak.FormatHsv8() && pxSysSdr.FormatHsl8() != px80Peak.FormatHsl8(),
+                    "14H 两种峰值模式产出的 HSV/HSL 应随 8 位色值联动更新");
+                // 物理亮度与 32 位 scRGB 浮点应保持不变
+                Assert(pxSysSdr.FormatRgbFloat32() == "0.0,0.5,1.0" && px80Peak.FormatRgbFloat32() == "0.0,0.5,1.0",
+                    "14H 切换 8 位峰值模式不应改变 32 位浮点 scRGB 值");
+                AssertNear(pxSysSdr.LuminanceNits, px80Peak.LuminanceNits, 1e-4, "14H 切换 8 位峰值模式不应改变物理亮度");
+
+                // 14I. HDR / 纯 SDR 8-bit 色块渲染模式与双预览块定量验证
+                // 120 nits 亮蓝像素 scRGB = (0.0, 0.75, 1.5)
+                var sample120Sys = ColorSampler.CreateSampleFromLinearPixel(
+                    3, 4, 0.0f, 0.75f, 1.5f, 1.0f, hdrInfo, hdr160Display, previewSdrLayer: false, SdrColorPeakMode.SystemSdrWhite);
+                var sample120Peak80 = ColorSampler.CreateSampleFromLinearPixel(
+                    3, 4, 0.0f, 0.75f, 1.5f, 1.0f, hdrInfo, hdr160Display, previewSdrLayer: false, SdrColorPeakMode.Peak80Nits);
+
+                // 左侧 HDR 色块（FP16）：真实保留 B = 1.5 > 1.0 高光
+                using (var leftHdrRt = ColorPickerSwatchRenderer.RenderSwatchOffline(
+                    _device, sample120Sys, 24, 24, hdrInfo, hdr160Display, DirectXPixelFormat.R16G16B16A16Float, false, SwatchRenderMode.Hdr))
+                {
+                    float[] leftOut = ColorMath.UnpackFp16PremulToLinearStraight(leftHdrRt.GetPixelBytes(), 24, 24);
+                    int idx = (12 * 24 + 12) * 4;
+                    AssertNear(leftOut[idx + 2], 1.5, 0.05, "14I 左侧 HDR 色块应保留 B=1.5 (>1.0) 高光");
+                }
+
+                // 右侧 SDR 色块（BGRA8）：随单选框模式显示不同 8 位 SDR 颜色
+                using (var rightSysRt = ColorPickerSwatchRenderer.RenderSwatchOffline(
+                    _device, sample120Sys, 24, 24, hdrInfo, hdr160Display, DirectXPixelFormat.B8G8R8A8UIntNormalized, false, SwatchRenderMode.Sdr8Bit))
+                using (var right80Rt = ColorPickerSwatchRenderer.RenderSwatchOffline(
+                    _device, sample120Peak80, 24, 24, hdrInfo, hdr160Display, DirectXPixelFormat.B8G8R8A8UIntNormalized, false, SwatchRenderMode.Sdr8Bit))
+                {
+                    byte[] outSys = rightSysRt.GetPixelBytes();
+                    byte[] out80 = right80Rt.GetPixelBytes();
+                    int idx = (12 * 24 + 12) * 4;
+                    Assert(outSys[idx + 3] == 255 && outSys[idx + 2] == sample120Sys.R8 && outSys[idx + 1] == sample120Sys.G8 && outSys[idx] == sample120Sys.B8,
+                        $"14I 系统 SDR 模式右侧色块应精确匹配 8 位色值: expected={sample120Sys.FormatRgb8Decimal()}");
+                    Assert(out80[idx + 3] == 255 && out80[idx + 2] == sample120Peak80.R8 && out80[idx + 1] == sample120Peak80.G8 && out80[idx] == sample120Peak80.B8,
+                        $"14I 80nits 模式右侧色块应精确匹配 8 位色值: expected={sample120Peak80.FormatRgb8Decimal()}");
+                    Assert(out80[idx] > outSys[idx] + 20 && out80[idx + 1] > outSys[idx + 1] + 40,
+                        "14I 两种峰值模式下的右侧 SDR 预览色块应呈现明显亮度差异");
+                }
+
+                // 半透明 SDR 8-bit 棋盘格验证
+                var semiSdr = ColorSampler.CreateSampleFromLinearPixel(
+                    1, 1, 0.0f, 0.0f, 2.0f, 0.5f, hdrInfo, hdr160Display, previewSdrLayer: false, SdrColorPeakMode.SystemSdrWhite);
+                using (var semiSdrRt = ColorPickerSwatchRenderer.RenderSwatchOffline(
+                    _device, semiSdr, 24, 24, hdrInfo, hdr160Display, DirectXPixelFormat.B8G8R8A8UIntNormalized, false, SwatchRenderMode.Sdr8Bit))
+                {
+                    byte[] semiOut = semiSdrRt.GetPixelBytes();
+                    int lightIdx = (2 * 24 + 2) * 4;
+                    int darkIdx = (2 * 24 + 10) * 4;
+                    Assert(semiOut[lightIdx + 3] == 255 && semiOut[darkIdx + 3] == 255, "14I 半透明 SDR 色块合成棋盘格后 Alpha 应为 255");
+                    Assert(semiOut[lightIdx + 2] > semiOut[darkIdx + 2] + 10, "14I 半透明 SDR 色块应呈现明显 8px 棋盘格明暗差");
+                }
+            }
+            finally
+            {
+                ColorPickerPreferences.CurrentPeakMode = origPeakMode;
+            }
+
+            Console.WriteLine("  14A-14I 取色器格式轮换、双峰值模式、HDR/SDR/广色域浮点与亮度、HSV/HSL、15x9 放大镜及双色块预览渲染全部通过。");
         }
 
         #endregion

@@ -40,6 +40,23 @@
             </Canvas>
         </Grid>
 
+        <!-- 当前像素颜色预览块（8 位色值格式始终使用 SDR 渲染，32 位 scRGB 色值格式使用 HDR 渲染） -->
+        <Border x:Name="SwatchHostBorder"
+                Width="226"
+                Height="24"
+                Padding="1"
+                CornerRadius="4"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                HorizontalAlignment="Center"
+                IsHitTestVisible="False">
+            <canvas:CanvasSwapChainPanel x:Name="SwatchSwapChainPanel"
+                                         Width="224"
+                                         Height="22"
+                                         IsHitTestVisible="False"/>
+        </Border>
+
         <!-- 下方中心：坐标 -->
         <TextBlock x:Name="CoordinateText"
                    Text="(0, 0)"
@@ -65,6 +82,14 @@
                    HorizontalAlignment="Center"
                    TextAlignment="Center"/>
 
+        <!-- 当前 8 位取色峰值模式 -->
+        <TextBlock x:Name="PeakModeText"
+                   Text="8位基准: 系统 SDR 亮度 (80 nits)"
+                   FontSize="11"
+                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                   HorizontalAlignment="Center"
+                   TextAlignment="Center"/>
+
         <!-- 操作提示 -->
         <TextBlock x:Name="HintText"
                    FontSize="11"
@@ -73,6 +98,7 @@
                    TextAlignment="Center"
                    LineHeight="16">
             <Run Text="按 Shift 切换颜色值格式"/><LineBreak/>
+            <Run Text="按 Tab 切换 8 位取色模式"/><LineBreak/>
             <Run Text="按 C 复制颜色值"/><LineBreak/>
             <Run Text="按 Ctrl + C 复制亮度值（nits）"/><LineBreak/>
             <Run Text="点击显示颜色详细信息"/>

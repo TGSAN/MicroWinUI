@@ -107,6 +107,7 @@ namespace MicroWinUI
 
             private static VirtualKey MapVirtualKey(int vk) => vk switch
             {
+                0x09 => VirtualKey.Tab,
                 0x10 or 0xA0 or 0xA1 => VirtualKey.Shift,
                 0x43 => VirtualKey.C,
                 0x2E => VirtualKey.Delete,
@@ -1918,6 +1919,37 @@ namespace MicroWinUI
             // 使用 64 位单调时钟（Stopwatch）+ (key, ctrlDown) 维度防多层事件源重复触发
             bool isDuplicate = _shortcutDeduplicator.IsDuplicate(key, ctrlDown);
 
+            if (_isColorPickerMode && !HasOpenPopup())
+            {
+                if (key == VirtualKey.Tab && !ctrlDown && !IsAltModifierDown())
+                {
+                    if (isDuplicate || wasKeyDown) return true;
+                    _shortcutDeduplicator.RecordHandled(key, ctrlDown);
+                    var nextPeak = ColorPickerPreferences.CycleNextPeakMode();
+                    if (_lastSampledPixel != null && _document != null)
+                    {
+                        _lastSampledPixel = ColorSampler.CreateSampleFromLinearPixel(
+                            _lastSampledPixel.X,
+                            _lastSampledPixel.Y,
+                            _lastSampledPixel.LinearR,
+                            _lastSampledPixel.LinearG,
+                            _lastSampledPixel.LinearB,
+                            _lastSampledPixel.Alpha,
+                            _document.ColorInfo,
+                            _displayState,
+                            _document.PreviewSdrLayer,
+                            nextPeak);
+                        colorPickerOverlay.UpdatePeakModeSample(_lastSampledPixel, nextPeak);
+                    }
+                    if (_colorDetailWindow != null && !_colorDetailWindow.IsDisposed && _colorDetailWindow.Visible)
+                    {
+                        _colorDetailWindow.SetPeakMode(nextPeak);
+                    }
+                    ImageStatusText.Text = $"取色 8 位基准: {ColorPickerPreferences.FormatPeakModeLabel(nextPeak, _displayState)}";
+                    return true;
+                }
+            }
+
             if (_isColorPickerMode && _lastSampledPixel != null && !HasOpenPopup())
             {
                 if (key == VirtualKey.Shift)
@@ -2040,9 +2072,10 @@ namespace MicroWinUI
             float[] buf = EnsureColorPickerLinearBuffer();
             if (buf == null) return;
 
+            var peakMode = ColorPickerPreferences.CurrentPeakMode;
             var sample = ColorSampler.SamplePixel(
                 buf, _document.PixelWidth, _document.PixelHeight, px, py,
-                _document.ColorInfo, _displayState, _document.PreviewSdrLayer);
+                _document.ColorInfo, _displayState, _document.PreviewSdrLayer, peakMode);
             var linearGrid = ColorSampler.BuildMagnifierWorkingLinearBuffer(
                 buf, _document.PixelWidth, _document.PixelHeight, px, py,
                 _document.ColorInfo, _displayState, _document.PreviewSdrLayer);
@@ -2050,7 +2083,7 @@ namespace MicroWinUI
             _lastSampledPixel = sample;
             colorPickerOverlay.UpdateSample(
                 sample, linearGrid, _document.ColorInfo, _displayState,
-                ColorPickerPreferences.CurrentFormat, _document.PreviewSdrLayer);
+                ColorPickerPreferences.CurrentFormat, peakMode, _document.PreviewSdrLayer);
             if (!ColorPickerPopup.IsOpen)
             {
                 ColorPickerPopup.IsOpen = true;
@@ -2064,7 +2097,7 @@ namespace MicroWinUI
             {
                 ColorPickerFlyoutPresenter.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
                 overlayW = ColorPickerFlyoutPresenter.DesiredSize.Width > 10 ? ColorPickerFlyoutPresenter.DesiredSize.Width : 246;
-                overlayH = ColorPickerFlyoutPresenter.DesiredSize.Height > 10 ? ColorPickerFlyoutPresenter.DesiredSize.Height : 296;
+                overlayH = ColorPickerFlyoutPresenter.DesiredSize.Height > 10 ? ColorPickerFlyoutPresenter.DesiredSize.Height : 364;
             }
             double hostW = RootPageGrid.ActualWidth;
             double hostH = RootPageGrid.ActualHeight;
@@ -2113,10 +2146,28 @@ namespace MicroWinUI
             if (_colorDetailWindow == null || _colorDetailWindow.IsDisposed)
             {
                 _colorDetailWindow = new ColorDetailWindow(_renderer.Device);
+                _colorDetailWindow.PeakModeChanged += (s, mode) =>
+                {
+                    if (_lastSampledPixel != null && _document != null)
+                    {
+                        _lastSampledPixel = ColorSampler.CreateSampleFromLinearPixel(
+                            _lastSampledPixel.X,
+                            _lastSampledPixel.Y,
+                            _lastSampledPixel.LinearR,
+                            _lastSampledPixel.LinearG,
+                            _lastSampledPixel.LinearB,
+                            _lastSampledPixel.Alpha,
+                            _document.ColorInfo,
+                            _displayState,
+                            _document.PreviewSdrLayer,
+                            mode);
+                        colorPickerOverlay.UpdatePeakModeSample(_lastSampledPixel, mode);
+                    }
+                };
                 newlyCreated = true;
             }
 
-            _colorDetailWindow.UpdateColor(sample, _document.ColorInfo, _displayState, _document.PreviewSdrLayer);
+            _colorDetailWindow.UpdateColor(sample, _document.ColorInfo, _displayState, ColorPickerPreferences.CurrentPeakMode, _document.PreviewSdrLayer);
 
             if (newlyCreated || !_colorDetailWindow.Visible)
             {
