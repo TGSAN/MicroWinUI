@@ -121,6 +121,30 @@
         name="Microsoft.Graphics.Canvas.Effects.PremultiplyEffect"
         threadingModel="both"
         xmlns="urn:schemas-microsoft-com:winrt.v1" />
+    <activatableClass
+        name="Microsoft.Graphics.Canvas.Geometry.CanvasGeometry"
+        threadingModel="both"
+        xmlns="urn:schemas-microsoft-com:winrt.v1" />
+    <activatableClass
+        name="Microsoft.Graphics.Canvas.Geometry.CanvasPathBuilder"
+        threadingModel="both"
+        xmlns="urn:schemas-microsoft-com:winrt.v1" />
+    <activatableClass
+        name="Microsoft.Graphics.Canvas.Geometry.CanvasStrokeStyle"
+        threadingModel="both"
+        xmlns="urn:schemas-microsoft-com:winrt.v1" />
+    <activatableClass
+        name="Microsoft.Graphics.Canvas.Text.CanvasTextFormat"
+        threadingModel="both"
+        xmlns="urn:schemas-microsoft-com:winrt.v1" />
+    <activatableClass
+        name="Microsoft.Graphics.Canvas.Text.CanvasTextLayout"
+        threadingModel="both"
+        xmlns="urn:schemas-microsoft-com:winrt.v1" />
+    <activatableClass
+        name="Microsoft.Graphics.Canvas.Brushes.CanvasSolidColorBrush"
+        threadingModel="both"
+        xmlns="urn:schemas-microsoft-com:winrt.v1" />
   </file>
 
 </assembly>

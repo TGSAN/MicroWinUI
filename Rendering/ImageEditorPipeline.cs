@@ -155,7 +155,7 @@ namespace MicroWinUI.Rendering
         }
 
         /// <summary>
-        /// 构建 Ultra HDR 最终 SDR 层（先调节 SDR 底图，再以严格 SDR 原色 inkWhiteGain = 1.0f 叠加 Ink 笔迹与荧光笔，
+        /// 构建 Ultra HDR 最终 SDR 层（先调节 SDR 底图，再以严格 SDR 原色 inkWhiteGain = 1.0f 叠加 Ink 笔迹、荧光笔与矢量标注，
         /// 完全不经过 ToneMap 压暗发灰！）。
         /// </summary>
         public static float[] CompositeUltraHdrSdrLayerRgba(
@@ -164,6 +164,17 @@ namespace MicroWinUI.Rendering
             double inkCanvasWidth,
             double inkCanvasHeight,
             CanvasDevice device)
+        {
+            return CompositeUltraHdrSdrLayerRgba(doc, strokes, inkCanvasWidth, inkCanvasHeight, device, null);
+        }
+
+        public static float[] CompositeUltraHdrSdrLayerRgba(
+            LoadedImageDocument doc,
+            IReadOnlyList<InkStroke> strokes,
+            double inkCanvasWidth,
+            double inkCanvasHeight,
+            CanvasDevice device,
+            IReadOnlyList<VectorAnnotation> annotations)
         {
             float[] sdrBase = BuildUltraHdrSdrBaseLinearRgba(doc, doc.SdrLayerSettings);
             return CompositeInkOnBaseLinearRgba(
@@ -174,13 +185,14 @@ namespace MicroWinUI.Rendering
                 inkCanvasWidth,
                 inkCanvasHeight,
                 inkWhiteGain: 1.0f,
-                device);
+                device,
+                annotations);
         }
 
         /// <summary>
-        /// 将 InkStroke 列表按绘制顺序精确合成到工作空间 32-bit 浮点线性光 RGBA（Straight Alpha）。
-        /// 同时正确支持普通笔迹（Source-Over）和荧光笔（DrawAsHighlighter = true，线性 Multiply，不消失且保留 HDR 亮度）。
-        /// 若无笔迹则直接返回原图克隆，确保零修改 100% 精准保真。
+        /// 将 InkStroke 列表与矢量标注按绘制顺序精确合成到工作空间 32-bit 浮点线性光 RGBA（Straight Alpha）。
+        /// 同时正确支持普通笔迹（Source-Over）、荧光笔（DrawAsHighlighter = true，线性 Multiply，不消失且保留 HDR 亮度）与矢量标注。
+        /// 若无笔迹与标注则直接返回原图克隆，确保零修改 100% 精准保真。
         /// </summary>
         public static float[] CompositeInkToLinearRgba(
             LoadedImageDocument doc,
@@ -189,6 +201,18 @@ namespace MicroWinUI.Rendering
             double inkCanvasHeight,
             DisplayColorState displayState,
             CanvasDevice device)
+        {
+            return CompositeInkToLinearRgba(doc, strokes, inkCanvasWidth, inkCanvasHeight, displayState, device, null);
+        }
+
+        public static float[] CompositeInkToLinearRgba(
+            LoadedImageDocument doc,
+            IReadOnlyList<InkStroke> strokes,
+            double inkCanvasWidth,
+            double inkCanvasHeight,
+            DisplayColorState displayState,
+            CanvasDevice device,
+            IReadOnlyList<VectorAnnotation> annotations)
         {
             if (doc == null) throw new ArgumentNullException(nameof(doc));
             displayState ??= DisplayColorState.CreateSimulatedSdr();
@@ -202,11 +226,12 @@ namespace MicroWinUI.Rendering
                 inkCanvasWidth,
                 inkCanvasHeight,
                 gain,
-                device);
+                device,
+                annotations);
         }
 
         /// <summary>
-        /// 将 InkStroke 列表按绘制顺序精确合成到任意 32-bit 浮点线性光 RGBA 底图（不修改原数组）。
+        /// 将 InkStroke 列表与矢量标注按绘制顺序精确合成到任意 32-bit 浮点线性光 RGBA 底图（不修改原数组）。
         /// </summary>
         public static float[] CompositeInkOnBaseLinearRgba(
             float[] baseLinearStraightRgba,
@@ -218,12 +243,37 @@ namespace MicroWinUI.Rendering
             float inkWhiteGain,
             CanvasDevice device)
         {
+            return CompositeInkOnBaseLinearRgba(
+                baseLinearStraightRgba,
+                width,
+                height,
+                strokes,
+                inkCanvasWidth,
+                inkCanvasHeight,
+                inkWhiteGain,
+                device,
+                null);
+        }
+
+        public static float[] CompositeInkOnBaseLinearRgba(
+            float[] baseLinearStraightRgba,
+            int width,
+            int height,
+            IReadOnlyList<InkStroke> strokes,
+            double inkCanvasWidth,
+            double inkCanvasHeight,
+            float inkWhiteGain,
+            CanvasDevice device,
+            IReadOnlyList<VectorAnnotation> annotations)
+        {
             if (baseLinearStraightRgba == null) throw new ArgumentNullException(nameof(baseLinearStraightRgba));
 
             float[] result = new float[baseLinearStraightRgba.Length];
             Buffer.BlockCopy(baseLinearStraightRgba, 0, result, 0, baseLinearStraightRgba.Length * sizeof(float));
 
-            if (strokes == null || strokes.Count == 0)
+            bool hasStrokes = strokes != null && strokes.Count > 0;
+            bool hasAnnotations = annotations != null && annotations.Count > 0;
+            if (!hasStrokes && !hasAnnotations)
                 return result;
 
             int pixelCount = width * height;
@@ -249,61 +299,78 @@ namespace MicroWinUI.Rendering
                 DirectXPixelFormat.B8G8R8A8UIntNormalized,
                 CanvasAlphaMode.Premultiplied))
             {
-                var batch = new List<InkStroke>();
-                int index = 0;
-
-                while (index < strokes.Count)
+                if (hasStrokes)
                 {
-                    var first = strokes[index];
-                    bool isHighlighter = first.DrawingAttributes.DrawAsHighlighter;
-                    Color hlColor = first.DrawingAttributes.Color;
-                    batch.Clear();
+                    var batch = new List<InkStroke>();
+                    int index = 0;
 
-                    if (isHighlighter)
+                    while (index < strokes.Count)
                     {
-                        // 连续同色荧光笔合并为一批，避免自我重叠处过度加深；异色荧光笔分开以保证叠涂 Multiply 正确
-                        while (index < strokes.Count &&
-                               strokes[index].DrawingAttributes.DrawAsHighlighter &&
-                               SameRgb(strokes[index].DrawingAttributes.Color, hlColor))
-                        {
-                            var clone = strokes[index].Clone();
-                            var attr = clone.DrawingAttributes;
-                            attr.DrawAsHighlighter = false;
-                            // 荧光笔在透明离屏层中改为不透明纯色绘制（避免 Direct2D Multiply × 透明背景归零消失）
-                            attr.Color = Color.FromArgb(255, attr.Color.R, attr.Color.G, attr.Color.B);
-                            clone.DrawingAttributes = attr;
-                            batch.Add(clone);
-                            index++;
-                        }
+                        var first = strokes[index];
+                        bool isHighlighter = first.DrawingAttributes.DrawAsHighlighter;
+                        Color hlColor = first.DrawingAttributes.Color;
+                        batch.Clear();
 
-                        using (var ds = inkRt.CreateDrawingSession())
+                        if (isHighlighter)
                         {
-                            ds.Clear(Colors.Transparent);
-                            ds.Transform = transform;
-                            ds.DrawInk(batch);
-                        }
+                            // 连续同色荧光笔合并为一批，避免自我重叠处过度加深；异色荧光笔分开以保证叠涂 Multiply 正确
+                            while (index < strokes.Count &&
+                                   strokes[index].DrawingAttributes.DrawAsHighlighter &&
+                                   SameRgb(strokes[index].DrawingAttributes.Color, hlColor))
+                            {
+                                var clone = strokes[index].Clone();
+                                var attr = clone.DrawingAttributes;
+                                attr.DrawAsHighlighter = false;
+                                // 荧光笔在透明离屏层中改为不透明纯色绘制（避免 Direct2D Multiply × 透明背景归零消失）
+                                attr.Color = Color.FromArgb(255, attr.Color.R, attr.Color.G, attr.Color.B);
+                                clone.DrawingAttributes = attr;
+                                batch.Add(clone);
+                                index++;
+                            }
 
-                        byte[] hlBgra = inkRt.GetPixelBytes();
-                        CompositeHighlighterOverlayOnLinearRgba(result, hlBgra, pixelCount, gain);
+                            using (var ds = inkRt.CreateDrawingSession())
+                            {
+                                ds.Clear(Colors.Transparent);
+                                ds.Transform = transform;
+                                ds.DrawInk(batch);
+                            }
+
+                            byte[] hlBgra = inkRt.GetPixelBytes();
+                            CompositeHighlighterOverlayOnLinearRgba(result, hlBgra, pixelCount, gain);
+                        }
+                        else
+                        {
+                            while (index < strokes.Count && !strokes[index].DrawingAttributes.DrawAsHighlighter)
+                            {
+                                batch.Add(strokes[index]);
+                                index++;
+                            }
+
+                            using (var ds = inkRt.CreateDrawingSession())
+                            {
+                                ds.Clear(Colors.Transparent);
+                                ds.Transform = transform;
+                                ds.DrawInk(batch);
+                            }
+
+                            byte[] inkBgra = inkRt.GetPixelBytes();
+                            CompositeBgra8OverlayOnLinearRgba(result, inkBgra, pixelCount, gain);
+                        }
                     }
-                    else
+                }
+
+                // 合成矢量标注（坐标已为图像像素坐标系，Transform = Identity）
+                if (hasAnnotations)
+                {
+                    using (var ds = inkRt.CreateDrawingSession())
                     {
-                        while (index < strokes.Count && !strokes[index].DrawingAttributes.DrawAsHighlighter)
-                        {
-                            batch.Add(strokes[index]);
-                            index++;
-                        }
-
-                        using (var ds = inkRt.CreateDrawingSession())
-                        {
-                            ds.Clear(Colors.Transparent);
-                            ds.Transform = transform;
-                            ds.DrawInk(batch);
-                        }
-
-                        byte[] inkBgra = inkRt.GetPixelBytes();
-                        CompositeBgra8OverlayOnLinearRgba(result, inkBgra, pixelCount, gain);
+                        ds.Clear(Colors.Transparent);
+                        ds.Transform = Matrix3x2.Identity;
+                        VectorAnnotationRenderer.DrawAnnotations(ds, annotations);
                     }
+
+                    byte[] vecBgra = inkRt.GetPixelBytes();
+                    CompositeBgra8OverlayOnLinearRgba(result, vecBgra, pixelCount, gain);
                 }
             }
 

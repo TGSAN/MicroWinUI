@@ -78,8 +78,26 @@
    - **保存对话框直接选择 PNG 类型**：移除「SDR 层」面板中的 PNG 复选框，改用 WinForms `SaveFileDialog`（`FilterIndex` 精确区分同扩展名），在保存 HDR 图像时提供 `PNG (HDR cICP 16-bit) (*.png)` 与 `Ultra HDR PNG (GainMap / SDR 层) (*.png)` 两个独立选项；同时修正 `PngMetadataCodec.EncodeAsync` 分支判定，确保源图为 Ultra HDR 时也可准确另存为 `cICP` 16-bit HDR PNG。
    - `ImageEditorPipeline.BuildUltraHdrSdrBaseLinearRgba` 修复重算与调色分支保留原图 Alpha，避免半透明 PNG 透明度丢失。
 
+## 六次增强记录（取色工具 + 矩形/椭圆圆角/文字描边/箭头线段矢量标注体系）
+1. **取色工具（图标 `&#xEF3C;`，位于抓手工具与裁剪之间）**：
+   - 新增 `Rendering/ColorSampler.cs`、`ColorPickerOverlay.xaml(.cs)`、`ColorDetailWindow.cs`；
+   - 支持十字光标、15×9 1:1 正方形像素放大网格（灰色分隔线 + 中心 `(8,5)` 格黑框+白内描边）、坐标/RGB/亮度（nits）及 4 行操作提示；
+   - 支持按 `Shift` 依序轮换十进制 8 位 RGB (`rgb(R,G,B)`) → 十六进制 8 位 RGB (`#RRGGBB`) → 浮点 32 位 RGB (`R,G,B`，至少 1 位小数，1.0 = 80 nits 线性 scRGB) 并持久化记住上次格式；按 `C` 复制当前格式颜色值，按 `Ctrl+C` 复制不含单位的亮度值；
+   - 点击弹出 TopMost 的 WinForms Toolbox 窗口（顶部颜色预览框 + 7 行表格布局，名称左对齐、值右对齐、每行复制按钮）。
+2. **统一矢量标注引擎与交互层（矩形 `&#xE739;` / 椭圆 `&#xEA3A;` / 文字 `&#xE8C1;` / 箭头和线段 `&#xE8AD;`）**：
+   - 更新 `App.manifest` 注册 Win2D `CanvasGeometry` / `CanvasPathBuilder` / `CanvasStrokeStyle` / `CanvasTextFormat` / `CanvasTextLayout` / `CanvasSolidColorBrush`；
+   - 新增 `Rendering/VectorAnnotations.cs`、`AnnotationOverlayControl.xaml(.cs)`，并在 `Win2DImageRenderer.CompositeDryInkOnGpu`（纯 GPU 预览）与 `ImageEditorPipeline`（32-bit 浮点 HDR/SDR 保存）中无缝集成，同时支持橡皮擦逐对象精确擦除、全部清除与裁剪坐标同步；
+   - **矩形工具**：线条粗细、颜色、是否填充、圆角大小（默认 `0%`，范围 `0~100%`）；Shift 正方形；悬停 Move 光标、点击显示 8 把手控制框 + 四个角外部独立弧线圆角控制器，拖动实时调整圆角并矢量重绘不模糊且保持原样式。
+   - **椭圆工具**：线条粗细、颜色、是否填充；Shift 正圆；悬停 Move 光标、点击显示 8 把手控制框调整位置和大小，始终以标准椭圆重绘不模糊且保持原样式。
+   - **文字工具**：系统字体列表、字号、颜色、加粗、斜体、描边开关/粗细/颜色（Win2D 矢量外描边）；Edit 光标点击空白新建、内联透明 TextBox 实时显示真输入光标与四周控制边框；悬停显示控制边框（边框及附近 Move 拖动、右下角把手缩放字号、内部 Edit 重新编辑并保持原样式、外部点击新建）。
+   - **箭头和线段工具**：尖括号/三角镂空/三角填充 × 单向/双向/无箭头 × 线条与箭头圆角开关、线条粗细、颜色；Shift 45° 吸附；悬停 Move 光标、点击显示控制框与起终点把手，重绘不模糊且保持原样式。
+3. **独立复核回归修复**：
+   - **矢量工具参数 Flyout 与顶部颜色点实时双向同步**：`MainPage.xaml.cs` 订阅并正确退订 `annotationOverlay.SelectionChanged`，新增 `SyncToolSettingsUi` / `SyncActiveToolSettingsUi` 与 `GetActiveStyledAnnotation`，在选中/编辑已有矩形、椭圆、文字、箭头，拖动椭圆 4 角弧线圆角或文字右下角字号把手，以及打开对应 Flyout（`ShowFlyoutForVectorTool`）时，精准同步全部滑块、数值文本、复选框、下拉框、色板高亮圆点、自定义颜色按钮高亮与 `ColorPicker` 及顶部 `ToolSettingsColorDot`；修改单个属性仅作用于当前活跃对象（不污染默认参数且不误覆盖其他属性），取消选中或提交文字后恢复显示工具默认参数；关闭文字描边时同步禁用描边色板子按钮防止键盘误触发；将 `TextFontSizeSlider` 范围对齐 `ComputeScaledFontSize` 上下限（`8~400`）；修复 `CommitTextEditing` 事件顺序（先更新/移除空文本与释放 `_selectedAnnotation`，再通知 `EditingAnnotationChanged` / `SelectionChanged` / `AnnotationsChanged`），并在 `TextToolFlyout_Closed` 恢复内联输入框焦点。
+   - **文字工具非编辑态移动/缩放后控制边框不残留**：`AnnotationOverlayControl.xaml.cs` 新增 `_resizingTextTarget`，在非编辑态移动（`RootGrid_PointerPressed` 的 `BorderMove` / `TextMoveEdge_PointerPressed`）或缩放字号（`TextResizeThumb_DragStarted`）时不再锁定 `_selectedAnnotation`；为 `ThumbTextResize` 通过 `AddHandler(..., handledEventsToo: true)` 追踪松手瞬间在 `RootGrid` 坐标系下的真实指针位置，使非编辑态向内缩至下限 8px 或在文字框外松手瞬间立即隐藏控制边框；并为 `RootGrid`、`TextMoveEdge*`、`CornerArc*` 补全 `PointerCaptureLost` 安全收尾与 `EndMoveAnnotation(releaseUiPos: null)` 悬停清理。
+   - **取色工具快捷键防连发与单调时钟去重**：新增 `ShortcutKeyDeduplicator`（64 位 `Stopwatch` 单调时钟 + `(key, ctrlDown)` 修饰键隔离 + `WM_KEYUP`/`PreviewKeyUp`/`CoreWindow.KeyUp` 重置），`MainPage.xaml.cs` 的 `HandleShortcutKey` 对 `Shift` 与 `C`/`Ctrl+C` 均过滤 `wasKeyDown` 防止长按连发重复写入剪贴板；`HotkeyMessageFilter` 校验主窗口激活与可用状态不拦截 `ColorDetailWindow`/保存对话框，并在存在打开的 Popup（参数 Flyout / 下拉框 / 对话框）时放行 `Escape` / `Delete`。
+
 ## 最终自动化测试结果（`MicroWinUI.SelfTest`）
-汇总：**通过 13，失败 0**
+汇总：**通过 16，失败 0**
 1. `ColorMathTests` [PASS]
 2. `IccProfileTests` [PASS]
 3. `JxrRoundTripTests` [PASS]（峰值精确 `1000.0 nits`）
@@ -90,20 +108,79 @@
 8. `Win2DRenderPipelineTests` [PASS]
 9. `InkCompositionTests` [PASS]
 10. `RegressionTests` [PASS]
-11. `UltraHdrSdrLayerAndQualityTests` [PASS]：
-    - 11A. 纯白/纯红/黄色荧光笔在 Ultra HDR SDR 层精确原色展示，HDR 层保留 4x 高光与 4x 黄荧光笔；
-    - 11B. 独立将 SDR 层调为 `-1.0 EV` + 黑白 (`Saturation=0`) 后 Primary SDR 变为 `(99,99,99)` 暗灰，完整 HDR 解码自动启用 3 通道 GainMap 还原原始全彩蓝 `(0.05,0.25,0.85)` 与 4x 高光；
-    - 11C. 裁切精确同步 `OriginalSdrBaseLinearRgba`；
-    - 11D. HDR JXR (`1.0f`)、SDR JXR (`Lossless=true`)、JXL 默认无损 (`jxlLossless=true`) 全部通过。
-12. `LiveHighlighterPreviewTests` [PASS]（纯 GPU vs CPU 逐像素最大误差 `0.00781`，4K 30 帧平均耗时 `2.38 ms/帧`）
-13. `UltraHdrPngTests` [PASS]：
-    - 13A. 块布局（`iCCP` + `IDAT` 后 4B `gmAP` + `gdAT` 内嵌完整 PNG 含 ≥61B `gmAP`、无 `cICP`/`mDCV`/`cLLI`）、UWP `BitmapDecoder`、`ffprobe` 兼容与 Display P3 往返全部通过；
-    - 13B. InkCanvas 纯白/纯红/荧光笔在 Ultra HDR PNG SDR 层无损原色展示，HDR 层保留 4x 高光与 4x 黄荧光笔；
-    - 13C. 独立将 SDR 层调为 `-1.0 EV` + 黑白后变为 `(99,99,99)` 暗灰，完整 HDR 解码自动启用 3 通道 GainMap 还原全彩蓝与 4x 高光，裁切同步 `OriginalSdrBaseLinearRgba`；
-    - 13D. 半透明 Alpha 通道完整保留且透明区垃圾 RGB 不污染 GainMap 范围；
-    - 13E. HDR JXR → Ultra HDR PNG → Ultra HDR JPEG 跨格式互转与多块 `gdAT` 拼接解码通过；
-    - 13F. 保存对话框 `FilterIndex` 精确区分两个 `.png` 选项（`PNG (HDR cICP 16-bit)` / `Ultra HDR PNG (GainMap / SDR 层)`），及 Ultra HDR PNG 另存为 `cICP` 16-bit HDR PNG 通过。
+11. `UltraHdrSdrLayerAndQualityTests` [PASS]
+12. `LiveHighlighterPreviewTests` [PASS]
+13. `UltraHdrPngTests` [PASS]
+14. `ColorPickerTests` [PASS]（格式轮换与持久化、SDR/HDR 浮点与亮度、HSV/HSL、15×9 放大网格及中心 `(8,5)` / 边界越界验证）
+15. `VectorAnnotationsTests` [PASS]（矩形/椭圆圆角/文字矢量外描边/箭头线段全部样式、Shift 约束、橡皮擦碰撞与 HDR/Ultra HDR SDR 层 GPU-CPU 一致性验证）
+16. `ShortcutAndUiLogicTests` [PASS]（64 位单调时钟去重、跨 32 位 `int.MaxValue` 零回绕、`C`/`Ctrl+C` 修饰键隔离、`KeyUp` 重置、左右 `Shift` 归一化与字号 `[8, 400]` 全范围验证）
 
 ## 最终构建产物
-- `MicroWinUI.sln` **`Release|x64`** 0 错误构建成功（`bin\x64\Release\net48\win10-x64\` 完整包含 `MicroWinUI.exe`、`resources.pri`、`Microsoft.Graphics.Canvas.dll`、`Microsoft.Graphics.Canvas.winmd`、`jxl.dll` 及 VCRT Forwarders）。
-- `Debug|x64` 代码 0 编译错误，仅因外部 VS 进程正在运行调试 `MicroWinUI.exe (PID 52620)` 锁定输出文件未能覆盖复制。
+- `MicroWinUI.sln` **`Release|x64`** 与 **`Debug|x64`** 均 0 错误构建成功（`bin\x64\{Release,Debug}\net48\win10-x64\` 完整包含 `MicroWinUI.exe`、`resources.pri`、`Microsoft.Graphics.Canvas.dll`、`Microsoft.Graphics.Canvas.winmd`、`jxl.dll` 及 VCRT Forwarders）。
+
+## 七次修复记录（启动时 `NullReferenceException` 与 `XamlParseException` 崩溃修复）
+- **问题现象**：启动 `MicroWinUI.exe` 时在 `MainPage_Loaded -> InitializeToolMenusOnce -> PopulateFontComboBox`（`MainPage.xaml.cs:396`）抛出 `System.NullReferenceException`（此前仅检查 `HasExited == false` 漏检了 WinForms `ThreadExceptionDialog` 异常弹窗）。
+- **叠加根因**：
+  1. 4 个工具参数 `<Flyout>` 原先位于 `<Page.Resources>` 中，UWP XAML 对资源字典对象采用延迟实例化，导致 `InitializeComponent()` 后内部所有 `x:Name` 控件字段（如 `TextFontComboBox`、色板面板、滑块、复选框）仍为 `null`。
+  2. 将 4 个参数 `<StackPanel>` 移入可视化树中的 `ToolSettingsButton.Flyout` 后，其内 `Slider`/`CheckBox`/`ComboBox` 的初始属性值在 `InitializeComponent()` 期间立即触发 `RectSettings_Changed` / `EllipseSettings_Changed` / `TextSettings_Changed` / `ArrowSettings_Changed`，此时位于 XAML 下方的 `annotationOverlay` 尚未连接字段（为 `null`），回调调用 `GetActiveStyledAnnotation` 解引用引发 `NullReferenceException`（被 `LoadComponent` 包装为 `XamlParseException`）。
+- **修复**：
+  1. 在 `MainPage.xaml` 中将 4 个参数 `<StackPanel>` 统一放入工具栏右侧 `ToolSettingsButton.Flyout` 的 `<Flyout x:Name="VectorToolSettingsFlyout">` 内（与 `SdrLayerButton.Flyout` 一致），随页面可视化树立即实例化并绑定全部 `x:Name` 字段，还原 4 个 `InkToolbarCustomToggleButton` 为纯图标按钮。
+  2. 在 `MainPage.xaml.cs` 中：用 `_isUpdatingToolSettingsUi = true` 包裹 `this.InitializeComponent()`；在 `GetActiveStyledAnnotation` 开头增加 `if (annotationOverlay == null) return null;`；将 4 个 `*_Settings_Changed` 守卫收紧为 `if (_isUpdatingToolSettingsUi || !_toolMenusInitialized) return;`；新增 `PrepareVectorToolSettingsFlyout`、`VectorToolSettingsFlyout_Opening`、`VectorToolSettingsFlyout_Closed` 与安全获取系统强调色的 `GetAccentBrush()`。
+## 八次修复记录（文字缩放卡顿、编辑态描边、边框对称与荧光笔标尺/量角器兼容）
+1. **拖拽文字把手缩放卡顿彻底消除**：
+   - `Win2DImageRenderer` 新增复用显存缓冲的 `CompositeDryInkOnGpuCached`（消除每次拖拽分配 4K FP16+BGRA8 约 96 MB 显存），配合 `LoadedImageDocument.SetPreviewGpuBitmap(..., takeOwnership: false)` 零所有权冲突；
+   - `MainPage` 增加 `RequestCompositedRenderFrame()` VSync 帧合并（`Present(0)`），仅在 Flyout 打开时同步参数滑块；
+   - `TextResizeThumb_DragDelta` 按 `0.5 px` 量化防抖，避免亚像素微抖动重复触发 `CanvasTextLayout` 与 GPU 重绘。
+2. **文字编辑态实时可见描边**：
+   - `VectorAnnotationRenderer.DrawAnnotations` 在 `editingTextId` 匹配且开启描边时，底层仅绘制矢量圆角外描边 `DrawTextOutlineOnly`（不画内部填充，避免与上层 `InlineTextBox` 重叠）；
+   - `InlineTextBox_TextChanged` 开启描边时实时请求底层刷新；`HasVisibleAnnotations` 同步识别编辑态描边文字。
+3. **文字移动边框四边边距统一对称**：
+   - 精简 `VectorAnnotationRenderer.MeasureTextSize` 去除右/下不对称硬编码留白；
+   - 提取 `AnnotationOverlayControl.GetTextVisualFrame` 统一计算 `TextControlBorder`、四条对称移动热区与右下角把手位置，并为 `InlineEditorTextBoxStyle` 设置 `MinWidth="0"` / `MinHeight="0"`。
+4. **荧光笔恢复原生兼容标尺（Ruler）与量角器（Protractor）**：
+   - 恢复荧光笔的 `InkInputProcessingMode.Inking` 原生管线（湿墨水设为 `DrawAsHighlighter = false` 且 `Alpha = 0` 全透明，零 HDR 白框），由 `InkPresenter` 原生处理标尺/量角器交互与精准磁吸干化；
+   - 新增 `Rendering/StencilSnapHelper.cs` 并在 `StrokeInput.StrokeStarted/Continued/Ended/Canceled` 中对实时 GPU 荧光笔滤光层执行同步磁吸预览，松手时保留 `_liveMaskRt` 直至 `StrokesCollected` 合并干笔迹，零闪烁无缝衔接。
+5. **新增 `17. PolishAndRegressionTests`**：覆盖 4K 带 3px 描边中文文字 30 帧复用合成性能、缓存与非缓存像素一致、编辑态描边渲染、紧凑文字测量及旋转标尺/量角器吸附精度测试。
+
+## 九次增强记录（箭头工具去矩形框 + 尾/中/头 3 把手与二次贝塞尔弯曲途径点）
+1. **数据模型与二次贝塞尔数学（`Rendering/VectorAnnotations.cs`）**：
+   - `VectorAnnotation` 新增 `MidX`、`MidY`、`HasCustomMidPoint` 及 `GetEffectiveMidPoint`、`GetQuadraticControlPoint`（保证 $B(0.5) \equiv M$）、`IsArrowCurved`、`EvaluateArrowCurve`、`EstimateArrowCurveLength`、`GetArrowEndTangents`、`SubdivideQuadraticBezier`（de Casteljau 精准裁剪）与 `TransformMidPointWithEndpoints`（2D 相似变换保持弯曲比例）。
+   - `Clone`、`Translate`、`GetBounds`（解析求导零点含真实极值）与 `HitTestArrow`（24 段曲线折线距离 + 切线方向头部/尾部命中）全面支持弯曲箭头与橡皮擦擦除。
+   - `VectorAnnotationRenderer.DrawArrowAnnotation` 弯曲时按精确弧长与末端切线方向绘制箭头头部/双向尾部，并用二分搜索 + de Casteljau 裁剪子二次贝塞尔主干曲线，确保粗线条圆角 `HollowTriangle` 零穿透。
+2. **交互体验重构（`AnnotationOverlayControl.xaml` / `.cs`）**：
+   - 彻底移除箭头选中时的矩形虚线操作框（`SelectionRectOutline` 保持隐藏），悬停箭头本体显示 Move 光标直接拖拽移动（按曲线包围盒 `GetBounds()` 夹紧画布）。
+   - 新增中部途径点把手 `ThumbArrowMid`，与 `ThumbArrowStart`（尾）、`ThumbArrowEnd`（头）共同组成 3 把手控制。
+   - 拖动中部把手（`Hand` 光标）实时调整弯曲度，拉近直线中点（UI 6px 容差）或按住 `Shift` 自动吸附回直线并显示微型提示 `"直线"`；拖动头/尾把手（`Cross` 光标）支持 `Shift` 45° 吸附并按 2D 相似变换保持已有弯曲弧度。
+3. **新增 `17E` 弯曲箭头专项定量测试**：验证 $t=0.5$ 严格穿过途径点、包围盒与命中/橡皮擦、粗线条圆角弯曲镂空三角形零穿透、弯曲双向实心箭头切线填充、`Translate` 与 `TransformMidPointWithEndpoints` 数学精度。
+
+## 十次修复记录（标尺/量角器荧光笔湿墨水不透明突变 + 文字工具改字号彻底流畅化）
+1. **荧光笔配合标尺/量角器湿墨水不再先不透明后突变**：
+   - **根因**：DirectInk 对 `Kind == Default` 的普通画笔忽略 `Color.A`，传入 `Alpha=0` 仍绘制 100% 不透明湿墨水，松手干化时才突然露出底层 Win2D 透明预览；且 `StencilSnapHelper.TrySnapPointToProtractor` 误用 `(0, 0)` 而非 UWP `InkPresenterProtractor.Transform` 真实局部圆心 `(Radius, Radius)`。
+   - **修复**：`StencilSnapHelper` 新增 `CreateInvisibleWetHighlighterAttributes`（采用 `InkDrawingAttributes.CreateForPencil()` + `PencilProperties.Opacity = 0.0`）与 `ConvertWetPencilStrokeToDryHighlighter`（干化时无损重建为 `Default` + `DrawAsHighlighter = true` 矩形笔尖荧光笔，保留原生磁吸点集）；修正量角器局部圆心为 `(radius, radius)`；订阅 `InkToolbarStencilButton` 的状态变化回调防止工具栏重置湿墨水属性。
+2. **彻底根治文字工具改字号卡顿（而描边快）**：
+   - **VSync 帧合并**：`ApplySingleTextPropertyToActiveTarget` 及矩形/椭圆/箭头/SDR 层全部参数滑块统一改为 `RequestCompositedRenderFrame()`（非阻塞 `Present(0)`），消除 392 档字号滑块同步 VSync 积压阻塞。
+   - **消除 `ThumbTextResize` 正反馈震荡**：`TextResizeThumb_DragDelta` 改用 `RootGrid` 绝对指针坐标计算新宽高；编辑态无描边时跳过底层 GPU 重绘；`ApplyStyleToInlineTextBox` 缓存字体/画刷/字号/字重/斜体避免重载字体引擎；`ApplyZoomScaleToHandles` 缓存 `invZ`；补齐非编辑态改字号时的边界更新。
+   - **GPU 静态底图缓存 + 矢量局部脏区合成**：`Win2DImageRenderer.CompositeDryInkOnGpuCached` 缓存 `baseBitmap + 干笔迹` 静态底图（配合 `MainPage._dryStrokesVersion`），矢量变动面积 `< 65%` 时仅局部恢复旧脏区并经 `CropEffect` 局部重绘/着色新脏区。
+3. **自测扩充**：升级 `17A`（4K 含干荧光笔 + 3px 描边中文斜体 `32→235px` 缩放 30 帧基准及零残影全脏区像素一致性）、更新 `17D`（量角器真实左上角坐标系 + 旋转 45°）、新增 `17F`（Pencil `Opacity=0` 全透明验证 + 干荧光笔 HDR Multiply 验证）。
+
+## 十一次增强记录（取色器原生 Flyout 风格悬浮框 + 真 HDR 放大镜渲染）
+1. **原生 Flyout 风格悬浮框（`MainPage.xaml` / `.cs`）**：
+   - 使用 UWP `Popup`（`IsLightDismissEnabled="False"`、`IsHitTestVisible="False"`、`ShouldConstrainToRootBounds="True"`）承载原生 `FlyoutPresenter` + `ThemeShadow`（立体浮空阴影），避免标准 `Flyout` LightDismiss 吞事件与动画闪烁，同时突破 `WorkspaceGrid` 裁剪。
+   - `HasOpenPopup()` 显式排除 `ColorPickerPopup`，保证悬浮框显示期间 `Shift` / `C` / `Ctrl+C` 快捷键继续正常生效。
+2. **放大镜真 HDR 自绘渲染（`Rendering/ColorSampler.cs`、`Rendering/ColorPickerMagnifierRenderer.cs`、`ColorPickerOverlay.xaml(.cs)`）**：
+   - 新增 `ColorSampler.BuildMagnifierWorkingLinearBuffer` 完整保留 15×9 邻域线性浮点值（含 HDR > 1.0 高光与广色域负分量），并在工作空间按当前显示器 SDR 白电平合成越界格暗灰与半透明浅灰棋盘格。
+   - 新增 `ColorPickerMagnifierRenderer`，复用 `Win2DImageRenderer.RenderToSession` 3×3 色彩管理/ToneMap 管线，在 HDR/WCG 显示器上通过 FP16 `CanvasSwapChainPanel`（`226×136`）真实呈现 HDR 高光像素，保留 1 DIP 透明缝隙透出 `#808080` 灰色分隔线与中心 `(8,5)` 黑框+白内描边；SDR 显示器自动回退 `BGRA8` 并执行 ToneMap。
+3. **新增 `14F` HDR 放大镜定量测试**：验证中心 1000 nits 高光 FP16 无截断、广色域负分量保留、越界/半透明棋盘格合成、分隔线透明缝隙、SDR ToneMap 以及 `PreviewSdrLayer` 模式一致性。
+
+## 十二次增强记录（颜色详细信息窗口切换为与主窗口一致的 Mile.Xaml UWP 组件）
+1. **多 `IslandWindow` 安全加固（`IslandForm.cs`）**：新增 `ManageCoreWindowPosition`（默认为 `true`，附属工具窗设为 `false` 避免抢占移动主窗口 `CoreWindow`）、将 `uiSettings.ColorValuesChanged` 改为具名事件并在 `Dispose` 中退订、完善 `XamlRoot` 判空与 `IsDisposed` 保护。
+2. **顶部 HDR 色块预览渲染器（`Rendering/ColorPickerMagnifierRenderer.cs`）**：新增 `ColorPickerSwatchRenderer`，复用 `Win2DImageRenderer.RenderToSession` 管线，在 HDR/WCG 屏以 FP16、SDR 屏以 BGRA8 呈现色块与 8px 半透明棋盘格。
+3. **UWP `ColorDetailPage.xaml(.cs)` 与 `ColorDetailWindow.cs` 重构**：`ColorDetailWindow` 改为继承 `IslandWindow`（`TopMost = true`、`FixedToolWindow`、`ShowInTaskbar = false`、`ShowWithoutActivation = true`、`Backdrop = SystemBackdrop.Tabbed`），内容使用原生 UWP 控件（圆角卡片容器、`CanvasSwapChainPanel` 顶部色块、7 行 3 列带分隔线表格、可选中 `Consolas` 数值、带图标与 1.2s `DispatcherTimer` 反馈的复制按钮）。
+4. **新增 `14G` 顶部 HDR 色块预览定量测试**：验证 1000 nits FP16 无截断、半透明棋盘格明暗差与 SDR ToneMap。
+
+## 十三次修复记录（荧光笔配合直尺/量角器松手前后零跳位 + 精确矩形笔尖外切）
+1. **根因**：此前松手前实时预览使用 `StencilSnapHelper`（固定 `halfW * 0.35f` 外偏），而松手干化时却改用 DirectInk 内部生成的 `wetStroke.GetInkPoints()`，两套引擎外偏量与吸附边界不一致导致松手瞬间跳位。
+2. **修复（Single Source of Truth）**：
+   - [Rendering/StencilSnapHelper.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/StencilSnapHelper.cs)：新增 `ComputeTipSupportRadius(tipSize, tipTransform, unitNormal)`，按世界单位外法向精确计算矩形笔尖支撑半径；升级 `TrySnapPointToRuler` 与 `TrySnapPointToProtractor`（保留旧重载转发兼容），使任意角度直尺与量角器外弧均实现矩形荧光笔外缘 0 间隙精准外切。
+   - [MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)：在 `StrokeInput_StrokeEnded` 中追加终点、构建最终 `InkStroke` 存入 `_pendingDryHighlighterStroke` 并刷新最后一帧实时滤光掩膜；在 `InkPresenter_StrokesCollected` 中仍照常 `BeginDry()`/`EndDry()` 清理 DirectInk 湿墨水缓冲，并直接提交 `_pendingDryHighlighterStroke` 至 `_dryStrokeContainer`，确保松手前后严格同一条笔迹（误差 `0.000 px`）。
+3. **扩充 `17D` 测试**：新增 `20×40` 矩形荧光笔在水平直尺、竖直 90° 直尺、45° 直尺（`15√2`）与旋转 45° 量角器外弧上的精确外切距离断言，以及 Single Source of Truth 点集零误差校验。

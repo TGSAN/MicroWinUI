@@ -11,6 +11,7 @@ using Windows.Foundation;
 using Windows.Graphics.DirectX;
 using Windows.Graphics.Imaging;
 using Windows.Storage.Streams;
+using Windows.System;
 using Windows.UI;
 using Windows.UI.Input.Inking;
 
@@ -81,6 +82,10 @@ namespace MicroWinUI.SelfTest
             await RunTestAsync("11. UltraHdrSdrLayerAndQualityTests", TestUltraHdrSdrLayerAndQualityAsync);
             RunTest("12. LiveHighlighterPreviewTests", TestLiveHighlighterPreview);
             await RunTestAsync("13. UltraHdrPngTests", TestUltraHdrPngAsync);
+            RunTest("14. ColorPickerTests", TestColorPicker);
+            RunTest("15. VectorAnnotationsTests", TestVectorAnnotations);
+            RunTest("16. ShortcutAndUiLogicTests", TestShortcutAndUiLogic);
+            RunTest("17. PolishAndRegressionTests", TestPolishAndRegression);
         }
 
         private static void RunTest(string name, Action action)
@@ -2124,6 +2129,962 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                 int i = (y * (int)dec.PixelWidth + x) * 4;
                 return (px[i], px[i + 1], px[i + 2]);
             }
+        }
+
+        #endregion
+
+        #region 14. ColorPickerTests（取色工具采样、格式轮换、亮度、HSV/HSL 与 15x9 放大网格测试）
+
+        private static void TestColorPicker()
+        {
+            // 14A. 格式轮换顺序与偏好持久化
+            var originalSaved = ColorPickerPreferences.CurrentFormat;
+            try
+            {
+                ColorPickerPreferences.CurrentFormat = ColorValueFormat.DecimalRgb8;
+                Assert(ColorPickerPreferences.CurrentFormat == ColorValueFormat.DecimalRgb8, "初始格式应为 DecimalRgb8");
+                Assert(ColorPickerPreferences.CycleNext() == ColorValueFormat.HexRgb8, "第1次 Shift 应切换到 HexRgb8");
+                Assert(ColorPickerPreferences.CycleNext() == ColorValueFormat.Float32Rgb, "第2次 Shift 应切换到 Float32Rgb");
+                Assert(ColorPickerPreferences.CycleNext() == ColorValueFormat.DecimalRgb8, "第3次 Shift 应回到 DecimalRgb8");
+            }
+            finally
+            {
+                ColorPickerPreferences.CurrentFormat = originalSaved;
+            }
+
+            // 14B. SDR 图像像素采样：rgb(0,128,255)、#0080FF、纯白 80 nits、纯黑 0 nits、HSV/HSL 精确验证
+            int w = 32, h = 20;
+            float[] sdrBuf = new float[w * h * 4];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int i = (y * w + x) * 4;
+                    sdrBuf[i] = 0f;
+                    sdrBuf[i + 1] = (float)ColorMath.SrgbToLinear(128.0 / 255.0);
+                    sdrBuf[i + 2] = 1.0f;
+                    sdrBuf[i + 3] = 1.0f;
+                }
+            }
+            sdrBuf[0] = sdrBuf[1] = sdrBuf[2] = 0f; sdrBuf[3] = 1f;
+            sdrBuf[4] = sdrBuf[5] = sdrBuf[6] = 1f; sdrBuf[7] = 1f;
+
+            var sdrInfo = new ImageColorInfo { Kind = ColorEncodingKind.Srgb, LuminanceReference = LuminanceReference.SdrRelative, IsHdr = false };
+            var sdrDisplay = DisplayColorState.CreateSimulatedSdr();
+
+            var sky = ColorSampler.SamplePixel(sdrBuf, w, h, 10, 8, sdrInfo, sdrDisplay);
+            Assert(sky.X == 10 && sky.Y == 8, "坐标采样错误");
+            Assert(sky.FormatRgb8Decimal() == "rgb(0,128,255)", $"十进制 RGB 格式不符: {sky.FormatRgb8Decimal()}");
+            Assert(sky.FormatRgb8Hex() == "#0080FF", $"十六进制 RGB 格式不符: {sky.FormatRgb8Hex()}");
+            Assert(sky.HsvH == 210 && sky.HsvS == 100 && sky.HsvV == 100, $"HSV 不符: {sky.FormatHsv8()}");
+            Assert(sky.HslH == 210 && sky.HslS == 100 && sky.HslL == 50, $"HSL 不符: {sky.FormatHsl8()}");
+
+            var black = ColorSampler.SamplePixel(sdrBuf, w, h, 0, 0, sdrInfo, sdrDisplay);
+            Assert(black.FormatRgbFloat32() == "0.0,0.0,0.0", $"纯黑浮点格式至少保留一位小数: {black.FormatRgbFloat32()}");
+            Assert(black.FormatLuminanceValue() == "0.0", $"纯黑亮度应为 0.0: {black.FormatLuminanceValue()}");
+
+            var white = ColorSampler.SamplePixel(sdrBuf, w, h, 1, 0, sdrInfo, sdrDisplay);
+            Assert(white.FormatRgbFloat32() == "1.0,1.0,1.0", $"SDR 屏纯白浮点格式应为 1.0,1.0,1.0: {white.FormatRgbFloat32()}");
+            AssertNear(white.LuminanceNits, 80.0, 0.01, "SDR 屏纯白亮度");
+            Assert(!white.FormatLuminanceValue().Contains("nits"), "Ctrl+C 亮度值不应含单位");
+
+            var hdrDisplay = DisplayColorState.CreateSimulatedHdr(200f, 1000f);
+            var whiteOnHdr = ColorSampler.SamplePixel(sdrBuf, w, h, 1, 0, sdrInfo, hdrDisplay);
+            AssertNear(whiteOnHdr.LuminanceNits, 200.0, 0.01, "HDR 屏 SDR 纯白亮度");
+            Assert(whiteOnHdr.FormatRgbFloat32() == "2.5,2.5,2.5", $"HDR 屏 SDR 纯白浮点不符: {whiteOnHdr.FormatRgbFloat32()}");
+
+            // 14C. 绝对亮度 HDR 采样 (scRGB 0.0, 1.0, 2.0 及 1000 nits 高光 12.5)
+            float[] hdrBuf = new float[w * h * 4];
+            int idxDemo = (5 * w + 7) * 4;
+            hdrBuf[idxDemo] = 0.0f; hdrBuf[idxDemo + 1] = 1.0f; hdrBuf[idxDemo + 2] = 2.0f; hdrBuf[idxDemo + 3] = 1.0f;
+            int idxPeak = (6 * w + 7) * 4;
+            hdrBuf[idxPeak] = 12.5f; hdrBuf[idxPeak + 1] = 12.5f; hdrBuf[idxPeak + 2] = 12.5f; hdrBuf[idxPeak + 3] = 1.0f;
+
+            var hdrInfo = new ImageColorInfo { Kind = ColorEncodingKind.ScRgbLinear, LuminanceReference = LuminanceReference.HdrAbsolute80Nits, IsHdr = true };
+            var demoPx = ColorSampler.SamplePixel(hdrBuf, w, h, 7, 5, hdrInfo, hdrDisplay);
+            Assert(demoPx.FormatRgbFloat32() == "0.0,1.0,2.0", $"HDR 浮点格式不符: {demoPx.FormatRgbFloat32()}");
+            double expectedDemoNits = (0.2126 * 0.0 + 0.7152 * 1.0 + 0.0722 * 2.0) * 80.0;
+            AssertNear(demoPx.LuminanceNits, expectedDemoNits, 0.05, "HDR (0,1,2) 亮度");
+
+            var peakPx = ColorSampler.SamplePixel(hdrBuf, w, h, 7, 6, hdrInfo, hdrDisplay);
+            Assert(peakPx.FormatRgbFloat32() == "12.5,12.5,12.5", $"HDR 1000nits 浮点格式不符: {peakPx.FormatRgbFloat32()}");
+            AssertNear(peakPx.LuminanceNits, 1000.0, 0.05, "HDR 1000nits 峰值亮度");
+            Assert(peakPx.FormatLuminanceValue() == "1000.0", $"1000 nits 无单位格式不符: {peakPx.FormatLuminanceValue()}");
+
+            // 14D. 15x9 放大镜网格采样与中心格 (8,5) 及边界越界检查
+            var gridCenter = ColorSampler.SampleMagnifierGrid(sdrBuf, w, h, 10, 8, sdrInfo, sdrDisplay);
+            Assert(gridCenter.Length == 15 * 9, "放大网格应为 15x9 = 135 格");
+            int centerCellIndex = ColorSampler.MagnifierCenterRow * ColorSampler.MagnifierCols + ColorSampler.MagnifierCenterCol;
+            Assert(centerCellIndex == 4 * 15 + 7, "中心格索引应对应 1-based (8,5)");
+            Assert(gridCenter[centerCellIndex].HasValue && gridCenter[centerCellIndex].Value.R == 0 && gridCenter[centerCellIndex].Value.G == 128 && gridCenter[centerCellIndex].Value.B == 255,
+                "中心格颜色应与采样像素严格一致");
+
+            var gridCorner = ColorSampler.SampleMagnifierGrid(sdrBuf, w, h, 0, 0, sdrInfo, sdrDisplay);
+            Assert(!gridCorner[0].HasValue, "左上角 (0,0) 采样时左上越界格应为 null");
+            Assert(gridCorner[centerCellIndex].HasValue && gridCorner[centerCellIndex].Value.R == 0 && gridCorner[centerCellIndex].Value.G == 0 && gridCorner[centerCellIndex].Value.B == 0,
+                "左上角 (0,0) 中心格应为纯黑");
+            Assert(gridCorner[centerCellIndex + 1].HasValue && gridCorner[centerCellIndex + 1].Value.R == 255,
+                "左上角 (0,0) 右侧相邻格 (1,0) 应为纯白");
+
+            // 14E. 广色域负 scRGB 分量（如 Display P3 纯红）与半透明采样边界检查
+            int idxWide = (7 * w + 7) * 4;
+            hdrBuf[idxWide] = 1.2249f; hdrBuf[idxWide + 1] = -0.0421f; hdrBuf[idxWide + 2] = -0.0196f; hdrBuf[idxWide + 3] = 0.5f;
+            var widePx = ColorSampler.SamplePixel(hdrBuf, w, h, 7, 7, hdrInfo, hdrDisplay);
+            Assert(widePx.FormatRgbFloat32().Contains("-0.0421"), $"广色域负 scRGB 分量应精确保留: {widePx.FormatRgbFloat32()}");
+            Assert(widePx.G8 == 0 && widePx.B8 == 0 && widePx.A8 == 128, $"8 位 sRGB 分量与 Alpha 夹紧异常: ({widePx.R8},{widePx.G8},{widePx.B8},{widePx.A8})");
+            Assert(widePx.LuminanceNits >= 0.0, "亮度值不应为负");
+
+            // 14F. HDR 放大镜线性采样与 Win2D FP16 / SDR 渲染管线定量验证
+            const int mw = 16, mh = 16;
+            float[] magSrc = new float[mw * mh * 4];
+            for (int p = 0; p < mw * mh; p++)
+            {
+                magSrc[p * 4] = 0.5f; magSrc[p * 4 + 1] = 0.5f; magSrc[p * 4 + 2] = 0.5f; magSrc[p * 4 + 3] = 1.0f;
+            }
+            // 中心 (8,8): 1000 nits HDR 高光 (12.5)
+            int mCenter = (8 * mw + 8) * 4;
+            magSrc[mCenter] = 12.5f; magSrc[mCenter + 1] = 12.5f; magSrc[mCenter + 2] = 12.5f; magSrc[mCenter + 3] = 1.0f;
+            // 右邻 (9,8): Display P3 广色域负分量纯红
+            int mWide = (8 * mw + 9) * 4;
+            magSrc[mWide] = 1.2249f; magSrc[mWide + 1] = -0.0421f; magSrc[mWide + 2] = -0.0196f; magSrc[mWide + 3] = 1.0f;
+            // 左邻 (7,8): 半透明 HDR 红
+            int mTrans = (8 * mw + 7) * 4;
+            magSrc[mTrans] = 2.0f; magSrc[mTrans + 1] = 0.0f; magSrc[mTrans + 2] = 0.0f; magSrc[mTrans + 3] = 0.5f;
+
+            float[] linCenter = ColorSampler.BuildMagnifierWorkingLinearBuffer(magSrc, mw, mh, 8, 8, hdrInfo, hdrDisplay);
+            int cCell = (ColorSampler.MagnifierCenterRow * ColorSampler.MagnifierCols + ColorSampler.MagnifierCenterCol) * 4;
+            AssertNear(linCenter[cCell], 12.5, 1e-4, "14F 放大镜中心格应保留 1000 nits (12.5) 不截断");
+            AssertNear(linCenter[cCell + 4 + 1], -0.0421, 1e-4, "14F 放大镜广色域格应保留负 scRGB 分量");
+            AssertNear(linCenter[cCell - 4 + 3], 1.0, 1e-4, "14F 放大镜半透明格合成棋盘格后 Alpha 应为 1.0");
+            Assert(linCenter[cCell - 4] > 1.0f, "14F 放大镜半透明 HDR 红格合成棋盘格后 R 仍应 > 1.0");
+
+            float[] linCorner = ColorSampler.BuildMagnifierWorkingLinearBuffer(magSrc, mw, mh, 0, 0, hdrInfo, hdrDisplay);
+            AssertNear(linCorner[3], 1.0, 1e-4, "14F 越界格暗灰棋盘 Alpha 应为 1.0");
+            Assert(linCorner[0] > 0.0f && linCorner[0] < 0.5f, $"14F 越界格暗灰棋盘亮度异常: {linCorner[0]}");
+
+            // HDR 屏 (200 / 1000 nits) FP16 离线渲染验证
+            using (var magHdrRt = ColorPickerMagnifierRenderer.RenderMagnifierOffline(
+                _device, linCenter, hdrInfo, hdrDisplay, DirectXPixelFormat.R16G16B16A16Float))
+            {
+                Assert((int)magHdrRt.SizeInPixels.Width == ColorPickerMagnifierRenderer.CanvasWidth &&
+                       (int)magHdrRt.SizeInPixels.Height == ColorPickerMagnifierRenderer.CanvasHeight,
+                    "14F HDR 放大镜输出尺寸应为 226x136");
+                float[] outHdr = ColorMath.UnpackFp16PremulToLinearStraight(
+                    magHdrRt.GetPixelBytes(), ColorPickerMagnifierRenderer.CanvasWidth, ColorPickerMagnifierRenderer.CanvasHeight);
+                int outW = ColorPickerMagnifierRenderer.CanvasWidth;
+                // 中心格像素 (106+7, 61+7) = (113, 68)
+                int pxCenter = (68 * outW + 113) * 4;
+                AssertNear(outHdr[pxCenter], 12.5, 0.05, "14F HDR 放大镜中心格 FP16 应真实呈现 1000 nits (12.5)");
+                AssertNear(outHdr[pxCenter + 3], 1.0, 0.01, "14F HDR 放大镜中心格 Alpha 应为 1.0");
+                // 分隔线缝隙 (0, 0) 与 (15, 68) 应透明露出底层 #808080 网格线
+                AssertNear(outHdr[3], 0.0, 0.01, "14F HDR 放大镜左上分隔线 Alpha 应为 0");
+                AssertNear(outHdr[(68 * outW + 15) * 4 + 3], 0.0, 0.01, "14F HDR 放大镜列间分隔线 Alpha 应为 0");
+            }
+
+            // SDR 屏 BGRA8 离线渲染验证（ToneMap + 透明分隔线）
+            using (var magSdrRt = ColorPickerMagnifierRenderer.RenderMagnifierOffline(
+                _device, linCenter, hdrInfo, sdrDisplay, DirectXPixelFormat.B8G8R8A8UIntNormalized))
+            {
+                byte[] outSdr = magSdrRt.GetPixelBytes();
+                int outW = ColorPickerMagnifierRenderer.CanvasWidth;
+                int pxCenter = (68 * outW + 113) * 4;
+                Assert(outSdr[pxCenter + 3] == 255, "14F SDR 放大镜中心格 Alpha 应为 255");
+                Assert(outSdr[pxCenter] > 230 && outSdr[pxCenter + 1] > 230 && outSdr[pxCenter + 2] > 230,
+                    $"14F SDR 放大镜 1000nits 高光经 ToneMap 应接近白色，实际 ({outSdr[pxCenter + 2]},{outSdr[pxCenter + 1]},{outSdr[pxCenter]})");
+                Assert(outSdr[3] == 0 && outSdr[(68 * outW + 15) * 4 + 3] == 0, "14F SDR 放大镜分隔线 Alpha 应为 0");
+            }
+
+            // PreviewSdrLayer = true 渲染验证
+            using (var magSdrLayerRt = ColorPickerMagnifierRenderer.RenderMagnifierOffline(
+                _device, linCenter, hdrInfo, hdrDisplay, DirectXPixelFormat.R16G16B16A16Float, previewSdrLayer: true))
+            {
+                float[] outPreviewSdr = ColorMath.UnpackFp16PremulToLinearStraight(
+                    magSdrLayerRt.GetPixelBytes(), ColorPickerMagnifierRenderer.CanvasWidth, ColorPickerMagnifierRenderer.CanvasHeight);
+                int outW = ColorPickerMagnifierRenderer.CanvasWidth;
+                int pxLeftBg = (10 * outW + 10) * 4; // 工作空间 0.5 灰在 SDR 相对亮度模式下按 200/80=2.5 倍缩放为 1.25
+                AssertNear(outPreviewSdr[pxLeftBg], 1.25, 0.05, "14F 预览 SDR 层模式下放大镜应按 SDR 相对亮度渲染");
+            }
+
+            // 14G. 颜色详情窗口顶部 HDR 色块预览定量验证
+            var swatchHdrOpaque = new SampledPixelInfo { LinearR = 12.5f, LinearG = 12.5f, LinearB = 12.5f, Alpha = 1.0f };
+            using (var swHdrRt = ColorPickerSwatchRenderer.RenderSwatchOffline(
+                _device, swatchHdrOpaque, 32, 32, hdrInfo, hdrDisplay, DirectXPixelFormat.R16G16B16A16Float))
+            {
+                float[] swOut = ColorMath.UnpackFp16PremulToLinearStraight(swHdrRt.GetPixelBytes(), 32, 32);
+                int cIdx = (16 * 32 + 16) * 4;
+                AssertNear(swOut[cIdx], 12.5, 0.05, "14G HDR 色块中心 FP16 应真实呈现 1000 nits (12.5)");
+                AssertNear(swOut[cIdx + 3], 1.0, 0.01, "14G HDR 色块 Alpha 应为 1.0");
+            }
+
+            var swatchHdrSemi = new SampledPixelInfo { LinearR = 4.0f, LinearG = 0.0f, LinearB = 0.0f, Alpha = 0.5f };
+            using (var swSemiRt = ColorPickerSwatchRenderer.RenderSwatchOffline(
+                _device, swatchHdrSemi, 32, 32, hdrInfo, hdrDisplay, DirectXPixelFormat.R16G16B16A16Float))
+            {
+                float[] swSemiOut = ColorMath.UnpackFp16PremulToLinearStraight(swSemiRt.GetPixelBytes(), 32, 32);
+                int lightTile = (2 * 32 + 2) * 4;
+                int darkTile = (2 * 32 + 10) * 4;
+                AssertNear(swSemiOut[lightTile + 3], 1.0, 0.01, "14G 半透明 HDR 色块亮棋盘格 Alpha 应为 1.0");
+                AssertNear(swSemiOut[darkTile + 3], 1.0, 0.01, "14G 半透明 HDR 色块暗棋盘格 Alpha 应为 1.0");
+                Assert(swSemiOut[lightTile] > 2.0f, "14G 半透明 HDR 红色块 R 应保留 > 2.0 高光");
+                Assert(swSemiOut[lightTile + 1] > swSemiOut[darkTile + 1] + 0.1f, "14G 半透明色块应呈现明显棋盘格明暗差");
+            }
+
+            using (var swSdrRt = ColorPickerSwatchRenderer.RenderSwatchOffline(
+                _device, swatchHdrOpaque, 32, 32, hdrInfo, sdrDisplay, DirectXPixelFormat.B8G8R8A8UIntNormalized))
+            {
+                byte[] swSdrOut = swSdrRt.GetPixelBytes();
+                int cIdx = (16 * 32 + 16) * 4;
+                Assert(swSdrOut[cIdx + 3] == 255 && swSdrOut[cIdx] > 230 && swSdrOut[cIdx + 1] > 230 && swSdrOut[cIdx + 2] > 230,
+                    "14G SDR 屏色块 1000nits 高光经 ToneMap 应接近白色");
+            }
+
+            Console.WriteLine("  14A-14G 取色器格式轮换、HDR/SDR/广色域浮点与亮度、HSV/HSL、15x9 边界网格、HDR 放大镜及详情色块渲染全部通过。");
+        }
+
+        #endregion
+
+        #region 15. VectorAnnotationsTests（矩形/椭圆圆角/文字描边/箭头线段渲染、约束、擦除与 HDR/SDR 双层合成测试）
+
+        private static void TestVectorAnnotations()
+        {
+            const int W = 320;
+            const int H = 240;
+
+            // 15A. 矩形：Shift 正方形约束 + 默认直角 + 圆角大小(0%~100%)与四角弧线拖动公式 + 命中检测 + 调整大小重绘线宽不变
+            var sq = VectorAnnotation.ComputeConstrainedRect(50, 50, 140, 80, keepSquare: true, W, H);
+            AssertNear(sq.Width, sq.Height, 1e-4, "Shift 矩形应为正方形");
+            AssertNear(sq.Width, 90, 1e-4, "Shift 正方形边长");
+
+            var rectAnn = new VectorAnnotation
+            {
+                Kind = AnnotationKind.Rectangle,
+                X = 20, Y = 20, Width = 80, Height = 60,
+                StrokeColor = Color.FromArgb(255, 255, 0, 0),
+                StrokeThickness = 6f,
+                IsFilled = false
+            };
+            AssertNear(rectAnn.CornerRadiusRatio, 0.0f, 1e-6, "矩形默认圆角比例应为 0.0（直角）");
+            Assert(rectAnn.HitTestPoint(20, 50, 6), "空心矩形左边框应命中");
+            Assert(!rectAnn.HitTestPoint(60, 50, 6), "空心矩形中心空白不应命中");
+            Assert(rectAnn.IntersectsSegment(new Point(10, 50), new Point(30, 50), 6), "橡皮擦划过矩形边应命中");
+            Assert(!rectAnn.IntersectsSegment(new Point(45, 45), new Point(75, 55), 4), "橡皮擦仅划过空心矩形内部不应命中");
+
+            rectAnn.Width = 160;
+            rectAnn.Height = 120;
+            AssertNear(rectAnn.StrokeThickness, 6f, 1e-6, "矩形调整大小后线宽应保持原值");
+
+            float ratioOut = VectorAnnotation.ComputeCornerRadiusRatioFromDrag(100, 100, inwardProjectionDelta: -25, initialRatio: 1.0f);
+            AssertNear(ratioOut, 0.5f, 1e-4, "向外拖动弧线控制器应减小圆角比例至 0.5");
+            float ratioClamp0 = VectorAnnotation.ComputeCornerRadiusRatioFromDrag(100, 100, inwardProjectionDelta: -200, initialRatio: 1.0f);
+            AssertNear(ratioClamp0, 0.0f, 1e-4, "圆角比例下限应夹紧到 0.0");
+            float ratioClamp1 = VectorAnnotation.ComputeCornerRadiusRatioFromDrag(100, 100, inwardProjectionDelta: 200, initialRatio: 0.2f);
+            AssertNear(ratioClamp1, 1.0f, 1e-4, "圆角比例上限应夹紧到 1.0");
+
+            var filledRect = new VectorAnnotation
+            {
+                Kind = AnnotationKind.Rectangle,
+                X = 40, Y = 40, Width = 120, Height = 80,
+                StrokeColor = Color.FromArgb(255, 0, 200, 0),
+                StrokeThickness = 4f,
+                IsFilled = true,
+                CornerRadiusRatio = 0.0f
+            };
+            byte[] squareRectPx = RenderAnnotationsToBgra(W, H, new[] { filledRect });
+            Assert(ReadAlpha(squareRectPx, W, 42, 42) > 250, "直角矩形左上角应填充不透明");
+
+            filledRect.CornerRadiusRatio = 1.0f;
+            byte[] roundedRectPx = RenderAnnotationsToBgra(W, H, new[] { filledRect });
+            Assert(ReadAlpha(roundedRectPx, W, 100, 80) > 250, "圆角矩形中心应不透明");
+            Assert(ReadAlpha(roundedRectPx, W, 42, 42) == 0, "圆角 100% 矩形左上角外侧应为透明");
+
+            // 中间圆角比例 (0.5) 矩形命中边界测试
+            var roundedOutlineRect = new VectorAnnotation
+            {
+                Kind = AnnotationKind.Rectangle,
+                X = 40, Y = 40, Width = 120, Height = 80,
+                StrokeColor = Color.FromArgb(255, 0, 200, 0),
+                StrokeThickness = 4f,
+                IsFilled = false,
+                CornerRadiusRatio = 0.5f
+            };
+            Assert(roundedOutlineRect.HitTestPoint(100, 40, 4), "圆角 50% 矩形上直边中点应命中");
+            Assert(!roundedOutlineRect.HitTestPoint(40, 40, 4), "圆角 50% 矩形外包左上顶点不应命中");
+            Assert(!roundedOutlineRect.HitTestPoint(100, 80, 4), "圆角 50% 空心矩形中心空白不应命中");
+
+            // 15B. 椭圆：Shift 正圆约束 + 标准椭圆渲染与边界命中（不受 CornerRadiusRatio 影响）
+            var circleRect = VectorAnnotation.ComputeConstrainedRect(100, 100, 40, 80, keepSquare: true, W, H);
+            AssertNear(circleRect.Width, circleRect.Height, 1e-4, "Shift 椭圆应为正圆");
+
+            var ellipseAnn = new VectorAnnotation
+            {
+                Kind = AnnotationKind.Ellipse,
+                X = 40, Y = 40, Width = 120, Height = 80,
+                StrokeColor = Color.FromArgb(255, 0, 200, 0),
+                StrokeThickness = 4f,
+                IsFilled = true,
+                CornerRadiusRatio = 0.0f // 即使传入 0，椭圆工具也应始终按标准椭圆渲染
+            };
+            byte[] ellipsePx = RenderAnnotationsToBgra(W, H, new[] { ellipseAnn });
+            Assert(ReadAlpha(ellipsePx, W, 100, 80) > 250, "实心椭圆中心应不透明");
+            Assert(ReadAlpha(ellipsePx, W, 42, 42) == 0, "标准椭圆左上角外侧应始终为透明");
+
+            var outlineEllipse = new VectorAnnotation
+            {
+                Kind = AnnotationKind.Ellipse,
+                X = 40, Y = 40, Width = 120, Height = 80,
+                StrokeColor = Color.FromArgb(255, 0, 200, 0),
+                StrokeThickness = 4f,
+                IsFilled = false
+            };
+            Assert(outlineEllipse.HitTestPoint(100, 40, 4), "空心椭圆上顶点应命中");
+            Assert(!outlineEllipse.HitTestPoint(40, 40, 4), "空心椭圆外包矩形左上顶点不应命中");
+            Assert(!outlineEllipse.HitTestPoint(100, 80, 4), "空心椭圆中心空白不应命中");
+
+            // 15C. 文字标注（含加粗/斜体/外描边）+ 字号缩放 + Win2D 矢量外描边渲染验证
+            var textAnn = new VectorAnnotation
+            {
+                Kind = AnnotationKind.Text,
+                X = 20, Y = 30, Width = 260, Height = 90,
+                Text = "HDR文字TEST",
+                FontFamily = "Microsoft YaHei UI",
+                FontSize = 44f,
+                StrokeColor = Color.FromArgb(255, 255, 255, 255),
+                IsBold = true,
+                IsItalic = true,
+                HasTextOutline = true,
+                TextOutlineThickness = 3.0f,
+                TextOutlineColor = Color.FromArgb(255, 0, 0, 255)
+            };
+            var measured = VectorAnnotationRenderer.MeasureTextSize(_device, textAnn, 280f);
+            Assert(measured.Width > 50 && measured.Height > 30, $"文字测量尺寸异常: {measured.Width}x{measured.Height}");
+            float scaledFont = VectorAnnotation.ComputeScaledFontSize(32f, 100.0, 150.0);
+            AssertNear(scaledFont, 48f, 1e-4, "文字右下角缩放字号计算");
+
+            byte[] textPx = RenderAnnotationsToBgra(W, H, new[] { textAnn });
+            int whiteTextPixels = 0, blueOutlinePixels = 0;
+            for (int i = 0; i < textPx.Length; i += 4)
+            {
+                if (textPx[i + 3] < 200) continue;
+                byte b = textPx[i], g = textPx[i + 1], r = textPx[i + 2];
+                if (r > 230 && g > 230 && b > 230) whiteTextPixels++;
+                else if (b > 200 && r < 40 && g < 40) blueOutlinePixels++;
+            }
+            Assert(whiteTextPixels > 200, $"文字填充像素不足: {whiteTextPixels}");
+            Assert(blueOutlinePixels > 200, $"文字蓝色外描边像素不足: {blueOutlinePixels}");
+
+            // 15D. 箭头和线段（Shift 45° 吸附 + 尖括号/三角镂空/三角填充 × 单向/双向/无箭头 × 圆角/尖角）
+            var snapped45 = VectorAnnotation.ComputeConstrainedArrowEnd(100, 100, 180, 175, snap45Degrees: true, W, H);
+            AssertNear(snapped45.X - 100, snapped45.Y - 100, 0.5, "Shift 箭头应吸附到 45° 对角线");
+            var snapped0 = VectorAnnotation.ComputeConstrainedArrowEnd(100, 100, 200, 108, snap45Degrees: true, W, H);
+            AssertNear(snapped0.Y, 100.0, 0.5, "Shift 箭头应吸附到 0° 水平线");
+
+            var hollowArrow = new VectorAnnotation
+            {
+                Kind = AnnotationKind.Arrow,
+                StartX = 40, StartY = 120, EndX = 240, EndY = 120,
+                StrokeColor = Color.FromArgb(255, 255, 0, 0),
+                StrokeThickness = 4f,
+                ArrowHeadStyle = ArrowHeadStyle.HollowTriangle,
+                ArrowDirection = ArrowDirection.Single,
+                IsRounded = false
+            };
+            byte[] hollowPx = RenderAnnotationsToBgra(W, H, new[] { hollowArrow });
+            Assert(ReadAlpha(hollowPx, W, 120, 120) > 240, "镂空箭头主干线应有绘制像素");
+            Assert(ReadAlpha(hollowPx, W, 230, 120) == 0, "三角镂空箭头内部中心应保持空心不被主干穿透");
+
+            // 粗线条 + 圆角三角镂空箭头防主干圆角帽穿透回归测试（原 headLen*0.92 会穿透到 tip - headLen + 8.4）
+            var thickRoundedHollow = hollowArrow.Clone();
+            thickRoundedHollow.StrokeThickness = 10f;
+            thickRoundedHollow.IsRounded = true;
+            // headLen = 10 * 4.2 = 42 -> 底边中心在 x = 240 - 42 = 198，底边内侧边缘在 203；x = 205 必须保持透明不被圆角线帽侵入！
+            byte[] thickHollowPx = RenderAnnotationsToBgra(W, H, new[] { thickRoundedHollow });
+            Assert(ReadAlpha(thickHollowPx, W, 120, 120) > 240, "粗线条圆角镂空箭头主干应存在");
+            Assert(ReadAlpha(thickHollowPx, W, 205, 120) == 0, "粗线条圆角三角镂空箭头底边内侧绝不应被主干圆角线帽穿透");
+            Assert(ReadAlpha(thickHollowPx, W, 218, 120) == 0, "粗线条圆角三角镂空箭头内部中心应保持完全透明");
+
+            var filledDouble = hollowArrow.Clone();
+            filledDouble.ArrowHeadStyle = ArrowHeadStyle.FilledTriangle;
+            filledDouble.ArrowDirection = ArrowDirection.Double;
+            filledDouble.IsRounded = true;
+            byte[] filledPx = RenderAnnotationsToBgra(W, H, new[] { filledDouble });
+            Assert(ReadAlpha(filledPx, W, 232, 120) > 240, "三角填充双向箭头终点内部应实心填充");
+            Assert(ReadAlpha(filledPx, W, 48, 120) > 240, "三角填充双向箭头起点内部应实心填充");
+
+            var chevronArrow = hollowArrow.Clone();
+            chevronArrow.ArrowHeadStyle = ArrowHeadStyle.Chevron;
+            chevronArrow.ArrowDirection = ArrowDirection.Single;
+            byte[] chevronPx = RenderAnnotationsToBgra(W, H, new[] { chevronArrow });
+            Assert(ReadAlpha(chevronPx, W, 120, 120) > 240, "尖括号箭头主干应存在");
+            Assert(chevronArrow.IntersectsSegment(new Point(120, 100), new Point(120, 140), 6), "橡皮擦划过箭头主干应命中");
+
+            var plainLine = hollowArrow.Clone();
+            plainLine.ArrowDirection = ArrowDirection.None;
+            byte[] plainPx = RenderAnnotationsToBgra(W, H, new[] { plainLine });
+            Assert(ReadAlpha(plainPx, W, 120, 120) > 240, "无箭头线段主干应存在");
+            Assert(ReadAlpha(plainPx, W, 230, 112) == 0, "无箭头纯线段末端翼侧不应出现箭头像素");
+
+            // 15E. HDR 图像 GPU 预览 vs CPU 32-bit 浮点保存一致性 + Ultra HDR SDR 层原色叠加验证
+            float[] hdrBase = new float[W * H * 4];
+            for (int i = 0; i < hdrBase.Length; i += 4)
+            {
+                hdrBase[i] = 4.0f; hdrBase[i + 1] = 4.0f; hdrBase[i + 2] = 4.0f; hdrBase[i + 3] = 1.0f;
+            }
+            var hdrDoc = new LoadedImageDocument(
+                ImageFileFormat.Jxr, W, H, hdrBase,
+                new ImageColorInfo { Kind = ColorEncodingKind.ScRgbLinear, LuminanceReference = LuminanceReference.HdrAbsolute80Nits, IsHdr = true },
+                _device);
+
+            var textAnnLower = textAnn.Clone();
+            textAnnLower.Y = 130;
+            var annList = new List<VectorAnnotation>
+            {
+                new VectorAnnotation
+                {
+                    Kind = AnnotationKind.Rectangle,
+                    X = 30, Y = 30, Width = 60, Height = 60,
+                    StrokeColor = Color.FromArgb(255, 255, 0, 0),
+                    IsFilled = true
+                },
+                textAnnLower
+            };
+
+            var simHdrDisplay = DisplayColorState.CreateSimulatedHdr(200f, 1000f);
+            float expectedGain = ImageEditorPipeline.ComputeInkWhiteGain(hdrDoc.ColorInfo, simHdrDisplay);
+
+            float[] cpuHdr = ImageEditorPipeline.CompositeInkToLinearRgba(hdrDoc, null, W, H, simHdrDisplay, _device, annList);
+            int rectCenterIdx = (60 * W + 60) * 4;
+            int bgIdx = (10 * W + 10) * 4;
+            AssertNear(cpuHdr[rectCenterIdx], expectedGain, 0.02, "HDR 层实心红矩形 R 应按 SDR 白点增益合成");
+            AssertNear(cpuHdr[rectCenterIdx + 1], 0.0f, 0.01, "HDR 层实心红矩形 G 应为 0");
+            AssertNear(cpuHdr[bgIdx], 4.0f, 0.001, "HDR 底图高光区域应保持 4.0 不受截断");
+
+            using (var gpuRt = Win2DImageRenderer.CompositeDryInkOnGpu(_device, hdrDoc.WorkingGpuBitmap, null, W, H, expectedGain, annList))
+            {
+                byte[] gpuFp16 = gpuRt.GetPixelBytes();
+                float[] gpuLin = ColorMath.UnpackFp16PremulToLinearStraight(gpuFp16, W, H);
+                AssertNear(gpuLin[rectCenterIdx], cpuHdr[rectCenterIdx], 0.02, "纯 GPU 预览 vs CPU 保存红矩形 R 一致性");
+                AssertNear(gpuLin[bgIdx], 4.0f, 0.01, "纯 GPU 预览 HDR 底图高光完整性");
+            }
+
+            float[] sdrLayer = ImageEditorPipeline.CompositeUltraHdrSdrLayerRgba(hdrDoc, null, W, H, _device, annList);
+            AssertNear(sdrLayer[rectCenterIdx], 1.0f, 0.01, "Ultra HDR SDR 层矢量红矩形应保持精确原色 1.0");
+            AssertNear(sdrLayer[rectCenterIdx + 1], 0.0f, 0.01, "Ultra HDR SDR 层矢量红矩形 G 应为 0");
+
+            hdrDoc.Dispose();
+            Console.WriteLine("  15A-15E 矩形/椭圆圆角/文字描边/箭头线段/擦除与 HDR/SDR GPU-CPU 一致性全部通过。");
+        }
+
+        private static byte[] RenderAnnotationsToBgra(int width, int height, IReadOnlyList<VectorAnnotation> annotations)
+        {
+            using (var rt = new CanvasRenderTarget(_device, width, height, 96.0f, DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied))
+            {
+                using (var ds = rt.CreateDrawingSession())
+                {
+                    ds.Clear(Colors.Transparent);
+                    VectorAnnotationRenderer.DrawAnnotations(ds, annotations);
+                }
+                return rt.GetPixelBytes();
+            }
+        }
+
+        private static byte ReadAlpha(byte[] bgra, int width, int x, int y)
+        {
+            return bgra[(y * width + x) * 4 + 3];
+        }
+
+        #endregion
+
+        #region 16. ShortcutAndUiLogicTests（快捷键单调时钟去重、KeyUp 重置、修饰键隔离与字号边界）
+
+        private static void TestShortcutAndUiLogic()
+        {
+            long fakeNow = 0;
+            var dedupe = new ShortcutKeyDeduplicator(dedupeWindowMs: 40, clockMs: () => fakeNow);
+
+            // 16A. 同一物理按下在 40ms 内经多层事件源重复送达应去重
+            Assert(!dedupe.IsDuplicate(VirtualKey.C, ctrlDown: false), "首次按下 C 不应判为重复");
+            dedupe.RecordHandled(VirtualKey.C, ctrlDown: false);
+            fakeNow = 5;
+            Assert(dedupe.IsDuplicate(VirtualKey.C, ctrlDown: false), "5ms 内同一 C 按键应去重");
+            fakeNow = 39;
+            Assert(dedupe.IsDuplicate(VirtualKey.C, ctrlDown: false), "39ms 内同一 C 按键应去重");
+            fakeNow = 40;
+            Assert(!dedupe.IsDuplicate(VirtualKey.C, ctrlDown: false), "超过 40ms 窗口后不应再判重复");
+
+            // 16B. 40ms 内切换修饰键（C -> Ctrl+C）互不误吞
+            fakeNow = 100;
+            dedupe.RecordHandled(VirtualKey.C, ctrlDown: false);
+            fakeNow = 110;
+            Assert(!dedupe.IsDuplicate(VirtualKey.C, ctrlDown: true), "10ms 内从 C 切到 Ctrl+C 不应被误吞");
+            dedupe.RecordHandled(VirtualKey.C, ctrlDown: true);
+            fakeNow = 115;
+            Assert(dedupe.IsDuplicate(VirtualKey.C, ctrlDown: true), "5ms 内重复 Ctrl+C 应去重");
+            Assert(!dedupe.IsDuplicate(VirtualKey.C, ctrlDown: false), "5ms 内无 Ctrl 的 C 不应被 Ctrl+C 误吞");
+
+            // 16C. KeyUp 后极短时间快速二次按下不误吞 + 左右 Shift 归一化
+            fakeNow = 200;
+            dedupe.RecordHandled(VirtualKey.LeftShift, ctrlDown: false);
+            fakeNow = 205;
+            Assert(dedupe.IsDuplicate(VirtualKey.RightShift, ctrlDown: false), "LeftShift 与 RightShift 应归一化为 Shift 去重");
+            dedupe.NotifyKeyUp(VirtualKey.Shift);
+            fakeNow = 210;
+            Assert(!dedupe.IsDuplicate(VirtualKey.Shift, ctrlDown: false), "松开 Shift 后 5ms 再次按下不应被误吞");
+
+            // 16D. 跨越 32 位 Environment.TickCount 最大值（2^31 - 1）不回绕
+            fakeNow = (long)int.MaxValue - 10;
+            dedupe.RecordHandled(VirtualKey.C, ctrlDown: true);
+            fakeNow = (long)int.MaxValue + 10; // 间隔 20ms，若用 32 位 TickCount 会回绕溢出
+            Assert(dedupe.IsDuplicate(VirtualKey.C, ctrlDown: true), "跨越 int.MaxValue 20ms 时 64 位单调时钟仍应准确去重");
+            fakeNow = (long)int.MaxValue + 35; // 间隔 45ms
+            Assert(!dedupe.IsDuplicate(VirtualKey.C, ctrlDown: true), "跨越 int.MaxValue 45ms 后应结束去重窗口");
+
+            // 16E. Reset 清理历史状态
+            dedupe.RecordHandled(VirtualKey.Escape, ctrlDown: false);
+            Assert(dedupe.IsDuplicate(VirtualKey.Escape, ctrlDown: false), "Reset 前同毫秒应去重");
+            dedupe.Reset();
+            Assert(!dedupe.IsDuplicate(VirtualKey.Escape, ctrlDown: false), "Reset 后不应再判重复");
+
+            // 16F. 文字右下角缩放字号全范围 [8, 400] 与滑块范围一致
+            AssertNear(VectorAnnotation.ComputeScaledFontSize(32f, 100.0, 5.0), 8.0f, 1e-4, "字号下限应夹紧到 8 px");
+            AssertNear(VectorAnnotation.ComputeScaledFontSize(100f, 100.0, 260.0), 260.0f, 1e-4, "260 px 大字号不应被 200 截断");
+            AssertNear(VectorAnnotation.ComputeScaledFontSize(100f, 100.0, 600.0), 400.0f, 1e-4, "字号上限应夹紧到 400 px");
+
+            Console.WriteLine("  16A-16F 快捷键 64 位单调时钟去重/修饰键隔离/KeyUp 重置及字号边界全部通过。");
+        }
+
+        #endregion
+
+        #region 17. PolishAndRegressionTests（4K 复用合成性能、编辑态描边、紧凑测量与标尺/量角器吸附精度测试）
+
+        private static void TestPolishAndRegression()
+        {
+            // 17A. 4K (3840x2160) 含干荧光笔背景 + 带 3px 描边中文文字连续大字号缩放 30 帧性能基准（静态底图缓存 + 矢量局部脏区合成）
+            const int kW = 3840, kH = 2160;
+            var renderer = new Win2DImageRenderer(_device);
+            try
+            {
+                using (var base4k = new CanvasRenderTarget(_device, kW, kH, 96f, DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied))
+                {
+                    using (var dsB = base4k.CreateDrawingSession()) dsB.Clear(Colors.Gray);
+
+                    var hlBuilder = new InkStrokeBuilder();
+                    hlBuilder.SetDefaultDrawingAttributes(new InkDrawingAttributes
+                    {
+                        Color = Color.FromArgb(255, 255, 255, 0),
+                        Size = new Size(28, 56),
+                        PenTip = PenTipShape.Rectangle,
+                        IgnorePressure = true,
+                        DrawAsHighlighter = true
+                    });
+                    var bgStrokes = new List<InkStroke>
+                    {
+                        hlBuilder.CreateStroke(new[] { new Point(200, 300), new Point(2400, 300) }),
+                        hlBuilder.CreateStroke(new[] { new Point(200, 1200), new Point(2400, 1200) })
+                    };
+
+                    var textItem = new VectorAnnotation
+                    {
+                        Kind = AnnotationKind.Text,
+                        X = 400, Y = 400,
+                        Text = "HDR 中文描边缩放测试 ABC",
+                        FontFamily = "Microsoft YaHei UI",
+                        FontSize = 32f,
+                        StrokeColor = Colors.White,
+                        IsBold = true,
+                        IsItalic = true,
+                        HasTextOutline = true,
+                        TextOutlineThickness = 3.0f,
+                        TextOutlineColor = Colors.Black
+                    };
+                    var list = new List<VectorAnnotation> { textItem };
+
+                    // 预热 2 帧（首帧建静态底图缓存 + 全图输出，第二帧验证增量路径）
+                    for (int w = 0; w < 2; w++)
+                    {
+                        textItem.FontSize = 32f + w * 4f;
+                        var sz = VectorAnnotationRenderer.MeasureTextSize(_device, textItem, 3000f);
+                        textItem.Width = sz.Width; textItem.Height = sz.Height;
+                        renderer.CompositeDryInkOnGpuCached(base4k, bgStrokes, kW, kH, 2.5f, list, strokesVersion: 1);
+                    }
+
+                    var sw = Stopwatch.StartNew();
+                    const int frames = 30;
+                    for (int f = 0; f < frames; f++)
+                    {
+                        textItem.FontSize = 32f + f * 7.0f; // 32px -> 235px
+                        var sz = VectorAnnotationRenderer.MeasureTextSize(_device, textItem, 3000f);
+                        textItem.Width = sz.Width; textItem.Height = sz.Height;
+                        renderer.CompositeDryInkOnGpuCached(base4k, bgStrokes, kW, kH, 2.5f, list, strokesVersion: 1);
+                    }
+                    var cachedOut = renderer.CompositeDryInkOnGpuCached(base4k, bgStrokes, kW, kH, 2.5f, list, strokesVersion: 1);
+                    ((CanvasRenderTarget)cachedOut).GetPixelBytes(0, 0, 1, 1);
+                    sw.Stop();
+                    double avgMs = sw.Elapsed.TotalMilliseconds / frames;
+                    Console.WriteLine($"  17A. 4K 含干荧光笔+3px 描边中文斜体大字号(32->235px) 30 帧平均耗时: {avgMs:F2} ms/帧");
+                    Assert(avgMs < 10.0, $"4K 文字缩放局部脏区合成耗时过高: {avgMs:F2} ms >= 10 ms");
+
+                    // 缩小回 48px 再校验一次：确保上一帧 235px 大字号残留区域被完整恢复为静态底图（零残影、零裁切）
+                    textItem.FontSize = 48f;
+                    var szSmall = VectorAnnotationRenderer.MeasureTextSize(_device, textItem, 3000f);
+                    textItem.Width = szSmall.Width; textItem.Height = szSmall.Height;
+                    cachedOut = renderer.CompositeDryInkOnGpuCached(base4k, bgStrokes, kW, kH, 2.5f, list, strokesVersion: 1);
+
+                    // 核验整幅旧脏区与周围背景逐像素差异为 0
+                    using (var nonCached = Win2DImageRenderer.CompositeDryInkOnGpu(_device, base4k, bgStrokes, kW, kH, 2.5f, list))
+                    {
+                        byte[] b1 = ((CanvasRenderTarget)cachedOut).GetPixelBytes(150, 200, 2800, 700);
+                        byte[] b2 = nonCached.GetPixelBytes(150, 200, 2800, 700);
+                        int diffCount = 0;
+                        for (int i = 0; i < b1.Length; i++)
+                        {
+                            if (Math.Abs(b1[i] - b2[i]) > 1) diffCount++;
+                        }
+                        Assert(diffCount == 0, $"局部脏区缓存与全图非缓存合成结果不一致，差异字节数={diffCount}");
+                    }
+                }
+            }
+            finally
+            {
+                renderer.Dispose();
+            }
+
+            // 17B. 编辑态文字描边渲染测试：有描边仅绘外描边不画填充，无描边全透明
+            const int ew = 300, eh = 120;
+            var outlinedEdit = new VectorAnnotation
+            {
+                Kind = AnnotationKind.Text,
+                X = 20, Y = 20, Width = 260, Height = 80,
+                Text = "EDIT",
+                FontFamily = "Microsoft YaHei UI",
+                FontSize = 56f,
+                StrokeColor = Colors.White,
+                HasTextOutline = true,
+                TextOutlineThickness = 3.0f,
+                TextOutlineColor = Color.FromArgb(255, 0, 0, 255)
+            };
+            byte[] editPx;
+            using (var rt = new CanvasRenderTarget(_device, ew, eh, 96f, DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied))
+            {
+                using (var ds = rt.CreateDrawingSession())
+                {
+                    ds.Clear(Colors.Transparent);
+                    VectorAnnotationRenderer.DrawAnnotations(ds, new[] { outlinedEdit }, editingTextId: outlinedEdit.Id);
+                }
+                editPx = rt.GetPixelBytes();
+            }
+            int blueOutline = 0, whiteFill = 0;
+            for (int i = 0; i < editPx.Length; i += 4)
+            {
+                if (editPx[i + 3] < 180) continue;
+                byte b = editPx[i], g = editPx[i + 1], r = editPx[i + 2];
+                if (b > 200 && r < 40 && g < 40) blueOutline++;
+                else if (r > 230 && g > 230 && b > 230) whiteFill++;
+            }
+            Assert(blueOutline > 200, $"17B 编辑态应渲染蓝色矢量外描边，实际像素={blueOutline}");
+            Assert(whiteFill == 0, $"17B 编辑态不应渲染内部白填充（交给 InlineTextBox），实际像素={whiteFill}");
+            Assert(Win2DImageRenderer.HasVisibleAnnotations(new[] { outlinedEdit }, outlinedEdit.Id),
+                "17B HasVisibleAnnotations 对带描边编辑态文字应返回 true");
+
+            var plainEdit = outlinedEdit.Clone(preserveId: true);
+            plainEdit.HasTextOutline = false;
+            Assert(!Win2DImageRenderer.HasVisibleAnnotations(new[] { plainEdit }, plainEdit.Id),
+                "17B HasVisibleAnnotations 对无描边编辑态文字应返回 false");
+
+            // 17C. 紧凑文字测量验证（不应包含右侧 +12 / 下侧 +10 等多余不对称硬留白）
+            var measureSample = new VectorAnnotation
+            {
+                Kind = AnnotationKind.Text,
+                Text = "Test",
+                FontFamily = "Microsoft YaHei UI",
+                FontSize = 32f,
+                HasTextOutline = false
+            };
+            var compactSize = VectorAnnotationRenderer.MeasureTextSize(_device, measureSample, 1000f);
+            using (var fmt = VectorAnnotationRenderer.CreateTextFormat(measureSample))
+            using (var layout = new Microsoft.Graphics.Canvas.Text.CanvasTextLayout(_device, "Test", fmt, 1000f, 4096f))
+            {
+                var lb = layout.LayoutBoundsIncludingTrailingWhitespace;
+                double rawW = Math.Ceiling(Math.Max(0.0, lb.Left) + lb.Width);
+                double rawH = Math.Ceiling(Math.Max(0.0, lb.Top) + lb.Height);
+                Assert(Math.Abs(compactSize.Width - rawW) <= 2.0, $"17C 测量宽度应紧凑无多余右留白: measured={compactSize.Width}, raw={rawW}");
+                Assert(Math.Abs(compactSize.Height - rawH) <= 2.0, $"17C 测量高度应紧凑无多余下留白: measured={compactSize.Height}, raw={rawH}");
+            }
+
+            // 17D. StencilSnapHelper 标尺（旋转 30°）与量角器（半径 180）吸附精度测试
+            double angle = 30.0 * Math.PI / 180.0;
+            var rulerTransform = System.Numerics.Matrix3x2.CreateRotation((float)angle) *
+                                 System.Numerics.Matrix3x2.CreateTranslation(100f, 200f);
+            double rulerLen = 500.0, rulerW = 80.0;
+            int lockedEdge = 0;
+
+            // 上边附近 (local 150, -6)
+            var ptNearTop = System.Numerics.Vector2.Transform(new System.Numerics.Vector2(150f, -6f), rulerTransform);
+            Assert(StencilSnapHelper.TrySnapPointToRuler(ptNearTop, rulerTransform, rulerLen, rulerW, 0f, ref lockedEdge, out var snapTop),
+                "17D 靠近旋转标尺上边应触发吸附");
+            Assert(lockedEdge == -1, "17D 应锁定上边 (-1)");
+            System.Numerics.Matrix3x2.Invert(rulerTransform, out var invRuler);
+            var localSnapTop = System.Numerics.Vector2.Transform(snapTop, invRuler);
+            AssertNear(localSnapTop.X, 150.0, 0.01, "17D 标尺上边吸附局部 X");
+            AssertNear(localSnapTop.Y, 0.0, 0.01, "17D 标尺上边吸附局部 Y");
+
+            // 远离标尺 (local 150, -120) 不应吸附
+            lockedEdge = 0;
+            var ptFarRuler = System.Numerics.Vector2.Transform(new System.Numerics.Vector2(150f, -120f), rulerTransform);
+            Assert(!StencilSnapHelper.TrySnapPointToRuler(ptFarRuler, rulerTransform, rulerLen, rulerW, 0f, ref lockedEdge, out _),
+                "17D 远离标尺不应吸附");
+
+            // 下边附近 (local 250, 88)
+            lockedEdge = 0;
+            var ptNearBottom = System.Numerics.Vector2.Transform(new System.Numerics.Vector2(250f, 88f), rulerTransform);
+            Assert(StencilSnapHelper.TrySnapPointToRuler(ptNearBottom, rulerTransform, rulerLen, rulerW, 0f, ref lockedEdge, out var snapBottom),
+                "17D 靠近旋转标尺下边应触发吸附");
+            Assert(lockedEdge == 1, "17D 应锁定下边 (1)");
+            var localSnapBottom = System.Numerics.Vector2.Transform(snapBottom, invRuler);
+            AssertNear(localSnapBottom.X, 250.0, 0.01, "17D 标尺下边吸附局部 X");
+            AssertNear(localSnapBottom.Y, rulerW, 0.01, "17D 标尺下边吸附局部 Y");
+
+            // 量角器（半径 180，真实 UWP InkPresenterProtractor.Transform 以包围盒左上角为原点，局部圆心为 (180, 180)）
+            // 1) 未旋转姿态：若圆心在 (300, 300)，则左上角 Transform 平移至 (120, 120)
+            double pRadius = 180.0;
+            var protractorTransform = System.Numerics.Matrix3x2.CreateTranslation(300f - (float)pRadius, 300f - (float)pRadius);
+            bool lockedArc = false;
+            var ptNearArc = new System.Numerics.Vector2(300f, 300f - 190f);
+            Assert(StencilSnapHelper.TrySnapPointToProtractor(ptNearArc, protractorTransform, pRadius, 0f, ref lockedArc, out var snapArc),
+                "17D 靠近量角器圆弧应触发吸附");
+            Assert(lockedArc, "17D 应锁定圆弧");
+            AssertNear(snapArc.X, 300.0, 0.01, "17D 量角器吸附 X");
+            AssertNear(snapArc.Y, 120.0, 0.01, "17D 量角器吸附 Y");
+
+            lockedArc = false;
+            var ptFarArc = new System.Numerics.Vector2(300f, 300f - 60f);
+            Assert(!StencilSnapHelper.TrySnapPointToProtractor(ptFarArc, protractorTransform, pRadius, 0f, ref lockedArc, out _),
+                "17D 远离量角器圆弧不应吸附");
+
+            // 2) 绕局部圆心 (180, 180) 旋转 45° 后放置于画布中心 (300, 300)
+            var protractorRotTransform =
+                System.Numerics.Matrix3x2.CreateTranslation(-(float)pRadius, -(float)pRadius) *
+                System.Numerics.Matrix3x2.CreateRotation((float)(Math.PI / 4.0)) *
+                System.Numerics.Matrix3x2.CreateTranslation(300f, 300f);
+            lockedArc = false;
+            var ptNearRotArc = new System.Numerics.Vector2(300f + 190f, 300f);
+            Assert(StencilSnapHelper.TrySnapPointToProtractor(ptNearRotArc, protractorRotTransform, pRadius, 0f, ref lockedArc, out var snapRotArc),
+                "17D 旋转 45° 量角器右侧外弧应触发吸附");
+            AssertNear(snapRotArc.X, 480.0, 0.05, "17D 旋转 45° 量角器吸附 X");
+            AssertNear(snapRotArc.Y, 300.0, 0.05, "17D 旋转 45° 量角器吸附 Y");
+
+            // 3) 精确矩形笔尖外切支撑半径验证（tip = 20 x 40）
+            var hlTip = new Size(20, 40);
+            var tipId = System.Numerics.Matrix3x2.Identity;
+
+            // 3a) 水平直尺上边（外法向 (0,-1) -> 半高 20）
+            lockedEdge = 0;
+            var horizRuler = System.Numerics.Matrix3x2.CreateTranslation(50f, 200f);
+            Assert(StencilSnapHelper.TrySnapPointToRuler(new System.Numerics.Vector2(150f, 190f), horizRuler, 400.0, 60.0, hlTip, tipId, ref lockedEdge, out var snapHorizTip),
+                "17D 水平直尺上边矩形笔尖应触发吸附");
+            AssertNear(snapHorizTip.X, 150.0, 0.01, "17D 水平直尺上边 X 应保持不变");
+            AssertNear(snapHorizTip.Y, 180.0, 0.01, "17D 水平直尺上边 Y 应严格外偏半高 20px");
+
+            // 3b) 竖直直尺（旋转 90°）右侧边（local Y=0 -> 世界 X=200，外法向 (+1,0) -> 半宽 10）
+            lockedEdge = 0;
+            var vertRuler = System.Numerics.Matrix3x2.CreateRotation((float)(Math.PI / 2.0)) *
+                            System.Numerics.Matrix3x2.CreateTranslation(200f, 50f);
+            Assert(StencilSnapHelper.TrySnapPointToRuler(new System.Numerics.Vector2(208f, 150f), vertRuler, 400.0, 60.0, hlTip, tipId, ref lockedEdge, out var snapVertTip),
+                "17D 竖直直尺右侧边矩形笔尖应触发吸附");
+            AssertNear(snapVertTip.X, 210.0, 0.02, "17D 竖直直尺右侧边 X 应严格外偏半宽 10px");
+            AssertNear(snapVertTip.Y, 150.0, 0.02, "17D 竖直直尺右侧边 Y 应保持不变");
+
+            // 3c) 45° 旋转直尺上边（外法向投影 = (10 + 20) / sqrt(2) = 15*sqrt(2) ≈ 21.213）
+            lockedEdge = 0;
+            var diagRuler = System.Numerics.Matrix3x2.CreateRotation((float)(Math.PI / 4.0)) *
+                            System.Numerics.Matrix3x2.CreateTranslation(100f, 100f);
+            var diagEdgePt = System.Numerics.Vector2.Transform(new System.Numerics.Vector2(100f, 0f), diagRuler);
+            var diagNormal = System.Numerics.Vector2.Normalize(System.Numerics.Vector2.TransformNormal(new System.Numerics.Vector2(0f, -1f), diagRuler));
+            Assert(StencilSnapHelper.TrySnapPointToRuler(diagEdgePt + diagNormal * 5f, diagRuler, 400.0, 60.0, hlTip, tipId, ref lockedEdge, out var snapDiagTip),
+                "17D 45° 直尺矩形笔尖应触发吸附");
+            double expectedDiagDist = 15.0 * Math.Sqrt(2.0);
+            double actualDiagDist = System.Numerics.Vector2.Dot(snapDiagTip - diagEdgePt, diagNormal);
+            AssertNear(actualDiagDist, expectedDiagDist, 0.02, "17D 45° 直尺精确外切法向距离应为 15*sqrt(2)");
+
+            // 3d) 旋转 45° 量角器外弧：顶部外法向 (0,-1) 外偏 20px -> Y=100；右侧外法向 (1,0) 外偏 10px -> X=490
+            lockedArc = false;
+            Assert(StencilSnapHelper.TrySnapPointToProtractor(new System.Numerics.Vector2(300f, 110f), protractorRotTransform, pRadius, hlTip, tipId, ref lockedArc, out var snapProtTop),
+                "17D 量角器顶部外弧矩形笔尖应触发吸附");
+            AssertNear(snapProtTop.X, 300.0, 0.02, "17D 量角器顶部外弧 X");
+            AssertNear(snapProtTop.Y, 100.0, 0.02, "17D 量角器顶部外弧 Y 应严格外偏半高 20px");
+
+            lockedArc = false;
+            Assert(StencilSnapHelper.TrySnapPointToProtractor(new System.Numerics.Vector2(490f, 300f), protractorRotTransform, pRadius, hlTip, tipId, ref lockedArc, out var snapProtRight),
+                "17D 量角器右侧外弧矩形笔尖应触发吸附");
+            AssertNear(snapProtRight.X, 490.0, 0.02, "17D 量角器右侧外弧 X 应严格外偏半宽 10px");
+            AssertNear(snapProtRight.Y, 300.0, 0.02, "17D 量角器右侧外弧 Y");
+
+            // 4) Single Source of Truth：松手前预览 InkStroke 与提交干笔迹坐标严格 0 误差
+            var ssotBuilder = new InkStrokeBuilder();
+            ssotBuilder.SetDefaultDrawingAttributes(new InkDrawingAttributes
+            {
+                DrawAsHighlighter = true,
+                PenTip = PenTipShape.Rectangle,
+                Color = Color.FromArgb(255, 255, 255, 0),
+                Size = hlTip,
+                IgnorePressure = true
+            });
+            var ssotPts = new[]
+            {
+                new InkPoint(new Point(snapHorizTip.X, snapHorizTip.Y), 0.5f),
+                new InkPoint(new Point(snapHorizTip.X + 120.0, snapHorizTip.Y), 0.5f)
+            };
+            var previewStroke = ssotBuilder.CreateStrokeFromInkPoints(ssotPts, System.Numerics.Matrix3x2.Identity);
+            var container = new InkStrokeContainer();
+            container.AddStroke(previewStroke);
+            var dryPts = container.GetStrokes()[0].GetInkPoints();
+            Assert(dryPts.Count == ssotPts.Length, "17D 干笔迹点数应与预览完全一致");
+            for (int i = 0; i < dryPts.Count; i++)
+            {
+                AssertNear(dryPts[i].Position.X, ssotPts[i].Position.X, 1e-5, $"17D SingleSource 点{i} X 零跳位");
+                AssertNear(dryPts[i].Position.Y, ssotPts[i].Position.Y, 1e-5, $"17D SingleSource 点{i} Y 零跳位");
+            }
+
+            // 17E. 弯曲箭头（二次贝塞尔途径点、切线箭头、防穿透裁剪、包围盒/命中/擦除与相似变换）
+            const int cw = 320, ch = 220;
+            var curvedArrow = new VectorAnnotation
+            {
+                Kind = AnnotationKind.Arrow,
+                StartX = 40, StartY = 140,
+                EndX = 280, EndY = 140,
+                MidX = 160, MidY = 60,
+                HasCustomMidPoint = true,
+                StrokeColor = Color.FromArgb(255, 255, 0, 0),
+                StrokeThickness = 10f,
+                ArrowHeadStyle = ArrowHeadStyle.HollowTriangle,
+                ArrowDirection = ArrowDirection.Single,
+                IsRounded = true
+            };
+            Assert(curvedArrow.IsArrowCurved(), "17E 弯曲途径点偏离直线时 IsArrowCurved 应为 true");
+
+            Point midEval = curvedArrow.EvaluateArrowCurve(0.5);
+            AssertNear(midEval.X, 160.0, 1e-4, "17E 二次贝塞尔 t=0.5 必须严格穿过途径点 MidX");
+            AssertNear(midEval.Y, 60.0, 1e-4, "17E 二次贝塞尔 t=0.5 必须严格穿过途径点 MidY");
+
+            Rect curvedBounds = curvedArrow.GetBounds();
+            Assert(curvedBounds.Top <= 60.5 && curvedBounds.Bottom >= 139.5,
+                $"17E 弯曲箭头包围盒应涵盖曲线顶点与端点: Top={curvedBounds.Top}, Bottom={curvedBounds.Bottom}");
+
+            Assert(curvedArrow.HitTestPoint(160, 60, 6), "17E 命中测试应命中曲线途径点");
+            Assert(!curvedArrow.HitTestPoint(160, 140, 6), "17E 命中测试不应误命中原直线中点");
+            Assert(curvedArrow.IntersectsSegment(new Point(160, 40), new Point(160, 80), 6), "17E 橡皮擦划过曲线途径点应命中");
+            Assert(!curvedArrow.IntersectsSegment(new Point(160, 125), new Point(160, 155), 6), "17E 橡皮擦仅划过原直线中点不应命中");
+
+            // 渲染粗线条圆角弯曲镂空箭头：途径点不透明、原直线中点透明、镂空三角形内部零穿透
+            byte[] curvedHollowPx = RenderAnnotationsToBgra(cw, ch, new[] { curvedArrow });
+            Assert(ReadAlpha(curvedHollowPx, cw, 160, 60) > 240, "17E 弯曲箭头途径点处像素应不透明");
+            Assert(ReadAlpha(curvedHollowPx, cw, 160, 140) == 0, "17E 原直线中点处像素应为透明");
+
+            double cLen = curvedArrow.EstimateArrowCurveLength();
+            VectorAnnotation.ComputeArrowHeadDimensions(cLen, curvedArrow.StrokeThickness, curvedArrow.ArrowDirection, out double cHeadLen, out _);
+            curvedArrow.GetArrowEndTangents(out double endUx, out double endUy, out double startOutUx, out double startOutUy);
+
+            int hollowCenterX = (int)Math.Round(curvedArrow.EndX - endUx * (cHeadLen * 0.55));
+            int hollowCenterY = (int)Math.Round(curvedArrow.EndY - endUy * (cHeadLen * 0.55));
+            Assert(ReadAlpha(curvedHollowPx, cw, hollowCenterX, hollowCenterY) == 0,
+                $"17E 弯曲粗线圆角镂空三角形内部中心 ({hollowCenterX},{hollowCenterY}) 应保持完全透明");
+
+            int hollowBaseInnerX = (int)Math.Round(curvedArrow.EndX - endUx * (cHeadLen - curvedArrow.StrokeThickness * 0.8));
+            int hollowBaseInnerY = (int)Math.Round(curvedArrow.EndY - endUy * (cHeadLen - curvedArrow.StrokeThickness * 0.8));
+            Assert(ReadAlpha(curvedHollowPx, cw, hollowBaseInnerX, hollowBaseInnerY) == 0,
+                $"17E 弯曲粗线圆角镂空三角形底边内侧 ({hollowBaseInnerX},{hollowBaseInnerY}) 绝不应被圆角线帽穿透");
+
+            // 弯曲双向实心填充箭头：头尾按切线方向均实心填充
+            var curvedFilledDouble = curvedArrow.Clone();
+            curvedFilledDouble.ArrowHeadStyle = ArrowHeadStyle.FilledTriangle;
+            curvedFilledDouble.ArrowDirection = ArrowDirection.Double;
+            byte[] curvedFilledPx = RenderAnnotationsToBgra(cw, ch, new[] { curvedFilledDouble });
+            double dfLen = curvedFilledDouble.EstimateArrowCurveLength();
+            VectorAnnotation.ComputeArrowHeadDimensions(dfLen, curvedFilledDouble.StrokeThickness, curvedFilledDouble.ArrowDirection, out double dfHeadLen, out _);
+            curvedFilledDouble.GetArrowEndTangents(out double dEndUx, out double dEndUy, out double dStartOutUx, out double dStartOutUy);
+
+            int fillEndX = (int)Math.Round(curvedFilledDouble.EndX - dEndUx * (dfHeadLen * 0.55));
+            int fillEndY = (int)Math.Round(curvedFilledDouble.EndY - dEndUy * (dfHeadLen * 0.55));
+            int fillStartX = (int)Math.Round(curvedFilledDouble.StartX - dStartOutUx * (dfHeadLen * 0.55));
+            int fillStartY = (int)Math.Round(curvedFilledDouble.StartY - dStartOutUy * (dfHeadLen * 0.55));
+            Assert(ReadAlpha(curvedFilledPx, cw, fillEndX, fillEndY) > 240, $"17E 弯曲双向实心箭头终点内部 ({fillEndX},{fillEndY}) 应实心填充");
+            Assert(ReadAlpha(curvedFilledPx, cw, fillStartX, fillStartY) > 240, $"17E 弯曲双向实心箭头起点内部 ({fillStartX},{fillStartY}) 应实心填充");
+
+            // Translate 同步平移 Start / Mid / End
+            var movedArrow = curvedArrow.Clone();
+            movedArrow.Translate(15, -10);
+            Point movedMid = movedArrow.EvaluateArrowCurve(0.5);
+            AssertNear(movedMid.X, 175.0, 1e-4, "17E Translate 后曲线 t=0.5 X 应精确平移");
+            AssertNear(movedMid.Y, 50.0, 1e-4, "17E Translate 后曲线 t=0.5 Y 应精确平移");
+
+            // TransformMidPointWithEndpoints 2D 相似变换保持弯曲弧度（旋转 90° 并放大 2 倍）
+            VectorAnnotation.TransformMidPointWithEndpoints(
+                0, 0, 100, 0, 50, -40,
+                0, 0, 0, 200,
+                out double tMidX, out double tMidY);
+            AssertNear(tMidX, 80.0, 1e-4, "17E 相似变换后 MidX 应精确为 80");
+            AssertNear(tMidY, 100.0, 1e-4, "17E 相似变换后 MidY 应精确为 100");
+
+            // 17F. 荧光笔 0% 透明湿墨水（Pencil Opacity=0）与无损重建为干荧光笔验证
+            var wetAttrs = StencilSnapHelper.CreateInvisibleWetHighlighterAttributes(Colors.Yellow, new Size(20, 40));
+            Assert(wetAttrs.Kind == InkDrawingAttributesKind.Pencil, "17F 湿墨水属性应为 Pencil 类型");
+            AssertNear(wetAttrs.PencilProperties.Opacity, 0.0, 1e-6, "17F 湿墨水 Opacity 必须为 0.0");
+
+            var wetBuilder = new InkStrokeBuilder();
+            wetBuilder.SetDefaultDrawingAttributes(wetAttrs);
+            var wetStroke = wetBuilder.CreateStroke(new[] { new Point(20, 60), new Point(140, 60) });
+            using (var wetRt = new CanvasRenderTarget(_device, 180, 120, 96f, DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied))
+            {
+                using (var dsW = wetRt.CreateDrawingSession())
+                {
+                    dsW.Clear(Colors.Transparent);
+                    dsW.DrawInk(new[] { wetStroke });
+                }
+                byte[] wetPx = wetRt.GetPixelBytes();
+                int nonZeroAlpha = 0;
+                for (int i = 3; i < wetPx.Length; i += 4)
+                {
+                    if (wetPx[i] > 0) nonZeroAlpha++;
+                }
+                Assert(nonZeroAlpha == 0, $"17F Pencil Opacity=0 湿墨水渲染必须完全透明（Alpha=0），实际非零像素={nonZeroAlpha}");
+            }
+
+            var hlTemplate = new InkDrawingAttributes
+            {
+                DrawAsHighlighter = true,
+                PenTip = PenTipShape.Rectangle,
+                Color = Color.FromArgb(255, 255, 255, 0),
+                Size = new Size(20, 40),
+                IgnorePressure = true,
+                FitToCurve = true
+            };
+            var dryHl = StencilSnapHelper.ConvertWetPencilStrokeToDryHighlighter(wetStroke, hlTemplate);
+            Assert(dryHl != null, "17F 干荧光笔转换结果不应为空");
+            Assert(dryHl.DrawingAttributes.Kind == InkDrawingAttributesKind.Default, "17F 干荧光笔 Kind 必须恢复为 Default");
+            Assert(dryHl.DrawingAttributes.DrawAsHighlighter, "17F 干荧光笔 DrawAsHighlighter 必须为 true");
+            Assert(dryHl.DrawingAttributes.PenTip == PenTipShape.Rectangle, "17F 干荧光笔笔尖应为 Rectangle");
+            Assert(dryHl.DrawingAttributes.Color == Color.FromArgb(255, 255, 255, 0), "17F 干荧光笔颜色应保持纯黄不透明");
+
+            // 验证干荧光笔叠加到 HDR 4.0 白底仍保留精确 Multiply（B 通道归零，R/G 保留 4.0）
+            using (var hdrTestRt = new CanvasRenderTarget(_device, 180, 120, 96f, DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied))
+            {
+                float[] whiteHdr = new float[180 * 120 * 4];
+                for (int i = 0; i < whiteHdr.Length; i += 4)
+                {
+                    whiteHdr[i] = 4.0f; whiteHdr[i + 1] = 4.0f; whiteHdr[i + 2] = 4.0f; whiteHdr[i + 3] = 1.0f;
+                }
+                byte[] whiteFp16 = ColorMath.PackLinearStraightToFp16Premul(whiteHdr, 180, 120);
+                using (var baseBmp = CanvasBitmap.CreateFromBytes(_device, whiteFp16, 180, 120, DirectXPixelFormat.R16G16B16A16Float, 96f, CanvasAlphaMode.Premultiplied))
+                using (var compRt = Win2DImageRenderer.CompositeDryInkOnGpu(_device, baseBmp, new[] { dryHl }, 180, 120, 2.5f))
+                {
+                    float[] compLin = ColorMath.UnpackFp16PremulToLinearStraight(compRt.GetPixelBytes(), 180, 120);
+                    int centerIdx = (60 * 180 + 80) * 4;
+                    AssertNear(compLin[centerIdx], 4.0, 0.05, "17F 干荧光笔@HDR4.0 R");
+                    AssertNear(compLin[centerIdx + 1], 4.0, 0.05, "17F 干荧光笔@HDR4.0 G");
+                    AssertNear(compLin[centerIdx + 2], 0.0, 0.05, "17F 干荧光笔@HDR4.0 B");
+                }
+            }
+
+            Console.WriteLine("  17A-17F 4K 局部脏区合成、编辑态描边、紧凑测量、标尺/量角器吸附、弯曲箭头与透明湿墨水全部通过。");
         }
 
         #endregion

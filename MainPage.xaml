@@ -8,7 +8,7 @@
     xmlns:local="using:MicroWinUI"
     mc:Ignorable="d">
 
-    <Grid>
+    <Grid x:Name="RootPageGrid">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
             <RowDefinition Height="*"/>
@@ -19,19 +19,159 @@
         <Grid Grid.Row="0" Background="Transparent" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto"/>
+                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
 
-            <InkToolbar x:Name="MainInkToolbar" TargetInkCanvas="{x:Bind inkCanvas}" Grid.Column="0" VerticalAlignment="Center" ActiveToolChanged="InkToolbar_ActiveToolChanged" InkDrawingAttributesChanged="MainInkToolbar_InkDrawingAttributesChanged" EraseAllClicked="MainInkToolbar_EraseAllClicked" IsEnabled="False">
+            <InkToolbar x:Name="MainInkToolbar"
+                        TargetInkCanvas="{x:Bind inkCanvas}"
+                        Grid.Column="0"
+                        VerticalAlignment="Center"
+                        ActiveToolChanged="InkToolbar_ActiveToolChanged"
+                        InkDrawingAttributesChanged="MainInkToolbar_InkDrawingAttributesChanged"
+                        EraseAllClicked="MainInkToolbar_EraseAllClicked"
+                        IsEnabled="False">
                 <InkToolbarCustomToggleButton x:Name="HandToolButton" Click="HandToolButton_Click" ToolTipService.ToolTip="抓手工具" IsEnabled="{x:Bind IsCheckedNegation(HandToolButton.IsChecked), Mode=OneWay}">
                     <FontIcon Glyph="&#xE7C9;"/>
+                </InkToolbarCustomToggleButton>
+                <InkToolbarCustomToggleButton x:Name="ColorPickerButton" Click="ColorPickerButton_Click" ToolTipService.ToolTip="取色工具">
+                    <FontIcon Glyph="&#xEF3C;"/>
                 </InkToolbarCustomToggleButton>
                 <InkToolbarCustomToggleButton x:Name="CropButton" Click="CropButton_Click" ToolTipService.ToolTip="裁剪" IsEnabled="{x:Bind IsCheckedNegation(CropButton.IsChecked), Mode=OneWay}">
                     <FontIcon Glyph="&#xE7A8;"/>
                 </InkToolbarCustomToggleButton>
+                <InkToolbarCustomToggleButton x:Name="RectToolButton" Click="RectToolButton_Click" ToolTipService.ToolTip="矩形工具（再次点击调节参数）">
+                    <FontIcon Glyph="&#xE739;"/>
+                </InkToolbarCustomToggleButton>
+                <InkToolbarCustomToggleButton x:Name="EllipseToolButton" Click="EllipseToolButton_Click" ToolTipService.ToolTip="椭圆工具（再次点击调节参数）">
+                    <FontIcon Glyph="&#xEA3A;"/>
+                </InkToolbarCustomToggleButton>
+                <InkToolbarCustomToggleButton x:Name="TextToolButton" Click="TextToolButton_Click" ToolTipService.ToolTip="文字工具（再次点击调节参数）">
+                    <FontIcon Glyph="&#xE8C1;"/>
+                </InkToolbarCustomToggleButton>
+                <InkToolbarCustomToggleButton x:Name="ArrowToolButton" Click="ArrowToolButton_Click" ToolTipService.ToolTip="箭头和线段工具（再次点击调节参数）">
+                    <FontIcon Glyph="&#xE8AD;"/>
+                </InkToolbarCustomToggleButton>
             </InkToolbar>
 
-            <CommandBar Grid.Column="1" DefaultLabelPosition="Right" Background="Transparent" HorizontalAlignment="Right" OverflowButtonVisibility="Collapsed">
+            <!-- 矢量工具参数快捷入口（仅选中矩形/椭圆/文字/箭头工具时显示） -->
+            <Button x:Name="ToolSettingsButton"
+                    Grid.Column="1"
+                    VerticalAlignment="Center"
+                    Margin="8,0,0,0"
+                    Padding="10,4"
+                    Visibility="Collapsed"
+                    ToolTipService.ToolTip="调节当前工具参数">
+                <Button.Flyout>
+                    <Flyout x:Name="VectorToolSettingsFlyout"
+                            Placement="Bottom"
+                            Opening="VectorToolSettingsFlyout_Opening"
+                            Closed="VectorToolSettingsFlyout_Closed">
+                        <Grid>
+                            <!-- 矩形工具参数 -->
+                            <StackPanel x:Name="RectToolPanel" Width="250" Spacing="10" Padding="4" Visibility="Collapsed">
+                                <TextBlock Text="矩形工具参数" FontWeight="SemiBold" FontSize="14"/>
+                                <TextBlock Text="颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                <StackPanel x:Name="RectColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+                                <Grid>
+                                    <TextBlock Text="线条粗细" FontSize="12"/>
+                                    <TextBlock x:Name="RectThicknessValueText" Text="4 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </Grid>
+                                <Slider x:Name="RectThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="RectSettings_Changed"/>
+                                <Grid>
+                                    <TextBlock Text="圆角大小" FontSize="12"/>
+                                    <TextBlock x:Name="RectCornerValueText" Text="0%" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </Grid>
+                                <Slider x:Name="RectCornerSlider" Minimum="0" Maximum="100" StepFrequency="1" Value="0" ValueChanged="RectSettings_Changed"/>
+                                <CheckBox x:Name="RectFilledCheckBox" Content="填充矩形" IsChecked="False" Checked="RectSettings_Changed" Unchecked="RectSettings_Changed"/>
+                            </StackPanel>
+
+                            <!-- 椭圆工具参数 -->
+                            <StackPanel x:Name="EllipseToolPanel" Width="250" Spacing="10" Padding="4" Visibility="Collapsed">
+                                <TextBlock Text="椭圆工具参数" FontWeight="SemiBold" FontSize="14"/>
+                                <TextBlock Text="颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                <StackPanel x:Name="EllipseColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+                                <Grid>
+                                    <TextBlock Text="线条粗细" FontSize="12"/>
+                                    <TextBlock x:Name="EllipseThicknessValueText" Text="4 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </Grid>
+                                <Slider x:Name="EllipseThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="EllipseSettings_Changed"/>
+                                <CheckBox x:Name="EllipseFilledCheckBox" Content="填充图形" IsChecked="False" Checked="EllipseSettings_Changed" Unchecked="EllipseSettings_Changed"/>
+                            </StackPanel>
+
+                            <!-- 文字工具参数 -->
+                            <StackPanel x:Name="TextToolPanel" Width="270" Spacing="8" Padding="4" Visibility="Collapsed">
+                                <TextBlock Text="文字工具参数" FontWeight="SemiBold" FontSize="14"/>
+
+                                <TextBlock Text="字体" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                <ComboBox x:Name="TextFontComboBox" HorizontalAlignment="Stretch" SelectionChanged="TextSettings_Changed"/>
+
+                                <Grid>
+                                    <TextBlock Text="字号" FontSize="12"/>
+                                    <TextBlock x:Name="TextFontSizeValueText" Text="32 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </Grid>
+                                <Slider x:Name="TextFontSizeSlider" Minimum="8" Maximum="400" StepFrequency="1" Value="32" ValueChanged="TextSettings_Changed"/>
+
+                                <TextBlock Text="文字颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                <StackPanel x:Name="TextColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+
+                                <StackPanel Orientation="Horizontal" Spacing="16">
+                                    <CheckBox x:Name="TextBoldCheckBox" Content="加粗" IsChecked="False" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
+                                    <CheckBox x:Name="TextItalicCheckBox" Content="斜体" IsChecked="False" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
+                                </StackPanel>
+
+                                <CheckBox x:Name="TextOutlineCheckBox" Content="文字描边" IsChecked="False" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
+
+                                <Grid>
+                                    <TextBlock Text="描边粗细" FontSize="12"/>
+                                    <TextBlock x:Name="TextOutlineThicknessValueText" Text="2 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </Grid>
+                                <Slider x:Name="TextOutlineThicknessSlider" Minimum="1" Maximum="12" StepFrequency="0.5" Value="2" IsEnabled="False" ValueChanged="TextSettings_Changed"/>
+
+                                <TextBlock Text="描边颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                <StackPanel x:Name="TextOutlineColorSwatchesPanel" Orientation="Horizontal" Spacing="6" IsHitTestVisible="False" Opacity="0.45"/>
+                            </StackPanel>
+
+                            <!-- 箭头和线段工具参数 -->
+                            <StackPanel x:Name="ArrowToolPanel" Width="260" Spacing="10" Padding="4" Visibility="Collapsed">
+                                <TextBlock Text="箭头和线段参数" FontWeight="SemiBold" FontSize="14"/>
+
+                                <TextBlock Text="箭头样式" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                <ComboBox x:Name="ArrowStyleComboBox" HorizontalAlignment="Stretch" SelectedIndex="2" SelectionChanged="ArrowSettings_Changed">
+                                    <ComboBoxItem Content="尖括号箭头" Tag="Chevron"/>
+                                    <ComboBoxItem Content="三角镂空箭头" Tag="HollowTriangle"/>
+                                    <ComboBoxItem Content="三角填充箭头" Tag="FilledTriangle"/>
+                                </ComboBox>
+
+                                <TextBlock Text="箭头方向" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                <ComboBox x:Name="ArrowDirectionComboBox" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="ArrowSettings_Changed">
+                                    <ComboBoxItem Content="单向箭头" Tag="Single"/>
+                                    <ComboBoxItem Content="双向箭头" Tag="Double"/>
+                                    <ComboBoxItem Content="无箭头（纯线段）" Tag="None"/>
+                                </ComboBox>
+
+                                <CheckBox x:Name="ArrowRoundedCheckBox" Content="线条和箭头圆角" IsChecked="True" Checked="ArrowSettings_Changed" Unchecked="ArrowSettings_Changed"/>
+
+                                <Grid>
+                                    <TextBlock Text="线条粗细" FontSize="12"/>
+                                    <TextBlock x:Name="ArrowThicknessValueText" Text="4 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                </Grid>
+                                <Slider x:Name="ArrowThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="ArrowSettings_Changed"/>
+
+                                <TextBlock Text="颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                <StackPanel x:Name="ArrowColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+                            </StackPanel>
+                        </Grid>
+                    </Flyout>
+                </Button.Flyout>
+                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
+                    <Ellipse x:Name="ToolSettingsColorDot" Width="12" Height="12" Fill="#FFFF3B30" Stroke="{ThemeResource CardStrokeColorDefaultBrush}" StrokeThickness="1"/>
+                    <TextBlock x:Name="ToolSettingsLabel" Text="参数" FontSize="12" VerticalAlignment="Center"/>
+                    <FontIcon Glyph="&#xE70D;" FontSize="10" VerticalAlignment="Center"/>
+                </StackPanel>
+            </Button>
+
+            <CommandBar Grid.Column="2" DefaultLabelPosition="Right" Background="Transparent" HorizontalAlignment="Right" OverflowButtonVisibility="Collapsed">
                 <AppBarButton x:Name="SdrLayerButton" Icon="Setting" Label="SDR 层" Visibility="Collapsed" ToolTipService.ToolTip="HDR 独立 SDR 层预览与调节（支持 Ultra HDR JPEG / PNG，不影响 HDR 层）">
                     <AppBarButton.Flyout>
                         <Flyout Placement="BottomEdgeAlignedRight">
@@ -75,14 +215,15 @@
             </CommandBar>
         </Grid>
 
-        <!-- 主画布区域：Win2D CanvasSwapChainPanel 自绘 HDR/SDR 图像 + InkCanvas + CropControl -->
-        <Grid Grid.Row="1" Background="{ThemeResource LayerOnAcrylicFillColorDefaultBrush}">
+        <!-- 主画布区域：Win2D CanvasSwapChainPanel 自绘 HDR/SDR 图像 + InkCanvas + AnnotationOverlay + ColorPicker + CropControl -->
+        <Grid x:Name="WorkspaceGrid" Grid.Row="1" Background="{ThemeResource LayerOnAcrylicFillColorDefaultBrush}">
             <ScrollViewer x:Name="MainScrollViewer" 
                           HorizontalScrollBarVisibility="Auto" 
                           VerticalScrollBarVisibility="Auto" 
                           ZoomMode="Enabled" 
                           MinZoomFactor="0.1" 
                           MaxZoomFactor="5.0"
+                          ViewChanged="MainScrollViewer_ViewChanged"
                           PointerPressed="MainScrollViewer_PointerPressed"
                           PointerMoved="MainScrollViewer_PointerMoved"
                           PointerReleased="MainScrollViewer_PointerReleased"
@@ -90,6 +231,16 @@
                 <Grid x:Name="ImageGrid" HorizontalAlignment="Center" VerticalAlignment="Center">
                     <canvas:CanvasSwapChainPanel x:Name="DisplayCanvasPanel" HorizontalAlignment="Left" VerticalAlignment="Top" CompositionScaleChanged="DisplayCanvasPanel_CompositionScaleChanged" />
                     <InkCanvas x:Name="inkCanvas" HorizontalAlignment="Left" VerticalAlignment="Top" />
+                    <local:AnnotationOverlayControl x:Name="annotationOverlay" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed" />
+                    <Grid x:Name="ColorPickerHitLayer"
+                          HorizontalAlignment="Left"
+                          VerticalAlignment="Top"
+                          Background="Transparent"
+                          Visibility="Collapsed"
+                          PointerEntered="ColorPickerHitLayer_PointerEntered"
+                          PointerMoved="ColorPickerHitLayer_PointerMoved"
+                          PointerExited="ColorPickerHitLayer_PointerExited"
+                          PointerPressed="ColorPickerHitLayer_PointerPressed"/>
                     <local:CropControl x:Name="cropControl" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed" CropConfirmed="CropControl_CropConfirmed" CropCancelled="CropControl_CropCancelled" SelectionChanged="CropControl_SelectionChanged" />
                 </Grid>
             </ScrollViewer>
@@ -109,5 +260,22 @@
             <TextBlock x:Name="ImageStatusText" Grid.Column="0" Text="未打开图像（支持 JXR / PNG / Ultra HDR PNG / JPEG / Ultra HDR JPEG / JXL）" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis" VerticalAlignment="Center"/>
             <TextBlock x:Name="DisplayStatusText" Grid.Column="1" Margin="16,0,0,0" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center"/>
         </Grid>
+
+        <!-- 取色工具原生 Flyout 风格悬浮框（Popup + FlyoutPresenter，支持 HDR 放大镜且不拦截鼠标/焦点） -->
+        <Popup x:Name="ColorPickerPopup"
+               IsLightDismissEnabled="False"
+               IsHitTestVisible="False"
+               ShouldConstrainToRootBounds="True">
+            <FlyoutPresenter x:Name="ColorPickerFlyoutPresenter"
+                             Padding="10"
+                             MinWidth="0"
+                             MinHeight="0"
+                             CornerRadius="8"
+                             IsHitTestVisible="False"
+                             ScrollViewer.HorizontalScrollBarVisibility="Disabled"
+                             ScrollViewer.VerticalScrollBarVisibility="Disabled">
+                <local:ColorPickerOverlay x:Name="colorPickerOverlay"/>
+            </FlyoutPresenter>
+        </Popup>
     </Grid>
 </Page>

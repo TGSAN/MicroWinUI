@@ -51,6 +51,8 @@ namespace MicroWinUICore
             }
         }
 
+        public bool ManageCoreWindowPosition { get; set; } = true;
+
         public UIElement Content
         {
             get
@@ -60,10 +62,10 @@ namespace MicroWinUICore
             set
             {
                 xamlHost.Child = value;
-                if (value != null)
+                if (value != null && ManageCoreWindowPosition)
                 {
                     CoreWindow coreWindow = CoreWindow.GetForCurrentThread();
-                    _coreWindowWHND = coreWindow.GetInterop().GetWindowHandle();
+                    _coreWindowWHND = coreWindow != null ? coreWindow.GetInterop().GetWindowHandle() : IntPtr.Zero;
                     UpdateCoreWindowPos();
                 }
                 else
@@ -84,10 +86,7 @@ namespace MicroWinUICore
 
         public IslandWindow()
         {
-            uiSettings.ColorValuesChanged += (s, e) =>
-            {
-                Invoke(UpdateTheme);
-            };
+            uiSettings.ColorValuesChanged += UiSettings_ColorValuesChanged;
             this.Load += IslandForm_Load;
             this.Activated += IslandWindow_Activated;
 
@@ -95,6 +94,35 @@ namespace MicroWinUICore
             this.Move += IslandWindow_Move;
             xamlHost.HandleCreated += XamlHost_HandleCreated;
             xamlHost.SizeChanged += XamlHost_SizeChanged;
+        }
+
+        private void UiSettings_ColorValuesChanged(UISettings sender, object args)
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            try
+            {
+                BeginInvoke((Action)(() =>
+                {
+                    if (!IsDisposed && IsHandleCreated)
+                    {
+                        UpdateTheme();
+                    }
+                }));
+            }
+            catch { }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                try
+                {
+                    uiSettings.ColorValuesChanged -= UiSettings_ColorValuesChanged;
+                }
+                catch { }
+            }
+            base.Dispose(disposing);
         }
 
         private void XamlHost_SizeChanged(object sender, EventArgs e)
@@ -119,12 +147,19 @@ namespace MicroWinUICore
 
         private void UpdateCoreWindowPos()
         {
+            if (!ManageCoreWindowPosition)
+                return;
+
             if (coreWindowHWND != IntPtr.Zero && xamlHost.Child != null && xamlHost.IsHandleCreated)
             {
-                var openPopups = VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlHost.Child.XamlRoot);
-                foreach (var openPopup in openPopups)
+                var xamlRoot = xamlHost.Child?.XamlRoot;
+                if (xamlRoot != null)
                 {
-                    openPopup.IsOpen = false;
+                    var openPopups = VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot);
+                    foreach (var openPopup in openPopups)
+                    {
+                        openPopup.IsOpen = false;
+                    }
                 }
 
                 Rectangle rect = xamlHost.RectangleToScreen(xamlHost.ClientRectangle);
@@ -303,18 +338,25 @@ namespace MicroWinUICore
 
         private void CloseAllXamlPopups()
         {
-            xamlHost.Invoke(() =>
+            if (IsDisposed || xamlHost.IsDisposed || !xamlHost.IsHandleCreated)
+                return;
+
+            try
             {
-                var xamlRoot = xamlHost.Child.XamlRoot;
-                if (xamlRoot != null)
+                xamlHost.Invoke((Action)(() =>
                 {
-                    var popups = VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot);
-                    foreach (var popup in popups)
+                    var xamlRoot = xamlHost.Child?.XamlRoot;
+                    if (xamlRoot != null)
                     {
-                        popup.IsOpen = false;
+                        var popups = VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot);
+                        foreach (var popup in popups)
+                        {
+                            popup.IsOpen = false;
+                        }
                     }
-                }
-            });
+                }));
+            }
+            catch { }
         }
 
         private bool IsPointInXamlIsland(Point screenPoint)

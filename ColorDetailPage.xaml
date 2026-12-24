@@ -1,0 +1,132 @@
+<Page
+    x:Class="MicroWinUI.ColorDetailPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    xmlns:canvas="using:Microsoft.Graphics.Canvas.UI.Xaml"
+    mc:Ignorable="d">
+
+    <Grid Padding="14" Background="Transparent">
+        <Grid.RowDefinitions>
+            <RowDefinition Height="Auto"/>
+            <RowDefinition Height="*"/>
+        </Grid.RowDefinitions>
+
+        <!-- 顶部 HDR / SDR 颜色预览框（Win2D CanvasSwapChainPanel 自绘，支持半透明棋盘格） -->
+        <Border Grid.Row="0"
+                Height="60"
+                Margin="0,0,0,12"
+                Padding="2"
+                CornerRadius="6"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}">
+            <canvas:CanvasSwapChainPanel x:Name="PreviewSwapChainPanel"
+                                         HorizontalAlignment="Stretch"
+                                         VerticalAlignment="Stretch"
+                                         SizeChanged="PreviewSwapChainPanel_SizeChanged"/>
+        </Border>
+
+        <!-- 7 行 3 列颜色信息表格 -->
+        <Border Grid.Row="1"
+                CornerRadius="8"
+                BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                BorderThickness="1"
+                Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                Padding="12,4">
+            <Grid x:Name="InfoTableGrid">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                    <ColumnDefinition Width="Auto"/>
+                </Grid.ColumnDefinitions>
+                <Grid.RowDefinitions>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="*"/>
+                    <RowDefinition Height="*"/>
+                </Grid.RowDefinitions>
+
+                <!-- 行 0：坐标（X,Y） -->
+                <TextBlock Grid.Row="0" Grid.Column="0" Text="坐标（X,Y）" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,8,0"/>
+                <TextBlock x:Name="ValueText0" Grid.Row="0" Grid.Column="1" FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" HorizontalAlignment="Right" TextAlignment="Right" IsTextSelectionEnabled="True" Margin="4,0,10,0"/>
+                <Button x:Name="CopyBtn0" Grid.Row="0" Grid.Column="2" Tag="0" Click="CopyButton_Click" MinWidth="78" Padding="8,4" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <FontIcon x:Name="CopyIcon0" Glyph="&#xE8C8;" FontSize="12"/>
+                        <TextBlock x:Name="CopyLabel0" Text="复制" FontSize="12"/>
+                    </StackPanel>
+                </Button>
+
+                <!-- 行 1：亮度（nits） -->
+                <Border Grid.Row="1" Grid.Column="0" Grid.ColumnSpan="3" Height="1" VerticalAlignment="Top" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                <TextBlock Grid.Row="1" Grid.Column="0" Text="亮度（nits）" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,8,0"/>
+                <TextBlock x:Name="ValueText1" Grid.Row="1" Grid.Column="1" FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" HorizontalAlignment="Right" TextAlignment="Right" IsTextSelectionEnabled="True" Margin="4,0,10,0"/>
+                <Button x:Name="CopyBtn1" Grid.Row="1" Grid.Column="2" Tag="1" Click="CopyButton_Click" MinWidth="78" Padding="8,4" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <FontIcon x:Name="CopyIcon1" Glyph="&#xE8C8;" FontSize="12"/>
+                        <TextBlock x:Name="CopyLabel1" Text="复制" FontSize="12"/>
+                    </StackPanel>
+                </Button>
+
+                <!-- 行 2：十六进制 8 位 RGB（HEX） -->
+                <Border Grid.Row="2" Grid.Column="0" Grid.ColumnSpan="3" Height="1" VerticalAlignment="Top" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                <TextBlock Grid.Row="2" Grid.Column="0" Text="十六进制 8 位 RGB（HEX）" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,8,0"/>
+                <TextBlock x:Name="ValueText2" Grid.Row="2" Grid.Column="1" FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" HorizontalAlignment="Right" TextAlignment="Right" IsTextSelectionEnabled="True" Margin="4,0,10,0"/>
+                <Button x:Name="CopyBtn2" Grid.Row="2" Grid.Column="2" Tag="2" Click="CopyButton_Click" MinWidth="78" Padding="8,4" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <FontIcon x:Name="CopyIcon2" Glyph="&#xE8C8;" FontSize="12"/>
+                        <TextBlock x:Name="CopyLabel2" Text="复制" FontSize="12"/>
+                    </StackPanel>
+                </Button>
+
+                <!-- 行 3：十进制 8 位 RGB -->
+                <Border Grid.Row="3" Grid.Column="0" Grid.ColumnSpan="3" Height="1" VerticalAlignment="Top" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                <TextBlock Grid.Row="3" Grid.Column="0" Text="十进制 8 位 RGB" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,8,0"/>
+                <TextBlock x:Name="ValueText3" Grid.Row="3" Grid.Column="1" FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" HorizontalAlignment="Right" TextAlignment="Right" IsTextSelectionEnabled="True" Margin="4,0,10,0"/>
+                <Button x:Name="CopyBtn3" Grid.Row="3" Grid.Column="2" Tag="3" Click="CopyButton_Click" MinWidth="78" Padding="8,4" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <FontIcon x:Name="CopyIcon3" Glyph="&#xE8C8;" FontSize="12"/>
+                        <TextBlock x:Name="CopyLabel3" Text="复制" FontSize="12"/>
+                    </StackPanel>
+                </Button>
+
+                <!-- 行 4：浮点 32 位 RGB -->
+                <Border Grid.Row="4" Grid.Column="0" Grid.ColumnSpan="3" Height="1" VerticalAlignment="Top" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                <TextBlock Grid.Row="4" Grid.Column="0" Text="浮点 32 位 RGB" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,8,0"/>
+                <TextBlock x:Name="ValueText4" Grid.Row="4" Grid.Column="1" FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" HorizontalAlignment="Right" TextAlignment="Right" IsTextSelectionEnabled="True" Margin="4,0,10,0"/>
+                <Button x:Name="CopyBtn4" Grid.Row="4" Grid.Column="2" Tag="4" Click="CopyButton_Click" MinWidth="78" Padding="8,4" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <FontIcon x:Name="CopyIcon4" Glyph="&#xE8C8;" FontSize="12"/>
+                        <TextBlock x:Name="CopyLabel4" Text="复制" FontSize="12"/>
+                    </StackPanel>
+                </Button>
+
+                <!-- 行 5：十进制 8 位 HSV -->
+                <Border Grid.Row="5" Grid.Column="0" Grid.ColumnSpan="3" Height="1" VerticalAlignment="Top" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                <TextBlock Grid.Row="5" Grid.Column="0" Text="十进制 8 位 HSV" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,8,0"/>
+                <TextBlock x:Name="ValueText5" Grid.Row="5" Grid.Column="1" FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" HorizontalAlignment="Right" TextAlignment="Right" IsTextSelectionEnabled="True" Margin="4,0,10,0"/>
+                <Button x:Name="CopyBtn5" Grid.Row="5" Grid.Column="2" Tag="5" Click="CopyButton_Click" MinWidth="78" Padding="8,4" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <FontIcon x:Name="CopyIcon5" Glyph="&#xE8C8;" FontSize="12"/>
+                        <TextBlock x:Name="CopyLabel5" Text="复制" FontSize="12"/>
+                    </StackPanel>
+                </Button>
+
+                <!-- 行 6：十进制 8 位 HSL -->
+                <Border Grid.Row="6" Grid.Column="0" Grid.ColumnSpan="3" Height="1" VerticalAlignment="Top" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+                <TextBlock Grid.Row="6" Grid.Column="0" Text="十进制 8 位 HSL" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}" VerticalAlignment="Center" HorizontalAlignment="Left" Margin="0,0,8,0"/>
+                <TextBlock x:Name="ValueText6" Grid.Row="6" Grid.Column="1" FontFamily="Consolas" FontSize="13" VerticalAlignment="Center" HorizontalAlignment="Right" TextAlignment="Right" IsTextSelectionEnabled="True" Margin="4,0,10,0"/>
+                <Button x:Name="CopyBtn6" Grid.Row="6" Grid.Column="2" Tag="6" Click="CopyButton_Click" MinWidth="78" Padding="8,4" VerticalAlignment="Center">
+                    <StackPanel Orientation="Horizontal" Spacing="4">
+                        <FontIcon x:Name="CopyIcon6" Glyph="&#xE8C8;" FontSize="12"/>
+                        <TextBlock x:Name="CopyLabel6" Text="复制" FontSize="12"/>
+                    </StackPanel>
+                </Button>
+            </Grid>
+        </Border>
+    </Grid>
+</Page>

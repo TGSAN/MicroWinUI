@@ -1,0 +1,178 @@
+<UserControl
+    x:Class="MicroWinUI.AnnotationOverlayControl"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d"
+    d:DesignHeight="400"
+    d:DesignWidth="600">
+
+    <UserControl.Resources>
+        <Style x:Key="AnnotationThumbStyle" TargetType="Thumb">
+            <Setter Property="Width" Value="14"/>
+            <Setter Property="Height" Value="14"/>
+            <Setter Property="RenderTransformOrigin" Value="0.5,0.5"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="Thumb">
+                        <Ellipse Fill="White" Stroke="{ThemeResource SystemControlHighlightAccentBrush}" StrokeThickness="2"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 编辑态透明 TextBox 样式，保留真实光标与 IME 输入（Padding=0 与 Win2D 零偏移对齐） -->
+        <Style x:Key="InlineEditorTextBoxStyle" TargetType="TextBox">
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="BorderThickness" Value="0"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="MinWidth" Value="0"/>
+            <Setter Property="MinHeight" Value="0"/>
+            <Setter Property="AcceptsReturn" Value="True"/>
+            <Setter Property="TextWrapping" Value="Wrap"/>
+            <Setter Property="ScrollViewer.VerticalScrollBarVisibility" Value="Hidden"/>
+            <Setter Property="ScrollViewer.HorizontalScrollBarVisibility" Value="Hidden"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="TextBox">
+                        <ScrollViewer x:Name="ContentElement"
+                                      Background="Transparent"
+                                      BorderThickness="0"
+                                      Padding="{TemplateBinding Padding}"
+                                      HorizontalScrollMode="{TemplateBinding ScrollViewer.HorizontalScrollMode}"
+                                      HorizontalScrollBarVisibility="{TemplateBinding ScrollViewer.HorizontalScrollBarVisibility}"
+                                      VerticalScrollMode="{TemplateBinding ScrollViewer.VerticalScrollMode}"
+                                      VerticalScrollBarVisibility="{TemplateBinding ScrollViewer.VerticalScrollBarVisibility}"
+                                      IsDeferredScrollingEnabled="{TemplateBinding ScrollViewer.IsDeferredScrollingEnabled}"
+                                      AutomationProperties.AccessibilityView="Raw"/>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </UserControl.Resources>
+
+    <Grid x:Name="RootGrid"
+          Background="Transparent"
+          PointerPressed="RootGrid_PointerPressed"
+          PointerMoved="RootGrid_PointerMoved"
+          PointerReleased="RootGrid_PointerReleased"
+          PointerCanceled="RootGrid_PointerReleased"
+          PointerCaptureLost="RootGrid_PointerCaptureLost"
+          PointerExited="RootGrid_PointerExited">
+
+        <Canvas x:Name="HandlesCanvas">
+            <!-- 矩形 / 椭圆控制边框 -->
+            <Rectangle x:Name="SelectionRectOutline"
+                       Stroke="{ThemeResource SystemControlHighlightAccentBrush}"
+                       StrokeThickness="1.5"
+                       StrokeDashArray="4,3"
+                       Fill="Transparent"
+                       Visibility="Collapsed"
+                       IsHitTestVisible="False"/>
+
+            <!-- 8 个标准调整大小把手（矩形与椭圆） -->
+            <Thumb x:Name="ThumbTL" Style="{StaticResource AnnotationThumbStyle}" Tag="TL" Visibility="Collapsed" DragStarted="RectThumb_DragStarted" DragDelta="RectThumb_DragDelta" DragCompleted="RectThumb_DragCompleted" PointerEntered="RectThumb_PointerEntered" PointerExited="Handle_PointerExited"/>
+            <Thumb x:Name="ThumbT"  Style="{StaticResource AnnotationThumbStyle}" Tag="T"  Visibility="Collapsed" DragStarted="RectThumb_DragStarted" DragDelta="RectThumb_DragDelta" DragCompleted="RectThumb_DragCompleted" PointerEntered="RectThumb_PointerEntered" PointerExited="Handle_PointerExited"/>
+            <Thumb x:Name="ThumbTR" Style="{StaticResource AnnotationThumbStyle}" Tag="TR" Visibility="Collapsed" DragStarted="RectThumb_DragStarted" DragDelta="RectThumb_DragDelta" DragCompleted="RectThumb_DragCompleted" PointerEntered="RectThumb_PointerEntered" PointerExited="Handle_PointerExited"/>
+            <Thumb x:Name="ThumbR"  Style="{StaticResource AnnotationThumbStyle}" Tag="R"  Visibility="Collapsed" DragStarted="RectThumb_DragStarted" DragDelta="RectThumb_DragDelta" DragCompleted="RectThumb_DragCompleted" PointerEntered="RectThumb_PointerEntered" PointerExited="Handle_PointerExited"/>
+            <Thumb x:Name="ThumbBR" Style="{StaticResource AnnotationThumbStyle}" Tag="BR" Visibility="Collapsed" DragStarted="RectThumb_DragStarted" DragDelta="RectThumb_DragDelta" DragCompleted="RectThumb_DragCompleted" PointerEntered="RectThumb_PointerEntered" PointerExited="Handle_PointerExited"/>
+            <Thumb x:Name="ThumbB"  Style="{StaticResource AnnotationThumbStyle}" Tag="B"  Visibility="Collapsed" DragStarted="RectThumb_DragStarted" DragDelta="RectThumb_DragDelta" DragCompleted="RectThumb_DragCompleted" PointerEntered="RectThumb_PointerEntered" PointerExited="Handle_PointerExited"/>
+            <Thumb x:Name="ThumbBL" Style="{StaticResource AnnotationThumbStyle}" Tag="BL" Visibility="Collapsed" DragStarted="RectThumb_DragStarted" DragDelta="RectThumb_DragDelta" DragCompleted="RectThumb_DragCompleted" PointerEntered="RectThumb_PointerEntered" PointerExited="Handle_PointerExited"/>
+            <Thumb x:Name="ThumbL"  Style="{StaticResource AnnotationThumbStyle}" Tag="L"  Visibility="Collapsed" DragStarted="RectThumb_DragStarted" DragDelta="RectThumb_DragDelta" DragCompleted="RectThumb_DragCompleted" PointerEntered="RectThumb_PointerEntered" PointerExited="Handle_PointerExited"/>
+
+            <!-- 矩形四个角把手外部的独立弧线形状圆角控制器 -->
+            <Grid x:Name="CornerArcTL" Width="20" Height="20" RenderTransformOrigin="0.5,0.5" Background="Transparent" Tag="TL" Visibility="Collapsed"
+                  PointerPressed="CornerArc_PointerPressed" PointerMoved="CornerArc_PointerMoved" PointerReleased="CornerArc_PointerReleased" PointerCanceled="CornerArc_PointerReleased" PointerCaptureLost="CornerArc_PointerCaptureLost"
+                  PointerEntered="CornerArc_PointerEntered" PointerExited="Handle_PointerExited" ToolTipService.ToolTip="拖动调整圆角大小">
+                <Path Data="M 4,16 A 12,12 0 0 1 16,4" Stroke="White" StrokeThickness="4.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+                <Path Data="M 4,16 A 12,12 0 0 1 16,4" Stroke="{ThemeResource SystemControlHighlightAccentBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+            </Grid>
+            <Grid x:Name="CornerArcTR" Width="20" Height="20" RenderTransformOrigin="0.5,0.5" Background="Transparent" Tag="TR" Visibility="Collapsed"
+                  PointerPressed="CornerArc_PointerPressed" PointerMoved="CornerArc_PointerMoved" PointerReleased="CornerArc_PointerReleased" PointerCanceled="CornerArc_PointerReleased" PointerCaptureLost="CornerArc_PointerCaptureLost"
+                  PointerEntered="CornerArc_PointerEntered" PointerExited="Handle_PointerExited" ToolTipService.ToolTip="拖动调整圆角大小">
+                <Path Data="M 4,4 A 12,12 0 0 1 16,16" Stroke="White" StrokeThickness="4.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+                <Path Data="M 4,4 A 12,12 0 0 1 16,16" Stroke="{ThemeResource SystemControlHighlightAccentBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+            </Grid>
+            <Grid x:Name="CornerArcBR" Width="20" Height="20" RenderTransformOrigin="0.5,0.5" Background="Transparent" Tag="BR" Visibility="Collapsed"
+                  PointerPressed="CornerArc_PointerPressed" PointerMoved="CornerArc_PointerMoved" PointerReleased="CornerArc_PointerReleased" PointerCanceled="CornerArc_PointerReleased" PointerCaptureLost="CornerArc_PointerCaptureLost"
+                  PointerEntered="CornerArc_PointerEntered" PointerExited="Handle_PointerExited" ToolTipService.ToolTip="拖动调整圆角大小">
+                <Path Data="M 16,4 A 12,12 0 0 1 4,16" Stroke="White" StrokeThickness="4.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+                <Path Data="M 16,4 A 12,12 0 0 1 4,16" Stroke="{ThemeResource SystemControlHighlightAccentBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+            </Grid>
+            <Grid x:Name="CornerArcBL" Width="20" Height="20" RenderTransformOrigin="0.5,0.5" Background="Transparent" Tag="BL" Visibility="Collapsed"
+                  PointerPressed="CornerArc_PointerPressed" PointerMoved="CornerArc_PointerMoved" PointerReleased="CornerArc_PointerReleased" PointerCanceled="CornerArc_PointerReleased" PointerCaptureLost="CornerArc_PointerCaptureLost"
+                  PointerEntered="CornerArc_PointerEntered" PointerExited="Handle_PointerExited" ToolTipService.ToolTip="拖动调整圆角大小">
+                <Path Data="M 16,16 A 12,12 0 0 1 4,4" Stroke="White" StrokeThickness="4.5" StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+                <Path Data="M 16,16 A 12,12 0 0 1 4,4" Stroke="{ThemeResource SystemControlHighlightAccentBrush}" StrokeThickness="2.2" StrokeStartLineCap="Round" StrokeEndLineCap="Round" IsHitTestVisible="False"/>
+            </Grid>
+
+            <!-- 箭头和线段的尾部 / 中部弯曲途径点 / 头部拖动手柄 -->
+            <Thumb x:Name="ThumbArrowStart" Style="{StaticResource AnnotationThumbStyle}" Tag="Start" Visibility="Collapsed"
+                   DragStarted="ArrowThumb_DragStarted" DragDelta="ArrowThumb_DragDelta" DragCompleted="ArrowThumb_DragCompleted"
+                   PointerEntered="ArrowThumb_PointerEntered" PointerExited="Handle_PointerExited"
+                   ToolTipService.ToolTip="拖动调整尾部位置（按住 Shift 45° 吸附）"/>
+            <Thumb x:Name="ThumbArrowMid" Style="{StaticResource AnnotationThumbStyle}" Tag="Mid" Visibility="Collapsed"
+                   DragStarted="ArrowThumb_DragStarted" DragDelta="ArrowThumb_DragDelta" DragCompleted="ArrowThumb_DragCompleted"
+                   PointerEntered="ArrowThumb_PointerEntered" PointerExited="Handle_PointerExited"
+                   ToolTipService.ToolTip="拖动调整曲线弯曲度（按住 Shift 恢复直线）"/>
+            <Thumb x:Name="ThumbArrowEnd" Style="{StaticResource AnnotationThumbStyle}" Tag="End" Visibility="Collapsed"
+                   DragStarted="ArrowThumb_DragStarted" DragDelta="ArrowThumb_DragDelta" DragCompleted="ArrowThumb_DragCompleted"
+                   PointerEntered="ArrowThumb_PointerEntered" PointerExited="Handle_PointerExited"
+                   ToolTipService.ToolTip="拖动调整头部位置（按住 Shift 45° 吸附）"/>
+
+            <!-- 文字控制边框（悬停或编辑时显示） -->
+            <Border x:Name="TextControlBorder"
+                    BorderBrush="{ThemeResource SystemControlHighlightAccentBrush}"
+                    BorderThickness="1.5"
+                    Background="Transparent"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False"/>
+
+            <!-- 文字内联编辑框（带真实光标，四周由 TextControlBorder 绘制边框表示文本框大小） -->
+            <TextBox x:Name="InlineTextBox"
+                     Style="{StaticResource InlineEditorTextBoxStyle}"
+                     Visibility="Collapsed"
+                     TextChanged="InlineTextBox_TextChanged"
+                     KeyDown="InlineTextBox_KeyDown"/>
+
+            <!-- 文字四周透明边框移动热区（确保悬停态与编辑态在边框及附近 100% 触发 Move 光标与拖动） -->
+            <Border x:Name="TextMoveEdgeTop" Background="Transparent" Visibility="Collapsed"
+                    PointerEntered="TextMoveEdge_PointerEntered" PointerExited="Handle_PointerExited"
+                    PointerPressed="TextMoveEdge_PointerPressed" PointerMoved="TextMoveEdge_PointerMoved"
+                    PointerReleased="TextMoveEdge_PointerReleased" PointerCanceled="TextMoveEdge_PointerReleased" PointerCaptureLost="TextMoveEdge_PointerCaptureLost"/>
+            <Border x:Name="TextMoveEdgeBottom" Background="Transparent" Visibility="Collapsed"
+                    PointerEntered="TextMoveEdge_PointerEntered" PointerExited="Handle_PointerExited"
+                    PointerPressed="TextMoveEdge_PointerPressed" PointerMoved="TextMoveEdge_PointerMoved"
+                    PointerReleased="TextMoveEdge_PointerReleased" PointerCanceled="TextMoveEdge_PointerReleased" PointerCaptureLost="TextMoveEdge_PointerCaptureLost"/>
+            <Border x:Name="TextMoveEdgeLeft" Background="Transparent" Visibility="Collapsed"
+                    PointerEntered="TextMoveEdge_PointerEntered" PointerExited="Handle_PointerExited"
+                    PointerPressed="TextMoveEdge_PointerPressed" PointerMoved="TextMoveEdge_PointerMoved"
+                    PointerReleased="TextMoveEdge_PointerReleased" PointerCanceled="TextMoveEdge_PointerReleased" PointerCaptureLost="TextMoveEdge_PointerCaptureLost"/>
+            <Border x:Name="TextMoveEdgeRight" Background="Transparent" Visibility="Collapsed"
+                    PointerEntered="TextMoveEdge_PointerEntered" PointerExited="Handle_PointerExited"
+                    PointerPressed="TextMoveEdge_PointerPressed" PointerMoved="TextMoveEdge_PointerMoved"
+                    PointerReleased="TextMoveEdge_PointerReleased" PointerCanceled="TextMoveEdge_PointerReleased" PointerCaptureLost="TextMoveEdge_PointerCaptureLost"/>
+
+            <!-- 文字右下角字号调整把手 -->
+            <Thumb x:Name="ThumbTextResize"
+                   Style="{StaticResource AnnotationThumbStyle}"
+                   Visibility="Collapsed"
+                   DragStarted="TextResizeThumb_DragStarted"
+                   DragDelta="TextResizeThumb_DragDelta"
+                   DragCompleted="TextResizeThumb_DragCompleted"
+                   PointerEntered="TextResizeThumb_PointerEntered"
+                   PointerExited="Handle_PointerExited"/>
+
+            <!-- 拖动圆角或字号时的微型浮动数值提示 -->
+            <Border x:Name="DragBadgeBorder"
+                    Background="#CC1A1A1A"
+                    CornerRadius="4"
+                    Padding="6,2"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False">
+                <TextBlock x:Name="DragBadgeText" Foreground="White" FontSize="11" FontFamily="Consolas"/>
+            </Border>
+        </Canvas>
+    </Grid>
+</UserControl>

@@ -32,6 +32,26 @@ namespace MicroWinUI.Rendering
         private int _liveMaskH;
         private bool _hasLiveHighlighterMask;
 
+        // 可复用的干墨水/矢量标注 GPU 合成缓冲（静态底图缓存 + 矢量局部脏区合成，消除拖拽缩放时全图重绘）
+        private CanvasRenderTarget _dryOutputRt;
+        private CanvasRenderTarget _dryStaticBaseRt;
+        private CanvasRenderTarget _dryPingPongRt;
+        private CanvasRenderTarget _dryScratchBgra;
+        private int _dryCacheW;
+        private int _dryCacheH;
+
+        private CanvasBitmap _cachedStaticBaseSource;
+        private long _cachedStaticStrokeVersion = long.MinValue;
+        private float _cachedStaticGain = float.NaN;
+        private double _cachedStaticInkW = double.NaN;
+        private double _cachedStaticInkH = double.NaN;
+        private long _dryStaticBaseStamp = 0;
+
+        private bool _dryOutputInitialized = false;
+        private CanvasBitmap _dryOutputStaticRef = null;
+        private long _dryOutputStaticStamp = -1;
+        private Rect? _lastVectorDirtyRect = null;
+
         private bool _disposed;
 
         public CanvasDevice Device => _device;
@@ -233,8 +253,8 @@ namespace MicroWinUI.Rendering
         }
 
         /// <summary>
-        /// 纯 GPU 干墨水合成（零 CPU 像素回读/上传）。
-        /// 同时精确支持普通笔迹（Source-Over + SDR 白点增益）与荧光笔（线性 Multiply，保留 HDR > 1.0 亮度）。
+        /// 纯 GPU 干墨水与矢量标注合成（零 CPU 像素回读/上传）。
+        /// 同时精确支持普通笔迹（Source-Over + SDR 白点增益）、荧光笔（线性 Multiply，保留 HDR > 1.0 亮度）及矢量标注。
         /// 返回的 CanvasRenderTarget 由调用方负责托管与释放。
         /// </summary>
         public static CanvasRenderTarget CompositeDryInkOnGpu(
@@ -244,6 +264,377 @@ namespace MicroWinUI.Rendering
             double inkCanvasWidth,
             double inkCanvasHeight,
             float inkWhiteGain)
+        {
+            return CompositeDryInkOnGpu(device, baseBitmap, strokes, inkCanvasWidth, inkCanvasHeight, inkWhiteGain, null, null);
+        }
+
+        /// <summary>
+        /// 复用渲染器内部显存缓冲执行纯 GPU 干墨水与矢量标注合成（静态底图缓存 + 矢量局部脏区合成）。
+        /// 返回的纹理所有权归 Win2DImageRenderer 所有，调用方不得 Dispose（传入 SetPreviewGpuBitmap 时设 takeOwnership: false）。
+        /// </summary>
+        public CanvasBitmap CompositeDryInkOnGpuCached(
+            CanvasBitmap baseBitmap,
+            IReadOnlyList<InkStroke> strokes,
+            double inkCanvasWidth,
+            double inkCanvasHeight,
+            float inkWhiteGain,
+            IReadOnlyList<VectorAnnotation> annotations = null,
+            Guid? editingTextId = null,
+            long strokesVersion = -1)
+        {
+            if (_disposed || baseBitmap == null) return baseBitmap;
+
+            int width = (int)baseBitmap.SizeInPixels.Width;
+            int height = (int)baseBitmap.SizeInPixels.Height;
+
+            bool hasStrokes = strokes != null && strokes.Count > 0;
+            bool hasVisibleAnnotations = HasVisibleAnnotations(annotations, editingTextId);
+            if (!hasStrokes && !hasVisibleAnnotations)
+            {
+                _dryOutputInitialized = false;
+                _dryOutputStaticRef = null;
+                _lastVectorDirtyRect = null;
+                return baseBitmap;
+            }
+
+            EnsureDryCacheTargets(width, height);
+
+            // 1. 解析或更新静态底图缓存（baseBitmap + 干墨水笔迹）
+            CanvasBitmap staticSource;
+            if (!hasStrokes)
+            {
+                if (!ReferenceEquals(_cachedStaticBaseSource, baseBitmap))
+                {
+                    _cachedStaticBaseSource = baseBitmap;
+                    _dryStaticBaseStamp++;
+                }
+                staticSource = baseBitmap;
+            }
+            else
+            {
+                bool canReuseStatic =
+                    strokesVersion >= 0 &&
+                    _dryStaticBaseRt != null &&
+                    ReferenceEquals(_cachedStaticBaseSource, baseBitmap) &&
+                    _cachedStaticStrokeVersion == strokesVersion &&
+                    Math.Abs(_cachedStaticGain - inkWhiteGain) < 1e-4f &&
+                    Math.Abs(_cachedStaticInkW - inkCanvasWidth) < 0.01 &&
+                    Math.Abs(_cachedStaticInkH - inkCanvasHeight) < 0.01;
+
+                if (!canReuseStatic)
+                {
+                    if (_dryStaticBaseRt == null)
+                    {
+                        _dryStaticBaseRt = new CanvasRenderTarget(
+                            _device, width, height, 96.0f,
+                            DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied);
+                    }
+
+                    CompositeDryInkCore(
+                        _device,
+                        baseBitmap,
+                        strokes,
+                        inkCanvasWidth,
+                        inkCanvasHeight,
+                        inkWhiteGain,
+                        annotations: null,
+                        editingTextId: null,
+                        ref _dryStaticBaseRt,
+                        ref _dryPingPongRt,
+                        _dryScratchBgra,
+                        disposeIntermediatesOnFailure: false);
+
+                    _cachedStaticBaseSource = baseBitmap;
+                    _cachedStaticStrokeVersion = strokesVersion;
+                    _cachedStaticGain = inkWhiteGain;
+                    _cachedStaticInkW = inkCanvasWidth;
+                    _cachedStaticInkH = inkCanvasHeight;
+                    _dryStaticBaseStamp++;
+                    _dryOutputInitialized = false;
+                    _lastVectorDirtyRect = null;
+                }
+
+                staticSource = _dryStaticBaseRt;
+            }
+
+            // 2. 只有干笔迹无可见矢量标注时直接返回静态层
+            if (!hasVisibleAnnotations)
+            {
+                _dryOutputInitialized = false;
+                _dryOutputStaticRef = null;
+                _lastVectorDirtyRect = null;
+                return staticSource;
+            }
+
+            // 3. 合成矢量标注：静态层未变且脏区面积 < 65% 时走极速局部脏区合成
+            float[] penLut = Math.Abs(inkWhiteGain - 1.0f) < 1e-4f
+                ? SrgbToLinearLut
+                : BuildSrgbToLinearLut(inkWhiteGain);
+
+            Rect? curVecBounds = ComputeVisibleAnnotationsDirtyRect(annotations, editingTextId, width, height);
+            bool canIncremental =
+                _dryOutputInitialized &&
+                ReferenceEquals(_dryOutputStaticRef, staticSource) &&
+                _dryOutputStaticStamp == _dryStaticBaseStamp;
+
+            if (canIncremental)
+            {
+                Rect? merged = UnionRect(_lastVectorDirtyRect, curVecBounds);
+                if (!merged.HasValue)
+                    return _dryOutputRt;
+
+                Rect dirty = ClampAndSnapRect(merged.Value, width, height);
+                if (dirty.Width > 0 && dirty.Height > 0 && (dirty.Width * dirty.Height) < (width * height * 0.65))
+                {
+                    using (var dsOut = _dryOutputRt.CreateDrawingSession())
+                    {
+                        dsOut.DrawImage(staticSource, dirty, dirty);
+                    }
+
+                    if (curVecBounds.HasValue)
+                    {
+                        using (var dsVec = _dryScratchBgra.CreateDrawingSession())
+                        {
+                            dsVec.Blend = CanvasBlend.Copy;
+                            dsVec.FillRectangle(dirty, Colors.Transparent);
+                            dsVec.Blend = CanvasBlend.SourceOver;
+                            dsVec.Transform = Matrix3x2.Identity;
+                            using (dsVec.CreateLayer(1.0f, dirty))
+                            {
+                                VectorAnnotationRenderer.DrawAnnotations(dsVec, annotations, editingTextId);
+                            }
+                        }
+
+                        using (var crop = new CropEffect { Source = _dryScratchBgra, SourceRectangle = dirty })
+                        using (var unpremul = new UnPremultiplyEffect { Source = crop })
+                        using (var table = new TableTransferEffect
+                        {
+                            Source = unpremul,
+                            RedTable = penLut,
+                            GreenTable = penLut,
+                            BlueTable = penLut,
+                            ClampOutput = false,
+                            BufferPrecision = CanvasBufferPrecision.Precision16Float
+                        })
+                        using (var premul = new PremultiplyEffect { Source = table })
+                        using (var dsOut = _dryOutputRt.CreateDrawingSession())
+                        {
+                            dsOut.DrawImage(premul, dirty, dirty);
+                        }
+                    }
+
+                    _lastVectorDirtyRect = curVecBounds;
+                    return _dryOutputRt;
+                }
+            }
+
+            // 全图回退路径（首次、静态层变更或脏区面积 >= 65%）
+            using (var dsOut = _dryOutputRt.CreateDrawingSession())
+            {
+                dsOut.Clear(Colors.Transparent);
+                dsOut.DrawImage(staticSource);
+            }
+
+            using (var dsVec = _dryScratchBgra.CreateDrawingSession())
+            {
+                dsVec.Clear(Colors.Transparent);
+                dsVec.Transform = Matrix3x2.Identity;
+                VectorAnnotationRenderer.DrawAnnotations(dsVec, annotations, editingTextId);
+            }
+
+            using (var unpremul = new UnPremultiplyEffect { Source = _dryScratchBgra })
+            using (var table = new TableTransferEffect
+            {
+                Source = unpremul,
+                RedTable = penLut,
+                GreenTable = penLut,
+                BlueTable = penLut,
+                ClampOutput = false,
+                BufferPrecision = CanvasBufferPrecision.Precision16Float
+            })
+            using (var premul = new PremultiplyEffect { Source = table })
+            using (var dsOut = _dryOutputRt.CreateDrawingSession())
+            {
+                dsOut.DrawImage(premul);
+            }
+
+            _dryOutputInitialized = true;
+            _dryOutputStaticRef = staticSource;
+            _dryOutputStaticStamp = _dryStaticBaseStamp;
+            _lastVectorDirtyRect = curVecBounds;
+            return _dryOutputRt;
+        }
+
+        /// <summary>
+        /// 使干墨水/矢量缓存失效（在底图原地变更、重置文档等场景调用）
+        /// </summary>
+        public void InvalidateDryCache()
+        {
+            _dryOutputInitialized = false;
+            _dryOutputStaticRef = null;
+            _lastVectorDirtyRect = null;
+            _cachedStaticBaseSource = null;
+            _cachedStaticStrokeVersion = long.MinValue;
+            _dryStaticBaseStamp++;
+        }
+
+        private static Rect? ComputeVisibleAnnotationsDirtyRect(
+            IReadOnlyList<VectorAnnotation> annotations,
+            Guid? editingTextId,
+            int width,
+            int height)
+        {
+            if (annotations == null || annotations.Count == 0)
+                return null;
+
+            Rect? union = null;
+            for (int i = 0; i < annotations.Count; i++)
+            {
+                var item = annotations[i];
+                if (item == null) continue;
+
+                if (editingTextId.HasValue && item.Id == editingTextId.Value)
+                {
+                    if (!(item.Kind == AnnotationKind.Text &&
+                          item.HasTextOutline &&
+                          item.TextOutlineThickness > 0.05f &&
+                          !string.IsNullOrEmpty(item.Text)))
+                    {
+                        continue;
+                    }
+                }
+
+                Rect b = item.GetBounds();
+                double pad;
+                switch (item.Kind)
+                {
+                    case AnnotationKind.Rectangle:
+                    case AnnotationKind.Ellipse:
+                        pad = item.StrokeThickness + 10.0;
+                        break;
+                    case AnnotationKind.Arrow:
+                        pad = Math.Max(item.StrokeThickness * 6.0, 56.0);
+                        break;
+                    case AnnotationKind.Text:
+                        pad = Math.Max(item.FontSize * 0.75, item.TextOutlineThickness * 4.0) + 28.0;
+                        break;
+                    default:
+                        pad = 16.0;
+                        break;
+                }
+
+                var expanded = new Rect(
+                    b.Left - pad,
+                    b.Top - pad,
+                    b.Width + pad * 2.0,
+                    b.Height + pad * 2.0);
+                union = UnionRect(union, expanded);
+            }
+
+            if (!union.HasValue)
+                return null;
+
+            Rect clamped = ClampAndSnapRect(union.Value, width, height);
+            return (clamped.Width > 0 && clamped.Height > 0) ? clamped : (Rect?)null;
+        }
+
+        private static Rect? UnionRect(Rect? a, Rect? b)
+        {
+            if (!a.HasValue) return b;
+            if (!b.HasValue) return a;
+            double left = Math.Min(a.Value.Left, b.Value.Left);
+            double top = Math.Min(a.Value.Top, b.Value.Top);
+            double right = Math.Max(a.Value.Right, b.Value.Right);
+            double bottom = Math.Max(a.Value.Bottom, b.Value.Bottom);
+            return new Rect(left, top, Math.Max(0.0, right - left), Math.Max(0.0, bottom - top));
+        }
+
+        private static Rect ClampAndSnapRect(Rect rect, int width, int height)
+        {
+            double left = Math.Max(0.0, Math.Floor(rect.Left));
+            double top = Math.Max(0.0, Math.Floor(rect.Top));
+            double right = Math.Min(width, Math.Ceiling(rect.Right));
+            double bottom = Math.Min(height, Math.Ceiling(rect.Bottom));
+            if (right <= left || bottom <= top)
+                return new Rect(0, 0, 0, 0);
+            return new Rect(left, top, right - left, bottom - top);
+        }
+
+        private void EnsureDryCacheTargets(int width, int height)
+        {
+            if (_dryOutputRt != null && _dryScratchBgra != null && _dryCacheW == width && _dryCacheH == height)
+                return;
+
+            DisposeDryCacheTargets();
+            _dryOutputRt = new CanvasRenderTarget(
+                _device, width, height, 96.0f,
+                DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied);
+            _dryScratchBgra = new CanvasRenderTarget(
+                _device, width, height, 96.0f,
+                DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied);
+            _dryCacheW = width;
+            _dryCacheH = height;
+        }
+
+        private void DisposeDryCacheTargets()
+        {
+            _dryOutputRt?.Dispose();
+            _dryOutputRt = null;
+            _dryStaticBaseRt?.Dispose();
+            _dryStaticBaseRt = null;
+            _dryPingPongRt?.Dispose();
+            _dryPingPongRt = null;
+            _dryScratchBgra?.Dispose();
+            _dryScratchBgra = null;
+            _dryCacheW = 0;
+            _dryCacheH = 0;
+
+            _cachedStaticBaseSource = null;
+            _cachedStaticStrokeVersion = long.MinValue;
+            _cachedStaticGain = float.NaN;
+            _cachedStaticInkW = double.NaN;
+            _cachedStaticInkH = double.NaN;
+            _dryOutputInitialized = false;
+            _dryOutputStaticRef = null;
+            _dryOutputStaticStamp = -1;
+            _lastVectorDirtyRect = null;
+        }
+
+        public static bool HasVisibleAnnotations(IReadOnlyList<VectorAnnotation> annotations, Guid? editingTextId = null)
+        {
+            if (annotations == null) return false;
+            for (int i = 0; i < annotations.Count; i++)
+            {
+                var a = annotations[i];
+                if (a == null) continue;
+                if (editingTextId.HasValue && a.Id == editingTextId.Value)
+                {
+                    if (a.Kind == AnnotationKind.Text &&
+                        a.HasTextOutline &&
+                        a.TextOutlineThickness > 0.05f &&
+                        !string.IsNullOrEmpty(a.Text))
+                    {
+                        return true;
+                    }
+                    continue;
+                }
+                return true;
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 纯 GPU 干墨水与矢量标注合成（支持编辑态文字实时描边渲染）。
+        /// </summary>
+        public static CanvasRenderTarget CompositeDryInkOnGpu(
+            CanvasDevice device,
+            CanvasBitmap baseBitmap,
+            IReadOnlyList<InkStroke> strokes,
+            double inkCanvasWidth,
+            double inkCanvasHeight,
+            float inkWhiteGain,
+            IReadOnlyList<VectorAnnotation> annotations,
+            Guid? excludeAnnotationId = null)
         {
             if (device == null) throw new ArgumentNullException(nameof(device));
             if (baseBitmap == null) throw new ArgumentNullException(nameof(baseBitmap));
@@ -255,138 +646,224 @@ namespace MicroWinUI.Rendering
                 device, width, height, 96.0f,
                 DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied);
 
-            using (var ds = curRt.CreateDrawingSession())
-            {
-                ds.Clear(Colors.Transparent);
-                ds.DrawImage(baseBitmap);
-            }
+            bool hasStrokes = strokes != null && strokes.Count > 0;
+            bool hasVisibleAnnotations = HasVisibleAnnotations(annotations, excludeAnnotationId);
 
-            if (strokes == null || strokes.Count == 0)
+            if (!hasStrokes && !hasVisibleAnnotations)
+            {
+                using (var ds = curRt.CreateDrawingSession())
+                {
+                    ds.Clear(Colors.Transparent);
+                    ds.DrawImage(baseBitmap);
+                }
                 return curRt;
-
-            Matrix3x2 transform = Matrix3x2.Identity;
-            if (inkCanvasWidth > 0 && inkCanvasHeight > 0)
-            {
-                float sx = (float)(width / inkCanvasWidth);
-                float sy = (float)(height / inkCanvasHeight);
-                if (!float.IsNaN(sx) && !float.IsNaN(sy) && !float.IsInfinity(sx) && !float.IsInfinity(sy))
-                    transform = Matrix3x2.CreateScale(sx, sy);
             }
 
-            float[] penLut = Math.Abs(inkWhiteGain - 1.0f) < 1e-4f
-                ? SrgbToLinearLut
-                : BuildSrgbToLinearLut(inkWhiteGain);
-
-            CanvasRenderTarget scratchBgra = new CanvasRenderTarget(
+            var scratchBgra = new CanvasRenderTarget(
                 device, width, height, 96.0f,
                 DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied);
             CanvasRenderTarget pingPongRt = null;
 
             try
             {
-                var batch = new List<InkStroke>();
-                int index = 0;
+                return CompositeDryInkCore(
+                    device,
+                    baseBitmap,
+                    strokes,
+                    inkCanvasWidth,
+                    inkCanvasHeight,
+                    inkWhiteGain,
+                    annotations,
+                    excludeAnnotationId,
+                    ref curRt,
+                    ref pingPongRt,
+                    scratchBgra,
+                    disposeIntermediatesOnFailure: true);
+            }
+            finally
+            {
+                scratchBgra.Dispose();
+                pingPongRt?.Dispose();
+            }
+        }
 
-                while (index < strokes.Count)
+        private static CanvasRenderTarget CompositeDryInkCore(
+            CanvasDevice device,
+            CanvasBitmap baseBitmap,
+            IReadOnlyList<InkStroke> strokes,
+            double inkCanvasWidth,
+            double inkCanvasHeight,
+            float inkWhiteGain,
+            IReadOnlyList<VectorAnnotation> annotations,
+            Guid? editingTextId,
+            ref CanvasRenderTarget curRt,
+            ref CanvasRenderTarget pingPongRt,
+            CanvasRenderTarget scratchBgra,
+            bool disposeIntermediatesOnFailure)
+        {
+            int width = (int)baseBitmap.SizeInPixels.Width;
+            int height = (int)baseBitmap.SizeInPixels.Height;
+
+            try
+            {
+                using (var ds = curRt.CreateDrawingSession())
                 {
-                    var first = strokes[index];
-                    bool isHighlighter = first.DrawingAttributes.DrawAsHighlighter;
-                    Color hlColor = first.DrawingAttributes.Color;
-                    batch.Clear();
+                    ds.Clear(Colors.Transparent);
+                    ds.DrawImage(baseBitmap);
+                }
 
-                    if (isHighlighter)
+                bool hasStrokes = strokes != null && strokes.Count > 0;
+                bool hasVisibleAnnotations = HasVisibleAnnotations(annotations, editingTextId);
+
+                if (!hasStrokes && !hasVisibleAnnotations)
+                    return curRt;
+
+                Matrix3x2 transform = Matrix3x2.Identity;
+                if (inkCanvasWidth > 0 && inkCanvasHeight > 0)
+                {
+                    float sx = (float)(width / inkCanvasWidth);
+                    float sy = (float)(height / inkCanvasHeight);
+                    if (!float.IsNaN(sx) && !float.IsNaN(sy) && !float.IsInfinity(sx) && !float.IsInfinity(sy))
+                        transform = Matrix3x2.CreateScale(sx, sy);
+                }
+
+                float[] penLut = Math.Abs(inkWhiteGain - 1.0f) < 1e-4f
+                    ? SrgbToLinearLut
+                    : BuildSrgbToLinearLut(inkWhiteGain);
+
+                if (hasStrokes)
+                {
+                    var batch = new List<InkStroke>();
+                    int index = 0;
+
+                    while (index < strokes.Count)
                     {
-                        while (index < strokes.Count &&
-                               strokes[index].DrawingAttributes.DrawAsHighlighter &&
-                               strokes[index].DrawingAttributes.Color.R == hlColor.R &&
-                               strokes[index].DrawingAttributes.Color.G == hlColor.G &&
-                               strokes[index].DrawingAttributes.Color.B == hlColor.B)
-                        {
-                            var clone = strokes[index].Clone();
-                            var attr = clone.DrawingAttributes;
-                            attr.DrawAsHighlighter = false;
-                            attr.Color = Color.FromArgb(255, attr.Color.R, attr.Color.G, attr.Color.B);
-                            clone.DrawingAttributes = attr;
-                            batch.Add(clone);
-                            index++;
-                        }
+                        var first = strokes[index];
+                        bool isHighlighter = first.DrawingAttributes.DrawAsHighlighter;
+                        Color hlColor = first.DrawingAttributes.Color;
+                        batch.Clear();
 
-                        using (var dsMask = scratchBgra.CreateDrawingSession())
+                        if (isHighlighter)
                         {
-                            dsMask.Clear(Colors.Transparent);
-                            dsMask.Transform = transform;
-                            dsMask.DrawInk(batch);
-                        }
-
-                        if (pingPongRt == null)
-                        {
-                            pingPongRt = new CanvasRenderTarget(
-                                device, width, height, 96.0f,
-                                DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied);
-                        }
-
-                        var hlDisposables = new List<IDisposable>();
-                        try
-                        {
-                            ICanvasImage linearFilter = BuildLinearHighlighterFilterEffect(scratchBgra, hlDisposables);
-                            var mul = new ArithmeticCompositeEffect
+                            while (index < strokes.Count &&
+                                   strokes[index].DrawingAttributes.DrawAsHighlighter &&
+                                   strokes[index].DrawingAttributes.Color.R == hlColor.R &&
+                                   strokes[index].DrawingAttributes.Color.G == hlColor.G &&
+                                   strokes[index].DrawingAttributes.Color.B == hlColor.B)
                             {
-                                Source1 = curRt,
-                                Source2 = linearFilter,
-                                MultiplyAmount = 1.0f,
-                                Source1Amount = 0.0f,
-                                Source2Amount = 0.0f,
-                                Offset = 0.0f,
+                                var clone = strokes[index].Clone();
+                                var attr = clone.DrawingAttributes;
+                                attr.DrawAsHighlighter = false;
+                                attr.Color = Color.FromArgb(255, attr.Color.R, attr.Color.G, attr.Color.B);
+                                clone.DrawingAttributes = attr;
+                                batch.Add(clone);
+                                index++;
+                            }
+
+                            using (var dsMask = scratchBgra.CreateDrawingSession())
+                            {
+                                dsMask.Clear(Colors.Transparent);
+                                dsMask.Transform = transform;
+                                dsMask.DrawInk(batch);
+                            }
+
+                            if (pingPongRt == null)
+                            {
+                                pingPongRt = new CanvasRenderTarget(
+                                    device, width, height, 96.0f,
+                                    DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied);
+                            }
+
+                            var hlDisposables = new List<IDisposable>();
+                            try
+                            {
+                                ICanvasImage linearFilter = BuildLinearHighlighterFilterEffect(scratchBgra, hlDisposables);
+                                var mul = new ArithmeticCompositeEffect
+                                {
+                                    Source1 = curRt,
+                                    Source2 = linearFilter,
+                                    MultiplyAmount = 1.0f,
+                                    Source1Amount = 0.0f,
+                                    Source2Amount = 0.0f,
+                                    Offset = 0.0f,
+                                    ClampOutput = false,
+                                    BufferPrecision = CanvasBufferPrecision.Precision16Float
+                                };
+                                hlDisposables.Add(mul);
+
+                                using (var dsNext = pingPongRt.CreateDrawingSession())
+                                {
+                                    dsNext.Clear(Colors.Transparent);
+                                    dsNext.DrawImage(mul);
+                                }
+                            }
+                            finally
+                            {
+                                for (int d = hlDisposables.Count - 1; d >= 0; d--) hlDisposables[d].Dispose();
+                            }
+
+                            var tmp = curRt;
+                            curRt = pingPongRt;
+                            pingPongRt = tmp;
+                        }
+                        else
+                        {
+                            while (index < strokes.Count && !strokes[index].DrawingAttributes.DrawAsHighlighter)
+                            {
+                                batch.Add(strokes[index]);
+                                index++;
+                            }
+
+                            using (var dsInk = scratchBgra.CreateDrawingSession())
+                            {
+                                dsInk.Clear(Colors.Transparent);
+                                dsInk.Transform = transform;
+                                dsInk.DrawInk(batch);
+                            }
+
+                            using (var unpremul = new UnPremultiplyEffect { Source = scratchBgra })
+                            using (var table = new TableTransferEffect
+                            {
+                                Source = unpremul,
+                                RedTable = penLut,
+                                GreenTable = penLut,
+                                BlueTable = penLut,
                                 ClampOutput = false,
                                 BufferPrecision = CanvasBufferPrecision.Precision16Float
-                            };
-                            hlDisposables.Add(mul);
-
-                            using (var dsNext = pingPongRt.CreateDrawingSession())
+                            })
+                            using (var premul = new PremultiplyEffect { Source = table })
+                            using (var dsOut = curRt.CreateDrawingSession())
                             {
-                                dsNext.Clear(Colors.Transparent);
-                                dsNext.DrawImage(mul);
+                                dsOut.DrawImage(premul);
                             }
                         }
-                        finally
-                        {
-                            for (int d = hlDisposables.Count - 1; d >= 0; d--) hlDisposables[d].Dispose();
-                        }
-
-                        var tmp = curRt;
-                        curRt = pingPongRt;
-                        pingPongRt = tmp;
                     }
-                    else
+                }
+
+                // 在纯 GPU 上叠加矢量标注（矩形 / 椭圆 / 文字及编辑态外描边 / 箭头与线段）
+                if (hasVisibleAnnotations)
+                {
+                    using (var dsVec = scratchBgra.CreateDrawingSession())
                     {
-                        while (index < strokes.Count && !strokes[index].DrawingAttributes.DrawAsHighlighter)
-                        {
-                            batch.Add(strokes[index]);
-                            index++;
-                        }
+                        dsVec.Clear(Colors.Transparent);
+                        dsVec.Transform = Matrix3x2.Identity;
+                        VectorAnnotationRenderer.DrawAnnotations(dsVec, annotations, editingTextId);
+                    }
 
-                        using (var dsInk = scratchBgra.CreateDrawingSession())
-                        {
-                            dsInk.Clear(Colors.Transparent);
-                            dsInk.Transform = transform;
-                            dsInk.DrawInk(batch);
-                        }
-
-                        using (var unpremul = new UnPremultiplyEffect { Source = scratchBgra })
-                        using (var table = new TableTransferEffect
-                        {
-                            Source = unpremul,
-                            RedTable = penLut,
-                            GreenTable = penLut,
-                            BlueTable = penLut,
-                            ClampOutput = false,
-                            BufferPrecision = CanvasBufferPrecision.Precision16Float
-                        })
-                        using (var premul = new PremultiplyEffect { Source = table })
-                        using (var dsOut = curRt.CreateDrawingSession())
-                        {
-                            dsOut.DrawImage(premul);
-                        }
+                    using (var unpremul = new UnPremultiplyEffect { Source = scratchBgra })
+                    using (var table = new TableTransferEffect
+                    {
+                        Source = unpremul,
+                        RedTable = penLut,
+                        GreenTable = penLut,
+                        BlueTable = penLut,
+                        ClampOutput = false,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    })
+                    using (var premul = new PremultiplyEffect { Source = table })
+                    using (var dsOut = curRt.CreateDrawingSession())
+                    {
+                        dsOut.DrawImage(premul);
                     }
                 }
 
@@ -394,13 +871,12 @@ namespace MicroWinUI.Rendering
             }
             catch
             {
-                curRt.Dispose();
+                if (disposeIntermediatesOnFailure)
+                {
+                    curRt?.Dispose();
+                    curRt = null;
+                }
                 throw;
-            }
-            finally
-            {
-                scratchBgra.Dispose();
-                pingPongRt?.Dispose();
             }
         }
 
@@ -415,6 +891,7 @@ namespace MicroWinUI.Rendering
             }
             _swapChain?.Dispose();
             _swapChain = null;
+            DisposeDryCacheTargets();
             _liveMaskRt?.Dispose();
             _liveMaskRt = null;
             _liveMaskW = 0;
@@ -714,6 +1191,7 @@ namespace MicroWinUI.Rendering
         {
             if (_disposed) return;
             _disposed = true;
+            DisposeDryCacheTargets();
             _liveMaskRt?.Dispose();
             _liveMaskRt = null;
             _swapChain?.Dispose();

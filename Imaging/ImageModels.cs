@@ -562,6 +562,8 @@ namespace MicroWinUI.Imaging
         /// </summary>
         public CanvasBitmap PreviewGpuBitmap { get; private set; }
 
+        private bool _ownsPreviewGpuBitmap = true;
+
         /// <summary>
         /// 当前应显示在画布上的 GPU 纹理（有笔迹合成预览时优先使用 PreviewGpuBitmap）
         /// </summary>
@@ -597,8 +599,9 @@ namespace MicroWinUI.Imaging
             PixelHeight = height;
 
             // 原图像素变动时清理旧预览合成纹理
-            PreviewGpuBitmap?.Dispose();
+            if (_ownsPreviewGpuBitmap) PreviewGpuBitmap?.Dispose();
             PreviewGpuBitmap = null;
+            _ownsPreviewGpuBitmap = true;
 
             RecalculateLuminanceStats();
 
@@ -704,14 +707,20 @@ namespace MicroWinUI.Imaging
         }
 
         /// <summary>
-        /// 直接接管 GPU 合成产生的预览纹理所有权（零 CPU 回读/上传开销）；传入 null 表示恢复显示原图 WorkingGpuBitmap
+        /// 设置预览纹理；takeOwnership=true 时由文档接管并在替换/释放时 Dispose，false 时由调用方（如渲染器缓存）负责生命周期
         /// </summary>
-        public void SetPreviewGpuBitmap(CanvasBitmap gpuBitmap)
+        public void SetPreviewGpuBitmap(CanvasBitmap gpuBitmap, bool takeOwnership = true)
         {
             var oldPreview = PreviewGpuBitmap;
-            if (ReferenceEquals(oldPreview, gpuBitmap)) return;
+            bool oldOwned = _ownsPreviewGpuBitmap;
+            if (ReferenceEquals(oldPreview, gpuBitmap))
+            {
+                _ownsPreviewGpuBitmap = takeOwnership;
+                return;
+            }
             PreviewGpuBitmap = gpuBitmap;
-            oldPreview?.Dispose();
+            _ownsPreviewGpuBitmap = takeOwnership;
+            if (oldOwned) oldPreview?.Dispose();
         }
 
         /// <summary>
@@ -744,8 +753,9 @@ namespace MicroWinUI.Imaging
         {
             if (_disposed) return;
             _disposed = true;
-            PreviewGpuBitmap?.Dispose();
+            if (_ownsPreviewGpuBitmap) PreviewGpuBitmap?.Dispose();
             PreviewGpuBitmap = null;
+            _ownsPreviewGpuBitmap = true;
             WorkingGpuBitmap?.Dispose();
             WorkingGpuBitmap = null;
         }
