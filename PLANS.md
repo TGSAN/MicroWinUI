@@ -228,3 +228,7 @@
    - 顶部颜色预览拆分为左右等宽双栏：左栏 `HDR 颜色`（FP16 真实 HDR 渲染）、右栏 `SDR 颜色`（BGRA8 纯 SDR 渲染，随下方单选框模式即时改变颜色），下方新增“系统 SDR 亮度 / 80 尼特峰值”单选框并与主窗口取色模式双向联动。
 4. **自测扩充（[Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs)）**：新增 `14H`（双峰值模式数值精度与 `Tab` 轮换）与 `14I`（左右 HDR/SDR 双预览块 GPU 离线渲染及半透明棋盘格定量校验）。
 5. **修复详情窗弹出崩溃（[ColorDetailPage.xaml](file:///e:/source/MicroWinUIScreenshots/ColorDetailPage.xaml)、[ColorDetailPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/ColorDetailPage.xaml.cs)、[ColorPickerOverlay.xaml.cs](file:///e:/source/MicroWinUIScreenshots/ColorPickerOverlay.xaml.cs)）**：移除 `SystemSdrPeakRadio` 的 `IsChecked="True"`（避免 `InitializeComponent` 阶段同步触发 `PeakModeRadio_Checked` 访问尚未实例化的 `Fixed80NitsPeakRadio` 抛出 `NullReferenceException`），并在构造期间加 `_isSyncingPeakModeUi` 锁、补齐事件与色块面板判空及异常保护。
+6. **状态栏与无抢焦拖拽更新优化（[ColorDetailWindow.cs](file:///e:/source/MicroWinUIScreenshots/ColorDetailWindow.cs)、[MainPage.xaml](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml)、[MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)）**：
+   - 移除取色快捷键（`Tab` / `C` / `Ctrl+C`）对左下角 `ImageStatusText.Text` 的覆写，保持显示图像格式与色彩信息。
+   - `ColorDetailWindow` 重写 `CreateParams` 添加 `WS_EX_NOACTIVATE | WS_EX_TOPMOST`，新增 `ShowNoActivate` / `EnsureTopMostNoActivate`（`SetWindowPos(..., SWP_NOACTIVATE)`）替换 `BringToFront()`，确保弹出与更新不抢占主窗口焦点。
+   - `ColorPickerHitLayer` 捕获左键按下拖拽状态 `_isColorPickerDragging`，按住鼠标左键拖动时持续向颜色详细信息窗口实时推送最新像素颜色信息。

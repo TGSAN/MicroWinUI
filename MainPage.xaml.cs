@@ -89,6 +89,7 @@ namespace MicroWinUI
 
         // 取色工具状态
         private bool _isColorPickerMode = false;
+        private bool _isColorPickerDragging = false;
         private float[] _colorPickerLinearBuffer = null;
         private SampledPixelInfo _lastSampledPixel = null;
         private ColorDetailWindow _colorDetailWindow = null;
@@ -1945,7 +1946,6 @@ namespace MicroWinUI
                     {
                         _colorDetailWindow.SetPeakMode(nextPeak);
                     }
-                    ImageStatusText.Text = $"取色 8 位基准: {ColorPickerPreferences.FormatPeakModeLabel(nextPeak, _displayState)}";
                     return true;
                 }
             }
@@ -1978,18 +1978,12 @@ namespace MicroWinUI
                         if (ctrlDown)
                         {
                             string lumVal = _lastSampledPixel.FormatLuminanceValue();
-                            if (ColorDetailWindow.TrySetClipboardText(lumVal))
-                            {
-                                ImageStatusText.Text = $"已复制亮度值: {lumVal}";
-                            }
+                            ColorDetailWindow.TrySetClipboardText(lumVal);
                         }
                         else
                         {
                             string colorVal = _lastSampledPixel.FormatByMode(ColorPickerPreferences.CurrentFormat);
-                            if (ColorDetailWindow.TrySetClipboardText(colorVal))
-                            {
-                                ImageStatusText.Text = $"已复制颜色值: {colorVal}";
-                            }
+                            ColorDetailWindow.TrySetClipboardText(colorVal);
                         }
                         return true;
                     }
@@ -2059,9 +2053,16 @@ namespace MicroWinUI
         {
             if (!_isColorPickerMode || _document == null) return;
 
+            var pt = e.GetCurrentPoint(ColorPickerHitLayer);
+            bool isLeftDown = pt.Properties.IsLeftButtonPressed;
+            if (_isColorPickerDragging && !isLeftDown)
+            {
+                _isColorPickerDragging = false;
+            }
+
             SetCoreCursor(CoreCursorType.Cross);
 
-            var imgPos = e.GetCurrentPoint(ColorPickerHitLayer).Position;
+            var imgPos = pt.Position;
             double uiW = _currentLogicalWidth > 0 ? _currentLogicalWidth : ColorPickerHitLayer.ActualWidth;
             double uiH = _currentLogicalHeight > 0 ? _currentLogicalHeight : ColorPickerHitLayer.ActualHeight;
             if (uiW <= 0 || uiH <= 0) return;
@@ -2111,10 +2112,25 @@ namespace MicroWinUI
 
             ColorPickerPopup.HorizontalOffset = left;
             ColorPickerPopup.VerticalOffset = top;
+
+            // 若鼠标左键仍处于按下拖动状态，同步将最新颜色实时更新到颜色详细信息窗口（保持窗口位置稳定不跳动）
+            if (_isColorPickerDragging && isLeftDown)
+            {
+                if (_colorDetailWindow != null && !_colorDetailWindow.IsDisposed && _colorDetailWindow.Visible)
+                {
+                    _colorDetailWindow.UpdateColor(sample, _document.ColorInfo, _displayState, peakMode, _document.PreviewSdrLayer);
+                }
+                else
+                {
+                    ShowColorDetailToolbox(sample);
+                }
+            }
         }
 
         private void ColorPickerHitLayer_PointerExited(object sender, PointerRoutedEventArgs e)
         {
+            // 按住左键拖拽采样期间若短暂移出画布边缘，不提前关闭 Flyout，留待松手后清理
+            if (_isColorPickerDragging) return;
             ColorPickerPopup.IsOpen = false;
             _lastSampledPixel = null;
             SetCoreCursor(CoreCursorType.Arrow);
@@ -2125,6 +2141,9 @@ namespace MicroWinUI
             if (!_isColorPickerMode || _document == null) return;
             var pt = e.GetCurrentPoint(ColorPickerHitLayer);
             if (!pt.Properties.IsLeftButtonPressed) return;
+
+            _isColorPickerDragging = true;
+            ColorPickerHitLayer.CapturePointer(e.Pointer);
 
             // 若刚点击前尚未触发 Moved，立即现场采样
             if (_lastSampledPixel == null)
@@ -2137,6 +2156,34 @@ namespace MicroWinUI
                 ShowColorDetailToolbox(_lastSampledPixel);
             }
             e.Handled = true;
+        }
+
+        private void ColorPickerHitLayer_PointerReleased(object sender, PointerRoutedEventArgs e)
+        {
+            if (!_isColorPickerDragging) return;
+            _isColorPickerDragging = false;
+            try
+            {
+                ColorPickerHitLayer.ReleasePointerCapture(e.Pointer);
+            }
+            catch { }
+
+            var pos = e.GetCurrentPoint(ColorPickerHitLayer).Position;
+            double uiW = _currentLogicalWidth > 0 ? _currentLogicalWidth : ColorPickerHitLayer.ActualWidth;
+            double uiH = _currentLogicalHeight > 0 ? _currentLogicalHeight : ColorPickerHitLayer.ActualHeight;
+            bool inside = pos.X >= 0 && pos.X <= uiW && pos.Y >= 0 && pos.Y <= uiH;
+            if (!inside)
+            {
+                ColorPickerPopup.IsOpen = false;
+                _lastSampledPixel = null;
+                SetCoreCursor(CoreCursorType.Arrow);
+            }
+            e.Handled = true;
+        }
+
+        private void ColorPickerHitLayer_PointerCaptureLost(object sender, PointerRoutedEventArgs e)
+        {
+            _isColorPickerDragging = false;
         }
 
         private void ShowColorDetailToolbox(SampledPixelInfo sample)
@@ -2173,14 +2220,13 @@ namespace MicroWinUI
             {
                 var cursorPos = System.Windows.Forms.Cursor.Position;
                 _colorDetailWindow.PositionNearScreenPoint(cursorPos);
-                _colorDetailWindow.Show(_coreWindowHost);
+                _colorDetailWindow.ShowNoActivate(_coreWindowHost);
                 // Show() 触发高 DPI AutoScale 后再次校准屏幕工作区位置，防止在 150%/200% DPI 屏幕边缘裁切
                 _colorDetailWindow.PositionNearScreenPoint(cursorPos);
             }
             else
             {
-                _colorDetailWindow.TopMost = true;
-                _colorDetailWindow.BringToFront();
+                _colorDetailWindow.EnsureTopMostNoActivate();
             }
         }
 
@@ -2406,6 +2452,7 @@ namespace MicroWinUI
             InvalidateCachedSdrBase();
             _colorPickerLinearBuffer = null;
             _lastSampledPixel = null;
+            _isColorPickerDragging = false;
 
             var old = _document;
             _document = doc;
@@ -2565,10 +2612,12 @@ namespace MicroWinUI
             _activeVectorTool = null;
 
             _isColorPickerMode = false;
+            _isColorPickerDragging = false;
             ColorPickerHitLayer.Visibility = Visibility.Collapsed;
             ColorPickerPopup.IsOpen = false;
             _colorPickerLinearBuffer = null;
             _lastSampledPixel = null;
+            _isColorPickerDragging = false;
             _shortcutDeduplicator.Reset();
 
             _isHandMode = false;

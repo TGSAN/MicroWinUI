@@ -469,7 +469,10 @@
                           PointerEntered="ColorPickerHitLayer_PointerEntered"
                           PointerMoved="ColorPickerHitLayer_PointerMoved"
                           PointerExited="ColorPickerHitLayer_PointerExited"
-                          PointerPressed="ColorPickerHitLayer_PointerPressed"/>
+                          PointerPressed="ColorPickerHitLayer_PointerPressed"
+                          PointerReleased="ColorPickerHitLayer_PointerReleased"
+                          PointerCanceled="ColorPickerHitLayer_PointerReleased"
+                          PointerCaptureLost="ColorPickerHitLayer_PointerCaptureLost"/>
                     <local:CropControl x:Name="cropControl" HorizontalAlignment="Left" VerticalAlignment="Top" Visibility="Collapsed" CropConfirmed="CropControl_CropConfirmed" CropCancelled="CropControl_CropCancelled" SelectionChanged="CropControl_SelectionChanged" />
                 </Grid>
             </ScrollViewer>

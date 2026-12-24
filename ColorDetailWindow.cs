@@ -15,9 +15,22 @@ namespace MicroWinUI
     {
         public event EventHandler<SdrColorPeakMode> PeakModeChanged;
 
+        private const int WS_EX_TOPMOST = 0x00000008;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+
         private ColorDetailPage _detailPage;
 
         protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_NOACTIVATE | WS_EX_TOPMOST;
+                return cp;
+            }
+        }
 
         public ColorDetailWindow(CanvasDevice canvasDevice)
         {
@@ -52,6 +65,22 @@ namespace MicroWinUI
         public void SetPeakMode(SdrColorPeakMode peakMode)
         {
             _detailPage?.SetPeakMode(peakMode);
+        }
+
+        public void ShowNoActivate(IWin32Window owner)
+        {
+            Show(owner);
+            EnsureTopMostNoActivate();
+        }
+
+        public void EnsureTopMostNoActivate()
+        {
+            if (IsDisposed || !IsHandleCreated) return;
+            Win32API.SetWindowPos(
+                Handle,
+                Win32API.HWND_TOPMOST,
+                0, 0, 0, 0,
+                Win32API.SWP_NOMOVE | Win32API.SWP_NOSIZE | Win32API.SWP_NOACTIVATE | Win32API.SWP_SHOWWINDOW);
         }
 
         public void PositionNearScreenPoint(Point screenPt)
