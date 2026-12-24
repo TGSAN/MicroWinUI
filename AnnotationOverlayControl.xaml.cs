@@ -89,6 +89,7 @@ namespace MicroWinUI
 
         private bool _isSyncingInlineTextBox = false;
         private bool _isPointerOverHandle = false;
+        private bool _isPointerInsideCanvas = false;
 
         // 编辑态 DirectWrite 光标闪烁与选区状态
         private readonly DispatcherTimer _caretBlinkTimer;
@@ -166,6 +167,7 @@ namespace MicroWinUI
             CommitTextEditing();
             ClearSelection();
             _hoveredTextAnnotation = null;
+            _isPointerInsideCanvas = false;
             _activeTool = tool;
             this.Visibility = tool.HasValue ? Visibility.Visible : Visibility.Collapsed;
             RefreshOverlayVisuals();
@@ -199,6 +201,7 @@ namespace MicroWinUI
             _lastTextResizeUiPos = null;
             _isDraggingCornerArc = false;
             _isPointerOverHandle = false;
+            _isPointerInsideCanvas = false;
             _creatingAnnotation = null;
             bool hadSelection = _selectedAnnotation != null;
             _selectedAnnotation = null;
@@ -327,6 +330,7 @@ namespace MicroWinUI
         {
             if (this.Visibility == Visibility.Collapsed)
             {
+                _isPointerInsideCanvas = false;
                 CommitTextEditing();
                 ResetCursor();
             }
@@ -376,9 +380,14 @@ namespace MicroWinUI
 
         private static void ResetCursor() => SetCursor(CoreCursorType.Arrow);
 
+        private bool IsPointInsideCanvas(Point uiPos)
+        {
+            return uiPos.X >= 0.0 && uiPos.X <= _logicalWidth && uiPos.Y >= 0.0 && uiPos.Y <= _logicalHeight;
+        }
+
         private void UpdateDefaultCursor()
         {
-            if (!_activeTool.HasValue || Visibility != Visibility.Visible)
+            if (!_activeTool.HasValue || Visibility != Visibility.Visible || !_isPointerInsideCanvas)
             {
                 ResetCursor();
                 return;
@@ -940,6 +949,11 @@ namespace MicroWinUI
             _moveCaptureElement = null;
             _isPointerOverHandle = false;
 
+            if (releaseUiPos.HasValue)
+            {
+                _isPointerInsideCanvas = IsPointInsideCanvas(releaseUiPos.Value);
+            }
+
             if (_activeTool == AnnotationKind.Text)
             {
                 if (_editingTextAnnotation == null)
@@ -952,7 +966,7 @@ namespace MicroWinUI
                         SelectionChanged?.Invoke(this, null);
                     }
 
-                    if (releaseUiPos.HasValue)
+                    if (releaseUiPos.HasValue && _isPointerInsideCanvas)
                     {
                         var hitText = FindTopTextHit(releaseUiPos.Value, out TextHitZone zone);
                         _hoveredTextAnnotation = hitText;
@@ -968,7 +982,7 @@ namespace MicroWinUI
                     UpdateDefaultCursor();
                     return;
                 }
-                else if (releaseUiPos.HasValue)
+                else if (releaseUiPos.HasValue && _isPointerInsideCanvas)
                 {
                     var editZone = HitTestTextZone(_editingTextAnnotation, releaseUiPos.Value);
                     RefreshOverlayVisuals();
@@ -978,7 +992,7 @@ namespace MicroWinUI
             }
 
             RefreshOverlayVisuals();
-            if (_activeTool.HasValue && releaseUiPos.HasValue && _activeTool.Value != AnnotationKind.Text)
+            if (_activeTool.HasValue && releaseUiPos.HasValue && _isPointerInsideCanvas && _activeTool.Value != AnnotationKind.Text)
             {
                 var hoverItem = FindTopAnnotationOfKind(_activeTool.Value, UiToPxX(releaseUiPos.Value.X), UiToPxY(releaseUiPos.Value.Y));
                 SetCursor(hoverItem != null ? CoreCursorType.SizeAll : CoreCursorType.Cross);
@@ -989,12 +1003,22 @@ namespace MicroWinUI
             }
         }
 
+        private void RootGrid_PointerEntered(object sender, PointerRoutedEventArgs e)
+        {
+            _isPointerInsideCanvas = true;
+            if (!_activeTool.HasValue || _isCreating || _isMoving || _isDraggingCornerArc || _isPointerOverHandle || _resizingTextTarget != null)
+                return;
+
+            UpdateDefaultCursor();
+        }
+
         private void RootGrid_PointerMoved(object sender, PointerRoutedEventArgs e)
         {
             if (!_activeTool.HasValue || _annotations == null)
                 return;
 
             Point uiPos = e.GetCurrentPoint(RootGrid).Position;
+            _isPointerInsideCanvas = IsPointInsideCanvas(uiPos);
             double px = UiToPxX(uiPos.X);
             double py = UiToPxY(uiPos.Y);
 
@@ -1095,6 +1119,8 @@ namespace MicroWinUI
 
                 RefreshOverlayVisuals();
                 AnnotationsChanged?.Invoke(this, EventArgs.Empty);
+                _isPointerInsideCanvas = IsPointInsideCanvas(e.GetCurrentPoint(RootGrid).Position);
+                UpdateDefaultCursor();
                 e.Handled = true;
                 return;
             }
@@ -1123,6 +1149,7 @@ namespace MicroWinUI
 
         private void RootGrid_PointerExited(object sender, PointerRoutedEventArgs e)
         {
+            _isPointerInsideCanvas = false;
             if (!_isCreating && !_isMoving && !_isDraggingCornerArc && _resizingTextTarget == null)
             {
                 _isPointerOverHandle = false;
@@ -1900,6 +1927,11 @@ namespace MicroWinUI
             _isPointerOverHandle = false;
             HideDragBadge();
 
+            if (releaseUiPos.HasValue)
+            {
+                _isPointerInsideCanvas = IsPointInsideCanvas(releaseUiPos.Value);
+            }
+
             if (_activeTool == AnnotationKind.Text && _editingTextAnnotation == null)
             {
                 // 非编辑态下结束字号缩放后不锁定 _selectedAnnotation，并立刻按松手位置重算悬停态
@@ -1909,7 +1941,7 @@ namespace MicroWinUI
                     SelectionChanged?.Invoke(this, null);
                 }
 
-                if (!e.Canceled && releaseUiPos.HasValue)
+                if (!e.Canceled && releaseUiPos.HasValue && _isPointerInsideCanvas)
                 {
                     if (resizedTarget != null && (_annotations?.Contains(resizedTarget) == true) &&
                         IsPointOverTextResizeThumb(resizedTarget, releaseUiPos.Value))
@@ -1946,7 +1978,7 @@ namespace MicroWinUI
             RefreshOverlayVisuals();
             if (_editingTextAnnotation != null)
             {
-                if (!e.Canceled && releaseUiPos.HasValue)
+                if (!e.Canceled && releaseUiPos.HasValue && _isPointerInsideCanvas)
                 {
                     if (IsPointOverTextResizeThumb(_editingTextAnnotation, releaseUiPos.Value))
                         SetCursor(CoreCursorType.SizeNorthwestSoutheast);

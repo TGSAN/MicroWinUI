@@ -54,6 +54,7 @@
 
     <Grid x:Name="RootGrid"
           Background="Transparent"
+          PointerEntered="RootGrid_PointerEntered"
           PointerPressed="RootGrid_PointerPressed"
           PointerMoved="RootGrid_PointerMoved"
           PointerReleased="RootGrid_PointerReleased"

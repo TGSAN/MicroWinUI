@@ -9,8 +9,8 @@
     mc:Ignorable="d">
 
     <Page.Resources>
-        <!-- 对齐 Mile.Xaml SunValley 主题的自定义工具按钮样式（含圆角选中底色与底部向下箭头） -->
-        <Style x:Key="SunValleyCustomToolButtonStyle" TargetType="InkToolbarCustomToolButton">
+        <!-- 对齐 Mile.Xaml SunValley 原生 InkToolbarBallpointPenButton/InkToolbarEraserButton 的自定义工具按钮公共样式 -->
+        <Style x:Key="SunValleyCustomToolButtonBaseStyle" TargetType="InkToolbarCustomToolButton">
             <Setter Property="MinWidth" Value="{ThemeResource InkToolbarButtonWidth}"/>
             <Setter Property="MinHeight" Value="{ThemeResource InkToolbarButtonHeight}"/>
             <Setter Property="MaxWidth" Value="{ThemeResource InkToolbarButtonWidth}"/>
@@ -19,14 +19,22 @@
             <Setter Property="Foreground" Value="{ThemeResource InkToolbarButtonForeground}"/>
             <Setter Property="BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrush}"/>
             <Setter Property="BorderThickness" Value="{ThemeResource InkToolbarButtonBorderThemeThickness}"/>
+            <Setter Property="CornerRadius" Value="{ThemeResource ControlCornerRadius}"/>
             <Setter Property="FontSize" Value="16"/>
             <Setter Property="Padding" Value="0"/>
             <Setter Property="UseSystemFocusVisuals" Value="True"/>
+        </Style>
+
+        <!-- 无配置 Flyout 的自定义工具按钮样式（抓手 / 取色 / 裁剪） -->
+        <Style x:Key="SunValleyCustomToolButtonStyle"
+               TargetType="InkToolbarCustomToolButton"
+               BasedOn="{StaticResource SunValleyCustomToolButtonBaseStyle}">
             <Setter Property="Template">
                 <Setter.Value>
                     <ControlTemplate TargetType="InkToolbarCustomToolButton">
                         <Grid x:Name="RootElement"
-                              Background="Transparent"
+                              Background="{TemplateBinding Background}"
+                              CornerRadius="{TemplateBinding CornerRadius}"
                               Width="{ThemeResource InkToolbarButtonWidth}"
                               Height="{ThemeResource InkToolbarButtonHeight}">
                             <VisualStateManager.VisualStateGroups>
@@ -34,36 +42,51 @@
                                     <VisualState x:Name="Normal"/>
                                     <VisualState x:Name="PointerOver">
                                         <VisualState.Setters>
-                                            <Setter Target="StateOverlayBorder.Background" Value="{ThemeResource InkToolbarButtonBackgroundPointerOver}"/>
-                                            <Setter Target="StateOverlayBorder.BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrushPointerOver}"/>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonBackgroundPointerOver}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrushPointerOver}"/>
                                             <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonForegroundPointerOver}"/>
-                                            <Setter Target="ExtensionGlyph.Foreground" Value="{ThemeResource InkToolbarButtonHoverForegroundThemeBrush}"/>
                                         </VisualState.Setters>
                                     </VisualState>
                                     <VisualState x:Name="Pressed">
                                         <VisualState.Setters>
-                                            <Setter Target="StateOverlayBorder.Background" Value="{ThemeResource InkToolbarButtonBackgroundPressed}"/>
-                                            <Setter Target="StateOverlayBorder.BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrushPressed}"/>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonBackgroundPressed}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrushPressed}"/>
                                             <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonForegroundPressed}"/>
-                                            <Setter Target="ExtensionGlyph.Foreground" Value="{ThemeResource InkToolbarButtonPressedForegroundThemeBrush}"/>
                                         </VisualState.Setters>
                                     </VisualState>
                                     <VisualState x:Name="Disabled">
                                         <VisualState.Setters>
-                                            <Setter Target="StateOverlayBorder.Background" Value="{ThemeResource InkToolbarButtonBackgroundDisabled}"/>
-                                            <Setter Target="StateOverlayBorder.BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrushDisabled}"/>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonBackgroundDisabled}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrushDisabled}"/>
                                             <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonForegroundDisabled}"/>
-                                            <Setter Target="ExtensionGlyph.Foreground" Value="{ThemeResource InkToolbarDisabledForegroundThemeBrush}"/>
                                         </VisualState.Setters>
                                     </VisualState>
-                                </VisualStateGroup>
-                                <VisualStateGroup x:Name="CheckStates">
-                                    <VisualState x:Name="Unchecked"/>
-                                    <VisualState x:Name="Indeterminate"/>
                                     <VisualState x:Name="Checked">
                                         <VisualState.Setters>
-                                            <Setter Target="SelectedBackgroundBorder.Opacity" Value="1"/>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonSelectedBackground}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonSelectedBorderBrush}"/>
                                             <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonSelectedForeground}"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="CheckedPointerOver">
+                                        <VisualState.Setters>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonSelectedBackgroundPointerOver}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonSelectedBorderBrushPointerOver}"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonSelectedForegroundPointerOver}"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="CheckedPressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonSelectedBackgroundPressed}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonSelectedBorderBrushPressed}"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonSelectedForegroundPressed}"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="CheckedDisabled">
+                                        <VisualState.Setters>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonSelectedBackgroundDisabled}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonSelectedBorderBrushDisabled}"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonSelectedForegroundDisabled}"/>
                                         </VisualState.Setters>
                                     </VisualState>
                                 </VisualStateGroup>
@@ -72,13 +95,105 @@
                                     <VisualState x:Name="Unfocused"/>
                                     <VisualState x:Name="PointerFocused"/>
                                 </VisualStateGroup>
-                                <VisualStateGroup x:Name="GlyphVisualStates">
-                                    <VisualState x:Name="ShowExtensionGlyph">
+                            </VisualStateManager.VisualStateGroups>
+
+                            <Rectangle x:Name="ContentBackground" Fill="Transparent"/>
+                            <ContentPresenter x:Name="Content"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              Foreground="{TemplateBinding Foreground}"
+                                              HighContrastAdjustment="None"/>
+                            <Border x:Name="Border"
+                                    Margin="1,0"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+
+        <!-- 带配置 Flyout 的自定义工具按钮样式（矩形 / 椭圆 / 文字 / 箭头，选中态含向下箭头且展开 Flyout 不消失） -->
+        <Style x:Key="SunValleyCustomToolButtonWithFlyoutStyle"
+               TargetType="InkToolbarCustomToolButton"
+               BasedOn="{StaticResource SunValleyCustomToolButtonBaseStyle}">
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="InkToolbarCustomToolButton">
+                        <Grid x:Name="RootElement"
+                              Background="{TemplateBinding Background}"
+                              CornerRadius="{TemplateBinding CornerRadius}"
+                              Width="{ThemeResource InkToolbarButtonWidth}"
+                              Height="{ThemeResource InkToolbarButtonHeight}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal"/>
+                                    <VisualState x:Name="PointerOver">
                                         <VisualState.Setters>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonBackgroundPointerOver}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrushPointerOver}"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonForegroundPointerOver}"/>
+                                            <Setter Target="ExtensionGlyph.Foreground" Value="{ThemeResource InkToolbarAccentColorForegroundThemeBrush}"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonBackgroundPressed}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrushPressed}"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonForegroundPressed}"/>
+                                            <Setter Target="ExtensionGlyph.Foreground" Value="{ThemeResource InkToolbarAccentColorForegroundThemeBrush}"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <VisualState.Setters>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonBackgroundDisabled}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrushDisabled}"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonForegroundDisabled}"/>
+                                            <Setter Target="ExtensionGlyph.Foreground" Value="{ThemeResource InkToolbarAccentColorForegroundThemeBrush}"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Checked">
+                                        <VisualState.Setters>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonSelectedBackground}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonSelectedBorderBrush}"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonSelectedForeground}"/>
+                                            <Setter Target="ExtensionGlyph.Foreground" Value="{ThemeResource InkToolbarAccentColorForegroundThemeBrush}"/>
                                             <Setter Target="ExtensionGlyph.Opacity" Value="1"/>
                                         </VisualState.Setters>
                                     </VisualState>
-                                    <VisualState x:Name="HideExtensionGlyph"/>
+                                    <VisualState x:Name="CheckedPointerOver">
+                                        <VisualState.Setters>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonSelectedBackgroundPointerOver}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonSelectedBorderBrushPointerOver}"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonSelectedForegroundPointerOver}"/>
+                                            <Setter Target="ExtensionGlyph.Foreground" Value="{ThemeResource InkToolbarAccentColorForegroundThemeBrush}"/>
+                                            <Setter Target="ExtensionGlyph.Opacity" Value="1"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="CheckedPressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonSelectedBackgroundPressed}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonSelectedBorderBrushPressed}"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonSelectedForegroundPressed}"/>
+                                            <Setter Target="ExtensionGlyph.Foreground" Value="{ThemeResource InkToolbarAccentColorForegroundThemeBrush}"/>
+                                            <Setter Target="ExtensionGlyph.Opacity" Value="1"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="CheckedDisabled">
+                                        <VisualState.Setters>
+                                            <Setter Target="RootElement.Background" Value="{ThemeResource InkToolbarButtonSelectedBackgroundDisabled}"/>
+                                            <Setter Target="Border.BorderBrush" Value="{ThemeResource InkToolbarButtonSelectedBorderBrushDisabled}"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonSelectedForegroundDisabled}"/>
+                                            <Setter Target="ExtensionGlyph.Foreground" Value="{ThemeResource InkToolbarAccentColorForegroundThemeBrush}"/>
+                                            <Setter Target="ExtensionGlyph.Opacity" Value="1"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup x:Name="FocusStates">
+                                    <VisualState x:Name="Focused"/>
+                                    <VisualState x:Name="Unfocused"/>
+                                    <VisualState x:Name="PointerFocused"/>
                                 </VisualStateGroup>
                                 <VisualStateGroup x:Name="ButtonFlyoutDirectionStates">
                                     <VisualState x:Name="BottomDirection"/>
@@ -109,19 +224,7 @@
                                 </VisualStateGroup>
                             </VisualStateManager.VisualStateGroups>
 
-                            <Border x:Name="SelectedBackgroundBorder"
-                                    Margin="1,0"
-                                    CornerRadius="{ThemeResource ControlCornerRadius}"
-                                    Background="{ThemeResource InkToolbarButtonSelectedBackground}"
-                                    BorderBrush="{ThemeResource InkToolbarButtonSelectedBorderBrush}"
-                                    BorderThickness="{TemplateBinding BorderThickness}"
-                                    Opacity="0"/>
-                            <Border x:Name="StateOverlayBorder"
-                                    Margin="1,0"
-                                    CornerRadius="{ThemeResource ControlCornerRadius}"
-                                    Background="{TemplateBinding Background}"
-                                    BorderBrush="{TemplateBinding BorderBrush}"
-                                    BorderThickness="{TemplateBinding BorderThickness}"/>
+                            <Rectangle x:Name="ContentBackground" Fill="Transparent"/>
                             <TextBlock x:Name="ExtensionGlyph"
                                        FontFamily="{ThemeResource SymbolThemeFontFamily}"
                                        FontSize="8"
@@ -142,6 +245,11 @@
                                               VerticalAlignment="Center"
                                               Foreground="{TemplateBinding Foreground}"
                                               HighContrastAdjustment="None"/>
+                            <Border x:Name="Border"
+                                    Margin="1,0"
+                                    CornerRadius="{TemplateBinding CornerRadius}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"/>
                         </Grid>
                     </ControlTemplate>
                 </Setter.Value>
@@ -180,7 +288,7 @@
                 <InkToolbarCustomToolButton x:Name="CropButton" Style="{StaticResource SunValleyCustomToolButtonStyle}" ToolTipService.ToolTip="裁剪">
                     <FontIcon Glyph="&#xE7A8;" FontSize="16"/>
                 </InkToolbarCustomToolButton>
-                <InkToolbarCustomToolButton x:Name="RectToolButton" Style="{StaticResource SunValleyCustomToolButtonStyle}" Tag="Rectangle" Click="VectorToolButton_Click" ToolTipService.ToolTip="矩形工具（再次点击展开参数）">
+                <InkToolbarCustomToolButton x:Name="RectToolButton" Style="{StaticResource SunValleyCustomToolButtonWithFlyoutStyle}" Tag="Rectangle" Click="VectorToolButton_Click" ToolTipService.ToolTip="矩形工具（再次点击展开参数）">
                     <FontIcon Glyph="&#xE739;" FontSize="16"/>
                     <InkToolbarCustomToolButton.ConfigurationContent>
                         <StackPanel x:Name="RectToolPanel" Width="272" Spacing="10" Padding="14,12" Loaded="VectorConfigPanel_Loaded" Unloaded="VectorConfigPanel_Unloaded">
@@ -201,7 +309,7 @@
                         </StackPanel>
                     </InkToolbarCustomToolButton.ConfigurationContent>
                 </InkToolbarCustomToolButton>
-                <InkToolbarCustomToolButton x:Name="EllipseToolButton" Style="{StaticResource SunValleyCustomToolButtonStyle}" Tag="Ellipse" Click="VectorToolButton_Click" ToolTipService.ToolTip="椭圆工具（再次点击展开参数）">
+                <InkToolbarCustomToolButton x:Name="EllipseToolButton" Style="{StaticResource SunValleyCustomToolButtonWithFlyoutStyle}" Tag="Ellipse" Click="VectorToolButton_Click" ToolTipService.ToolTip="椭圆工具（再次点击展开参数）">
                     <FontIcon Glyph="&#xEA3A;" FontSize="16"/>
                     <InkToolbarCustomToolButton.ConfigurationContent>
                         <StackPanel x:Name="EllipseToolPanel" Width="272" Spacing="10" Padding="14,12" Loaded="VectorConfigPanel_Loaded" Unloaded="VectorConfigPanel_Unloaded">
@@ -217,7 +325,7 @@
                         </StackPanel>
                     </InkToolbarCustomToolButton.ConfigurationContent>
                 </InkToolbarCustomToolButton>
-                <InkToolbarCustomToolButton x:Name="TextToolButton" Style="{StaticResource SunValleyCustomToolButtonStyle}" Tag="Text" Click="VectorToolButton_Click" ToolTipService.ToolTip="文字工具（再次点击展开参数）">
+                <InkToolbarCustomToolButton x:Name="TextToolButton" Style="{StaticResource SunValleyCustomToolButtonWithFlyoutStyle}" Tag="Text" Click="VectorToolButton_Click" ToolTipService.ToolTip="文字工具（再次点击展开参数）">
                     <FontIcon Glyph="&#xE8C1;" FontSize="16"/>
                     <InkToolbarCustomToolButton.ConfigurationContent>
                         <StackPanel x:Name="TextToolPanel" Width="292" Spacing="8" Padding="14,12" Loaded="VectorConfigPanel_Loaded" Unloaded="VectorConfigPanel_Unloaded">
@@ -253,7 +361,7 @@
                         </StackPanel>
                     </InkToolbarCustomToolButton.ConfigurationContent>
                 </InkToolbarCustomToolButton>
-                <InkToolbarCustomToolButton x:Name="ArrowToolButton" Style="{StaticResource SunValleyCustomToolButtonStyle}" Tag="Arrow" Click="VectorToolButton_Click" ToolTipService.ToolTip="箭头和线段工具（再次点击展开参数）">
+                <InkToolbarCustomToolButton x:Name="ArrowToolButton" Style="{StaticResource SunValleyCustomToolButtonWithFlyoutStyle}" Tag="Arrow" Click="VectorToolButton_Click" ToolTipService.ToolTip="箭头和线段工具（再次点击展开参数）">
                     <FontIcon Glyph="&#xE8AD;" FontSize="16"/>
                     <InkToolbarCustomToolButton.ConfigurationContent>
                         <StackPanel x:Name="ArrowToolPanel" Width="282" Spacing="10" Padding="14,12" Loaded="VectorConfigPanel_Loaded" Unloaded="VectorConfigPanel_Unloaded">

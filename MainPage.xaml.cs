@@ -2511,14 +2511,6 @@ namespace MicroWinUI
 
         #region 裁剪与工具切换
 
-        private void UpdateVectorExtensionGlyphs(AnnotationKind? activeKind)
-        {
-            if (RectToolButton != null) RectToolButton.IsExtensionGlyphShown = activeKind == AnnotationKind.Rectangle;
-            if (EllipseToolButton != null) EllipseToolButton.IsExtensionGlyphShown = activeKind == AnnotationKind.Ellipse;
-            if (TextToolButton != null) TextToolButton.IsExtensionGlyphShown = activeKind == AnnotationKind.Text;
-            if (ArrowToolButton != null) ArrowToolButton.IsExtensionGlyphShown = activeKind == AnnotationKind.Arrow;
-        }
-
         private void DeactivateAllCustomModes()
         {
             if (cropControl.Visibility == Visibility.Visible)
@@ -2529,7 +2521,6 @@ namespace MicroWinUI
             annotationOverlay.CommitTextEditing();
             annotationOverlay.SetActiveTool(null);
             _activeVectorTool = null;
-            UpdateVectorExtensionGlyphs(null);
 
             _isColorPickerMode = false;
             ColorPickerHitLayer.Visibility = Visibility.Collapsed;
@@ -2707,7 +2698,6 @@ namespace MicroWinUI
             if (_document == null) return;
             DeactivateAllCustomModes();
             _activeVectorTool = kind;
-            UpdateVectorExtensionGlyphs(kind);
 
             annotationOverlay.ConfigureCanvas(
                 _currentLogicalWidth > 0 ? _currentLogicalWidth : DisplayCanvasPanel.Width,
