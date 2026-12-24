@@ -149,6 +149,7 @@ namespace MicroWinUI
 
         // 矢量标注工具状态与各工具独立样式参数
         private AnnotationKind? _activeVectorTool = null;
+        private bool _isApplyingActiveTool = false;
         private bool _toolMenusInitialized = false;
         private bool _isUpdatingToolSettingsUi = false;
 
@@ -326,7 +327,6 @@ namespace MicroWinUI
                         {
                             _rectColor = c;
                         }
-                        UpdateToolSettingsShortcutButton();
                     });
 
                 BuildColorSwatches(
@@ -343,7 +343,6 @@ namespace MicroWinUI
                         {
                             _ellipseColor = c;
                         }
-                        UpdateToolSettingsShortcutButton();
                     });
 
                 BuildColorSwatches(
@@ -361,7 +360,6 @@ namespace MicroWinUI
                         {
                             _textColor = c;
                         }
-                        UpdateToolSettingsShortcutButton();
                     });
 
                 BuildColorSwatches(
@@ -395,7 +393,6 @@ namespace MicroWinUI
                         {
                             _arrowColor = c;
                         }
-                        UpdateToolSettingsShortcutButton();
                     });
 
                 SyncToolSettingsUi(AnnotationKind.Rectangle);
@@ -753,7 +750,6 @@ namespace MicroWinUI
             {
                 SyncToolSettingsUi(_activeVectorTool.Value);
             }
-            UpdateToolSettingsShortcutButton();
         }
 
         private void SyncToolSettingsUi(AnnotationKind kind)
@@ -1111,74 +1107,40 @@ namespace MicroWinUI
             }
         }
 
-        private void PrepareVectorToolSettingsFlyout(AnnotationKind kind)
+        private bool TryGetKindForConfigPanel(object sender, out AnnotationKind kind)
         {
-            RectToolPanel.Visibility = kind == AnnotationKind.Rectangle ? Visibility.Visible : Visibility.Collapsed;
-            EllipseToolPanel.Visibility = kind == AnnotationKind.Ellipse ? Visibility.Visible : Visibility.Collapsed;
-            TextToolPanel.Visibility = kind == AnnotationKind.Text ? Visibility.Visible : Visibility.Collapsed;
-            ArrowToolPanel.Visibility = kind == AnnotationKind.Arrow ? Visibility.Visible : Visibility.Collapsed;
-            SyncToolSettingsUi(kind);
-            UpdateToolSettingsShortcutButton();
+            if (ReferenceEquals(sender, RectToolPanel)) { kind = AnnotationKind.Rectangle; return true; }
+            if (ReferenceEquals(sender, EllipseToolPanel)) { kind = AnnotationKind.Ellipse; return true; }
+            if (ReferenceEquals(sender, TextToolPanel)) { kind = AnnotationKind.Text; return true; }
+            if (ReferenceEquals(sender, ArrowToolPanel)) { kind = AnnotationKind.Arrow; return true; }
+            kind = AnnotationKind.Rectangle;
+            return false;
         }
 
-        private void ShowFlyoutForVectorTool(AnnotationKind kind, FrameworkElement anchor)
+        private void VectorToolButton_Click(object sender, RoutedEventArgs e)
         {
-            PrepareVectorToolSettingsFlyout(kind);
-            VectorToolSettingsFlyout?.ShowAt(anchor);
+            if (sender is FrameworkElement fe && fe.Tag is string tag && Enum.TryParse(tag, out AnnotationKind kind))
+            {
+                if (_activeVectorTool == kind)
+                {
+                    SyncToolSettingsUi(kind);
+                }
+            }
         }
 
-        private void UpdateToolSettingsShortcutButton()
-        {
-            if (!_activeVectorTool.HasValue || _document == null)
-            {
-                ToolSettingsButton.Visibility = Visibility.Collapsed;
-                return;
-            }
-
-            ToolSettingsButton.Visibility = Visibility.Visible;
-            var activeObj = GetActiveStyledAnnotation(_activeVectorTool.Value);
-            Color activeColor;
-            string label;
-            switch (_activeVectorTool.Value)
-            {
-                case AnnotationKind.Rectangle:
-                    activeColor = activeObj?.StrokeColor ?? _rectColor;
-                    label = "矩形参数";
-                    break;
-                case AnnotationKind.Ellipse:
-                    activeColor = activeObj?.StrokeColor ?? _ellipseColor;
-                    label = "椭圆参数";
-                    break;
-                case AnnotationKind.Text:
-                    activeColor = activeObj?.StrokeColor ?? _textColor;
-                    label = "文字参数";
-                    break;
-                default:
-                    activeColor = activeObj?.StrokeColor ?? _arrowColor;
-                    label = "箭头参数";
-                    break;
-            }
-
-            if (!(ToolSettingsColorDot.Fill is SolidColorBrush scb) || scb.Color != activeColor)
-            {
-                ToolSettingsColorDot.Fill = new SolidColorBrush(activeColor);
-            }
-            SetTextIfChanged(ToolSettingsLabel, label);
-        }
-
-        private void VectorToolSettingsFlyout_Opening(object sender, object e)
+        private void VectorConfigPanel_Loaded(object sender, RoutedEventArgs e)
         {
             _isVectorSettingsFlyoutOpen = true;
-            if (_activeVectorTool.HasValue)
+            if (TryGetKindForConfigPanel(sender, out AnnotationKind kind))
             {
-                PrepareVectorToolSettingsFlyout(_activeVectorTool.Value);
+                SyncToolSettingsUi(kind);
             }
         }
 
-        private void VectorToolSettingsFlyout_Closed(object sender, object e)
+        private void VectorConfigPanel_Unloaded(object sender, RoutedEventArgs e)
         {
             _isVectorSettingsFlyoutOpen = false;
-            if (_activeVectorTool == AnnotationKind.Text)
+            if (ReferenceEquals(sender, TextToolPanel) && _activeVectorTool == AnnotationKind.Text)
             {
                 annotationOverlay.FocusInlineEditorIfEditing();
             }
@@ -1189,10 +1151,6 @@ namespace MicroWinUI
             if (_isVectorSettingsFlyoutOpen)
             {
                 SyncActiveToolSettingsUi();
-            }
-            else
-            {
-                UpdateToolSettingsShortcutButton();
             }
             RequestCompositedRenderFrame();
         }
@@ -2553,6 +2511,14 @@ namespace MicroWinUI
 
         #region 裁剪与工具切换
 
+        private void UpdateVectorExtensionGlyphs(AnnotationKind? activeKind)
+        {
+            if (RectToolButton != null) RectToolButton.IsExtensionGlyphShown = activeKind == AnnotationKind.Rectangle;
+            if (EllipseToolButton != null) EllipseToolButton.IsExtensionGlyphShown = activeKind == AnnotationKind.Ellipse;
+            if (TextToolButton != null) TextToolButton.IsExtensionGlyphShown = activeKind == AnnotationKind.Text;
+            if (ArrowToolButton != null) ArrowToolButton.IsExtensionGlyphShown = activeKind == AnnotationKind.Arrow;
+        }
+
         private void DeactivateAllCustomModes()
         {
             if (cropControl.Visibility == Visibility.Visible)
@@ -2563,6 +2529,7 @@ namespace MicroWinUI
             annotationOverlay.CommitTextEditing();
             annotationOverlay.SetActiveTool(null);
             _activeVectorTool = null;
+            UpdateVectorExtensionGlyphs(null);
 
             _isColorPickerMode = false;
             ColorPickerHitLayer.Visibility = Visibility.Collapsed;
@@ -2586,25 +2553,14 @@ namespace MicroWinUI
             _lastErasePoint = null;
             inkCanvas.InkPresenter.IsInputEnabled = false;
 
-            HandToolButton.IsChecked = false;
-            ColorPickerButton.IsChecked = false;
-            CropButton.IsChecked = false;
-            RectToolButton.IsChecked = false;
-            EllipseToolButton.IsChecked = false;
-            TextToolButton.IsChecked = false;
-            ArrowToolButton.IsChecked = false;
-
-            ToolSettingsButton.Visibility = Visibility.Collapsed;
             SetCoreCursor(CoreCursorType.Arrow);
         }
 
-        private void CropButton_Click(object sender, RoutedEventArgs e)
+        private void ActivateCropModeCore()
         {
             if (_document == null) return;
 
             DeactivateAllCustomModes();
-            CropButton.IsChecked = true;
-            MainInkToolbar.ActiveTool = null;
 
             double w = _currentLogicalWidth > 0 ? _currentLogicalWidth : DisplayCanvasPanel.Width;
             double h = _currentLogicalHeight > 0 ? _currentLogicalHeight : DisplayCanvasPanel.Height;
@@ -2621,7 +2577,7 @@ namespace MicroWinUI
         {
             cropControl.Visibility = Visibility.Collapsed;
             CropButtonPanel.Visibility = Visibility.Collapsed;
-            CropButton.IsChecked = false;
+            EnableHandMode();
         }
 
         private void CropControl_CropConfirmed(object sender, Windows.Foundation.Rect uiCropRect)
@@ -2630,7 +2586,6 @@ namespace MicroWinUI
             {
                 cropControl.Visibility = Visibility.Collapsed;
                 CropButtonPanel.Visibility = Visibility.Collapsed;
-                CropButton.IsChecked = false;
                 EnableHandMode();
 
                 if (_document == null) return;
@@ -2713,37 +2668,46 @@ namespace MicroWinUI
             EnableHandMode();
         }
 
-        private void EnableHandMode()
+        private void ActivateHandModeCore()
         {
             DeactivateAllCustomModes();
             _isHandMode = true;
-            HandToolButton.IsChecked = true;
-            MainInkToolbar.ActiveTool = null;
         }
 
-        private void EnableColorPickerMode()
+        private void EnableHandMode()
+        {
+            if (_isApplyingActiveTool) return;
+            _isApplyingActiveTool = true;
+            try
+            {
+                if (!ReferenceEquals(MainInkToolbar.ActiveTool, HandToolButton))
+                {
+                    MainInkToolbar.ActiveTool = HandToolButton;
+                }
+                ActivateHandModeCore();
+            }
+            finally
+            {
+                _isApplyingActiveTool = false;
+            }
+        }
+
+        private void ActivateColorPickerModeCore()
         {
             if (_document == null) return;
             DeactivateAllCustomModes();
             _isColorPickerMode = true;
-            ColorPickerButton.IsChecked = true;
-            MainInkToolbar.ActiveTool = null;
             ColorPickerHitLayer.Visibility = Visibility.Visible;
             // 预热采样缓冲，移动鼠标零卡顿
             EnsureColorPickerLinearBuffer();
         }
 
-        private void EnableVectorToolMode(AnnotationKind kind)
+        private void ActivateVectorToolModeCore(AnnotationKind kind)
         {
             if (_document == null) return;
             DeactivateAllCustomModes();
             _activeVectorTool = kind;
-            MainInkToolbar.ActiveTool = null;
-
-            RectToolButton.IsChecked = kind == AnnotationKind.Rectangle;
-            EllipseToolButton.IsChecked = kind == AnnotationKind.Ellipse;
-            TextToolButton.IsChecked = kind == AnnotationKind.Text;
-            ArrowToolButton.IsChecked = kind == AnnotationKind.Arrow;
+            UpdateVectorExtensionGlyphs(kind);
 
             annotationOverlay.ConfigureCanvas(
                 _currentLogicalWidth > 0 ? _currentLogicalWidth : DisplayCanvasPanel.Width,
@@ -2781,76 +2745,54 @@ namespace MicroWinUI
             }
         }
 
-        private void HandToolButton_Click(object sender, RoutedEventArgs e)
+        private void ApplyActiveToolFromToolbar(InkToolbarToolButton activeTool)
         {
-            EnableHandMode();
-        }
-
-        private void ColorPickerButton_Click(object sender, RoutedEventArgs e)
-        {
-            if (_document == null) { ColorPickerButton.IsChecked = false; return; }
-            if (_isColorPickerMode)
+            if (_isApplyingActiveTool || activeTool == null) return;
+            _isApplyingActiveTool = true;
+            try
             {
-                ColorPickerButton.IsChecked = true;
-                return;
+                if (ReferenceEquals(activeTool, HandToolButton))
+                {
+                    ActivateHandModeCore();
+                }
+                else if (ReferenceEquals(activeTool, ColorPickerButton))
+                {
+                    ActivateColorPickerModeCore();
+                }
+                else if (ReferenceEquals(activeTool, CropButton))
+                {
+                    ActivateCropModeCore();
+                }
+                else if (ReferenceEquals(activeTool, RectToolButton))
+                {
+                    ActivateVectorToolModeCore(AnnotationKind.Rectangle);
+                }
+                else if (ReferenceEquals(activeTool, EllipseToolButton))
+                {
+                    ActivateVectorToolModeCore(AnnotationKind.Ellipse);
+                }
+                else if (ReferenceEquals(activeTool, TextToolButton))
+                {
+                    ActivateVectorToolModeCore(AnnotationKind.Text);
+                }
+                else if (ReferenceEquals(activeTool, ArrowToolButton))
+                {
+                    ActivateVectorToolModeCore(AnnotationKind.Arrow);
+                }
+                else
+                {
+                    EnableInkMode();
+                }
             }
-            EnableColorPickerMode();
-        }
-
-        private void RectToolButton_Click(object sender, RoutedEventArgs e)
-        {
-            if (_document == null) { RectToolButton.IsChecked = false; return; }
-            if (_activeVectorTool == AnnotationKind.Rectangle)
+            finally
             {
-                RectToolButton.IsChecked = true;
-                ShowFlyoutForVectorTool(AnnotationKind.Rectangle, RectToolButton);
-                return;
+                _isApplyingActiveTool = false;
             }
-            EnableVectorToolMode(AnnotationKind.Rectangle);
-        }
-
-        private void EllipseToolButton_Click(object sender, RoutedEventArgs e)
-        {
-            if (_document == null) { EllipseToolButton.IsChecked = false; return; }
-            if (_activeVectorTool == AnnotationKind.Ellipse)
-            {
-                EllipseToolButton.IsChecked = true;
-                ShowFlyoutForVectorTool(AnnotationKind.Ellipse, EllipseToolButton);
-                return;
-            }
-            EnableVectorToolMode(AnnotationKind.Ellipse);
-        }
-
-        private void TextToolButton_Click(object sender, RoutedEventArgs e)
-        {
-            if (_document == null) { TextToolButton.IsChecked = false; return; }
-            if (_activeVectorTool == AnnotationKind.Text)
-            {
-                TextToolButton.IsChecked = true;
-                ShowFlyoutForVectorTool(AnnotationKind.Text, TextToolButton);
-                return;
-            }
-            EnableVectorToolMode(AnnotationKind.Text);
-        }
-
-        private void ArrowToolButton_Click(object sender, RoutedEventArgs e)
-        {
-            if (_document == null) { ArrowToolButton.IsChecked = false; return; }
-            if (_activeVectorTool == AnnotationKind.Arrow)
-            {
-                ArrowToolButton.IsChecked = true;
-                ShowFlyoutForVectorTool(AnnotationKind.Arrow, ArrowToolButton);
-                return;
-            }
-            EnableVectorToolMode(AnnotationKind.Arrow);
         }
 
         private void InkToolbar_ActiveToolChanged(InkToolbar sender, object args)
         {
-            if (sender.ActiveTool != null)
-            {
-                EnableInkMode();
-            }
+            ApplyActiveToolFromToolbar(sender.ActiveTool);
         }
 
         #endregion
@@ -2955,7 +2897,5 @@ namespace MicroWinUI
         }
 
         #endregion
-
-        public bool IsCheckedNegation(bool? value) => !(value == true);
     }
 }

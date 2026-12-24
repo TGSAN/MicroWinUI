@@ -184,3 +184,24 @@
    - [Rendering/StencilSnapHelper.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/StencilSnapHelper.cs)：新增 `ComputeTipSupportRadius(tipSize, tipTransform, unitNormal)`，按世界单位外法向精确计算矩形笔尖支撑半径；升级 `TrySnapPointToRuler` 与 `TrySnapPointToProtractor`（保留旧重载转发兼容），使任意角度直尺与量角器外弧均实现矩形荧光笔外缘 0 间隙精准外切。
    - [MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)：在 `StrokeInput_StrokeEnded` 中追加终点、构建最终 `InkStroke` 存入 `_pendingDryHighlighterStroke` 并刷新最后一帧实时滤光掩膜；在 `InkPresenter_StrokesCollected` 中仍照常 `BeginDry()`/`EndDry()` 清理 DirectInk 湿墨水缓冲，并直接提交 `_pendingDryHighlighterStroke` 至 `_dryStrokeContainer`，确保松手前后严格同一条笔迹（误差 `0.000 px`）。
 3. **扩充 `17D` 测试**：新增 `20×40` 矩形荧光笔在水平直尺、竖直 90° 直尺、45° 直尺（`15√2`）与旋转 45° 量角器外弧上的精确外切距离断言，以及 Single Source of Truth 点集零误差校验。
+
+## 十四次增强记录（自定义工具栏按钮完全原生化为 `InkToolbarCustomToolButton`）
+1. **统一原生样式与下箭头配置 Flyout（`MainPage.xaml`）**：
+   - 将抓手、取色、裁剪、矩形、椭圆、文字、箭头和线段 7 个自定义按钮全部从 `InkToolbarCustomToggleButton` 迁移为原生 `InkToolbarCustomToolButton`，尺寸、悬停/按下态、底部强调色选中线与互斥切换与自带圆珠笔/铅笔/荧光笔/橡皮擦完全一致。
+   - 移除右侧独立的 `ToolSettingsButton`，将 4 个矢量工具的参数面板直接移入对应按钮的 `<InkToolbarCustomToolButton.ConfigurationContent>`，选中后原生显示与画笔一致的底部小下箭头 `&#xE228;`（`ExtensionGlyph`），再次点击即可在按钮正下方展开参数设置 Flyout。
+2. **统一 `MainInkToolbar.ActiveTool` 路由（`MainPage.xaml.cs`）**：
+   - 移除独立参数按钮与 7 个冗余 `*_Click` 处理器及 `IsCheckedNegation`；改为在 `InkToolbar_ActiveToolChanged` 中带防重入锁 `_isApplyingActiveTool` 统一路由到对应工具模式。
+   - 新增 `VectorToolButton_Click`、`VectorConfigPanel_Loaded` / `VectorConfigPanel_Unloaded` 同步面板 UI 状态并在关闭文字参数面板时恢复内联编辑焦点。
+3. **修复 SunValley 选中底色与底部向下箭头（`MainPage.xaml` / `.cs`）**：
+   - 定义自包含 `SunValleyCustomToolButtonStyle`，补齐 `CheckStates -> Checked` 下的圆角选中底色与边框（`InkToolbarButtonSelectedBackground` / `InkToolbarButtonSelectedBorderBrush`）以及 `ShowExtensionGlyph` 下底部向下箭头 `&#xE228;`，应用到全部 7 个自定义按钮；并将图标尺寸对齐原版 `16px`，移除向上位移防图标被箭头顶走。
+   - 新增 `UpdateVectorExtensionGlyphs(AnnotationKind? activeKind)`，在 `ActivateVectorToolModeCore` 选中矢量工具时置 `IsExtensionGlyphShown = true` 显示向下箭头，在 `DeactivateAllCustomModes` 切走时全部隐藏。
+
+## 十五次修复记录（编辑态文字与描边零错位 + 编辑态拖把手调整字号流畅化）
+1. **WYSIWYG 统一渲染消除双引擎错位**：
+   - **根因**：编辑态此前由 UWP `InlineTextBox`（RichEdit）画内部文字填充，底层 Win2D `CanvasTextLayout`（DirectWrite）只画外描边，两套引擎内置边距、基线、字距与换行断点不一致导致肉眼错位。
+   - **修复**：`VectorAnnotationRenderer.DrawAnnotations` 对编辑态非空文字统一调用 `DrawTextAnnotation` 同步绘制外描边与填充（删除 `DrawTextOutlineOnly`）；`Win2DImageRenderer.HasVisibleAnnotations` 与 `ComputeVisibleAnnotationsDirtyRect` 将编辑态非空文字（无论有无描边）均视为可见。
+   - 将 `InlineTextBox` 设为 `Opacity="0.002"` 完整保留焦点、输入、选区与中文 IME 候选框定位，叠加层新增 `TextSelectionCanvas` 与 `TextCaretVisual`（530ms 闪烁），通过 `VectorAnnotationRenderer.ComputeTextCaretAndSelection` 基于同一 `CanvasTextLayout` 精确绘制 DirectWrite 对齐的选区与光标。
+2. **编辑态拖拽 `ThumbTextResize` 调整字号流畅化**：
+   - **根因**：`TextResizeThumb_DragDelta` 在高频事件中同步修改 `InlineTextBox.FontSize / Width / Height`，引发 RichEdit 不断重排阻塞 UI 线程。
+   - **修复**：改为 `CompositionTarget.Rendering` VSync 帧合并（每帧最多计算一次 0.5px 量化字号与边界），缩放期间完全冻结 `InlineTextBox` 的布局与样式（跳过 `ApplyStyleToInlineTextBox` 且 `PositionTextControlVisuals` 在 `_isTextResizing` 为 `true` 时不改动 `InlineTextBox` 几何），仅在 `DragCompleted` 时一次性同步。
+3. **更新 `17B` 自测用例**：校验编辑态与非编辑态逐像素完全一致（差异字节 `== 0`）、编辑态无描边非空可见/空串不可见，以及 `ComputeTextCaretAndSelection` 在空串、行首、行中、行尾、换行结尾新行与选区下的精确坐标。

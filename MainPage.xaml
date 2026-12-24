@@ -8,6 +8,147 @@
     xmlns:local="using:MicroWinUI"
     mc:Ignorable="d">
 
+    <Page.Resources>
+        <!-- 对齐 Mile.Xaml SunValley 主题的自定义工具按钮样式（含圆角选中底色与底部向下箭头） -->
+        <Style x:Key="SunValleyCustomToolButtonStyle" TargetType="InkToolbarCustomToolButton">
+            <Setter Property="MinWidth" Value="{ThemeResource InkToolbarButtonWidth}"/>
+            <Setter Property="MinHeight" Value="{ThemeResource InkToolbarButtonHeight}"/>
+            <Setter Property="MaxWidth" Value="{ThemeResource InkToolbarButtonWidth}"/>
+            <Setter Property="MaxHeight" Value="{ThemeResource InkToolbarButtonHeight}"/>
+            <Setter Property="Background" Value="{ThemeResource InkToolbarButtonBackground}"/>
+            <Setter Property="Foreground" Value="{ThemeResource InkToolbarButtonForeground}"/>
+            <Setter Property="BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrush}"/>
+            <Setter Property="BorderThickness" Value="{ThemeResource InkToolbarButtonBorderThemeThickness}"/>
+            <Setter Property="FontSize" Value="16"/>
+            <Setter Property="Padding" Value="0"/>
+            <Setter Property="UseSystemFocusVisuals" Value="True"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="InkToolbarCustomToolButton">
+                        <Grid x:Name="RootElement"
+                              Background="Transparent"
+                              Width="{ThemeResource InkToolbarButtonWidth}"
+                              Height="{ThemeResource InkToolbarButtonHeight}">
+                            <VisualStateManager.VisualStateGroups>
+                                <VisualStateGroup x:Name="CommonStates">
+                                    <VisualState x:Name="Normal"/>
+                                    <VisualState x:Name="PointerOver">
+                                        <VisualState.Setters>
+                                            <Setter Target="StateOverlayBorder.Background" Value="{ThemeResource InkToolbarButtonBackgroundPointerOver}"/>
+                                            <Setter Target="StateOverlayBorder.BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrushPointerOver}"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonForegroundPointerOver}"/>
+                                            <Setter Target="ExtensionGlyph.Foreground" Value="{ThemeResource InkToolbarButtonHoverForegroundThemeBrush}"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Pressed">
+                                        <VisualState.Setters>
+                                            <Setter Target="StateOverlayBorder.Background" Value="{ThemeResource InkToolbarButtonBackgroundPressed}"/>
+                                            <Setter Target="StateOverlayBorder.BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrushPressed}"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonForegroundPressed}"/>
+                                            <Setter Target="ExtensionGlyph.Foreground" Value="{ThemeResource InkToolbarButtonPressedForegroundThemeBrush}"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="Disabled">
+                                        <VisualState.Setters>
+                                            <Setter Target="StateOverlayBorder.Background" Value="{ThemeResource InkToolbarButtonBackgroundDisabled}"/>
+                                            <Setter Target="StateOverlayBorder.BorderBrush" Value="{ThemeResource InkToolbarButtonBorderBrushDisabled}"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonForegroundDisabled}"/>
+                                            <Setter Target="ExtensionGlyph.Foreground" Value="{ThemeResource InkToolbarDisabledForegroundThemeBrush}"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup x:Name="CheckStates">
+                                    <VisualState x:Name="Unchecked"/>
+                                    <VisualState x:Name="Indeterminate"/>
+                                    <VisualState x:Name="Checked">
+                                        <VisualState.Setters>
+                                            <Setter Target="SelectedBackgroundBorder.Opacity" Value="1"/>
+                                            <Setter Target="Content.Foreground" Value="{ThemeResource InkToolbarButtonSelectedForeground}"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                                <VisualStateGroup x:Name="FocusStates">
+                                    <VisualState x:Name="Focused"/>
+                                    <VisualState x:Name="Unfocused"/>
+                                    <VisualState x:Name="PointerFocused"/>
+                                </VisualStateGroup>
+                                <VisualStateGroup x:Name="GlyphVisualStates">
+                                    <VisualState x:Name="ShowExtensionGlyph">
+                                        <VisualState.Setters>
+                                            <Setter Target="ExtensionGlyph.Opacity" Value="1"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="HideExtensionGlyph"/>
+                                </VisualStateGroup>
+                                <VisualStateGroup x:Name="ButtonFlyoutDirectionStates">
+                                    <VisualState x:Name="BottomDirection"/>
+                                    <VisualState x:Name="TopDirection">
+                                        <VisualState.Setters>
+                                            <Setter Target="ExtensionGlyph.HorizontalAlignment" Value="Center"/>
+                                            <Setter Target="ExtensionGlyph.VerticalAlignment" Value="Top"/>
+                                            <Setter Target="ExtensionGlyph.Margin" Value="0,2,0,0"/>
+                                            <Setter Target="ExtensionGlyph.Text" Value="&#xE96D;"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="RightDirection">
+                                        <VisualState.Setters>
+                                            <Setter Target="ExtensionGlyph.HorizontalAlignment" Value="Right"/>
+                                            <Setter Target="ExtensionGlyph.VerticalAlignment" Value="Center"/>
+                                            <Setter Target="ExtensionGlyph.Margin" Value="0,0,2,0"/>
+                                            <Setter Target="ExtensionGlyph.Text" Value="&#xE26B;"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                    <VisualState x:Name="LeftDirection">
+                                        <VisualState.Setters>
+                                            <Setter Target="ExtensionGlyph.HorizontalAlignment" Value="Left"/>
+                                            <Setter Target="ExtensionGlyph.VerticalAlignment" Value="Center"/>
+                                            <Setter Target="ExtensionGlyph.Margin" Value="2,0,0,0"/>
+                                            <Setter Target="ExtensionGlyph.Text" Value="&#xE26C;"/>
+                                        </VisualState.Setters>
+                                    </VisualState>
+                                </VisualStateGroup>
+                            </VisualStateManager.VisualStateGroups>
+
+                            <Border x:Name="SelectedBackgroundBorder"
+                                    Margin="1,0"
+                                    CornerRadius="{ThemeResource ControlCornerRadius}"
+                                    Background="{ThemeResource InkToolbarButtonSelectedBackground}"
+                                    BorderBrush="{ThemeResource InkToolbarButtonSelectedBorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"
+                                    Opacity="0"/>
+                            <Border x:Name="StateOverlayBorder"
+                                    Margin="1,0"
+                                    CornerRadius="{ThemeResource ControlCornerRadius}"
+                                    Background="{TemplateBinding Background}"
+                                    BorderBrush="{TemplateBinding BorderBrush}"
+                                    BorderThickness="{TemplateBinding BorderThickness}"/>
+                            <TextBlock x:Name="ExtensionGlyph"
+                                       FontFamily="{ThemeResource SymbolThemeFontFamily}"
+                                       FontSize="8"
+                                       LineHeight="8"
+                                       LineStackingStrategy="BlockLineHeight"
+                                       TextLineBounds="Tight"
+                                       TextAlignment="Center"
+                                       HorizontalAlignment="Center"
+                                       VerticalAlignment="Bottom"
+                                       Margin="0,0,0,2"
+                                       Foreground="{ThemeResource InkToolbarAccentColorForegroundThemeBrush}"
+                                       Opacity="0"
+                                       Text="&#xE228;"
+                                       AutomationProperties.AccessibilityView="Raw"
+                                       HighContrastAdjustment="None"/>
+                            <ContentPresenter x:Name="Content"
+                                              HorizontalAlignment="Center"
+                                              VerticalAlignment="Center"
+                                              Foreground="{TemplateBinding Foreground}"
+                                              HighContrastAdjustment="None"/>
+                        </Grid>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
+    </Page.Resources>
+
     <Grid x:Name="RootPageGrid">
         <Grid.RowDefinitions>
             <RowDefinition Height="Auto"/>
@@ -18,7 +159,6 @@
         <!-- 工具栏区域 -->
         <Grid Grid.Row="0" Background="Transparent" BorderThickness="0,0,0,1" BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}">
             <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="Auto"/>
                 <ColumnDefinition Width="*"/>
             </Grid.ColumnDefinitions>
@@ -31,147 +171,124 @@
                         InkDrawingAttributesChanged="MainInkToolbar_InkDrawingAttributesChanged"
                         EraseAllClicked="MainInkToolbar_EraseAllClicked"
                         IsEnabled="False">
-                <InkToolbarCustomToggleButton x:Name="HandToolButton" Click="HandToolButton_Click" ToolTipService.ToolTip="抓手工具" IsEnabled="{x:Bind IsCheckedNegation(HandToolButton.IsChecked), Mode=OneWay}">
-                    <FontIcon Glyph="&#xE7C9;"/>
-                </InkToolbarCustomToggleButton>
-                <InkToolbarCustomToggleButton x:Name="ColorPickerButton" Click="ColorPickerButton_Click" ToolTipService.ToolTip="取色工具">
-                    <FontIcon Glyph="&#xEF3C;"/>
-                </InkToolbarCustomToggleButton>
-                <InkToolbarCustomToggleButton x:Name="CropButton" Click="CropButton_Click" ToolTipService.ToolTip="裁剪" IsEnabled="{x:Bind IsCheckedNegation(CropButton.IsChecked), Mode=OneWay}">
-                    <FontIcon Glyph="&#xE7A8;"/>
-                </InkToolbarCustomToggleButton>
-                <InkToolbarCustomToggleButton x:Name="RectToolButton" Click="RectToolButton_Click" ToolTipService.ToolTip="矩形工具（再次点击调节参数）">
-                    <FontIcon Glyph="&#xE739;"/>
-                </InkToolbarCustomToggleButton>
-                <InkToolbarCustomToggleButton x:Name="EllipseToolButton" Click="EllipseToolButton_Click" ToolTipService.ToolTip="椭圆工具（再次点击调节参数）">
-                    <FontIcon Glyph="&#xEA3A;"/>
-                </InkToolbarCustomToggleButton>
-                <InkToolbarCustomToggleButton x:Name="TextToolButton" Click="TextToolButton_Click" ToolTipService.ToolTip="文字工具（再次点击调节参数）">
-                    <FontIcon Glyph="&#xE8C1;"/>
-                </InkToolbarCustomToggleButton>
-                <InkToolbarCustomToggleButton x:Name="ArrowToolButton" Click="ArrowToolButton_Click" ToolTipService.ToolTip="箭头和线段工具（再次点击调节参数）">
-                    <FontIcon Glyph="&#xE8AD;"/>
-                </InkToolbarCustomToggleButton>
+                <InkToolbarCustomToolButton x:Name="HandToolButton" Style="{StaticResource SunValleyCustomToolButtonStyle}" ToolTipService.ToolTip="抓手工具">
+                    <FontIcon Glyph="&#xE7C9;" FontSize="16"/>
+                </InkToolbarCustomToolButton>
+                <InkToolbarCustomToolButton x:Name="ColorPickerButton" Style="{StaticResource SunValleyCustomToolButtonStyle}" ToolTipService.ToolTip="取色工具">
+                    <FontIcon Glyph="&#xEF3C;" FontSize="16"/>
+                </InkToolbarCustomToolButton>
+                <InkToolbarCustomToolButton x:Name="CropButton" Style="{StaticResource SunValleyCustomToolButtonStyle}" ToolTipService.ToolTip="裁剪">
+                    <FontIcon Glyph="&#xE7A8;" FontSize="16"/>
+                </InkToolbarCustomToolButton>
+                <InkToolbarCustomToolButton x:Name="RectToolButton" Style="{StaticResource SunValleyCustomToolButtonStyle}" Tag="Rectangle" Click="VectorToolButton_Click" ToolTipService.ToolTip="矩形工具（再次点击展开参数）">
+                    <FontIcon Glyph="&#xE739;" FontSize="16"/>
+                    <InkToolbarCustomToolButton.ConfigurationContent>
+                        <StackPanel x:Name="RectToolPanel" Width="272" Spacing="10" Padding="14,12" Loaded="VectorConfigPanel_Loaded" Unloaded="VectorConfigPanel_Unloaded">
+                            <TextBlock Text="矩形工具参数" FontWeight="SemiBold" FontSize="14"/>
+                            <TextBlock Text="颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel x:Name="RectColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+                            <Grid>
+                                <TextBlock Text="线条粗细" FontSize="12"/>
+                                <TextBlock x:Name="RectThicknessValueText" Text="4 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </Grid>
+                            <Slider x:Name="RectThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="RectSettings_Changed"/>
+                            <Grid>
+                                <TextBlock Text="圆角大小" FontSize="12"/>
+                                <TextBlock x:Name="RectCornerValueText" Text="0%" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </Grid>
+                            <Slider x:Name="RectCornerSlider" Minimum="0" Maximum="100" StepFrequency="1" Value="0" ValueChanged="RectSettings_Changed"/>
+                            <CheckBox x:Name="RectFilledCheckBox" Content="填充矩形" IsChecked="False" Checked="RectSettings_Changed" Unchecked="RectSettings_Changed"/>
+                        </StackPanel>
+                    </InkToolbarCustomToolButton.ConfigurationContent>
+                </InkToolbarCustomToolButton>
+                <InkToolbarCustomToolButton x:Name="EllipseToolButton" Style="{StaticResource SunValleyCustomToolButtonStyle}" Tag="Ellipse" Click="VectorToolButton_Click" ToolTipService.ToolTip="椭圆工具（再次点击展开参数）">
+                    <FontIcon Glyph="&#xEA3A;" FontSize="16"/>
+                    <InkToolbarCustomToolButton.ConfigurationContent>
+                        <StackPanel x:Name="EllipseToolPanel" Width="272" Spacing="10" Padding="14,12" Loaded="VectorConfigPanel_Loaded" Unloaded="VectorConfigPanel_Unloaded">
+                            <TextBlock Text="椭圆工具参数" FontWeight="SemiBold" FontSize="14"/>
+                            <TextBlock Text="颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel x:Name="EllipseColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+                            <Grid>
+                                <TextBlock Text="线条粗细" FontSize="12"/>
+                                <TextBlock x:Name="EllipseThicknessValueText" Text="4 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </Grid>
+                            <Slider x:Name="EllipseThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="EllipseSettings_Changed"/>
+                            <CheckBox x:Name="EllipseFilledCheckBox" Content="填充图形" IsChecked="False" Checked="EllipseSettings_Changed" Unchecked="EllipseSettings_Changed"/>
+                        </StackPanel>
+                    </InkToolbarCustomToolButton.ConfigurationContent>
+                </InkToolbarCustomToolButton>
+                <InkToolbarCustomToolButton x:Name="TextToolButton" Style="{StaticResource SunValleyCustomToolButtonStyle}" Tag="Text" Click="VectorToolButton_Click" ToolTipService.ToolTip="文字工具（再次点击展开参数）">
+                    <FontIcon Glyph="&#xE8C1;" FontSize="16"/>
+                    <InkToolbarCustomToolButton.ConfigurationContent>
+                        <StackPanel x:Name="TextToolPanel" Width="292" Spacing="8" Padding="14,12" Loaded="VectorConfigPanel_Loaded" Unloaded="VectorConfigPanel_Unloaded">
+                            <TextBlock Text="文字工具参数" FontWeight="SemiBold" FontSize="14"/>
+
+                            <TextBlock Text="字体" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <ComboBox x:Name="TextFontComboBox" HorizontalAlignment="Stretch" SelectionChanged="TextSettings_Changed"/>
+
+                            <Grid>
+                                <TextBlock Text="字号" FontSize="12"/>
+                                <TextBlock x:Name="TextFontSizeValueText" Text="32 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </Grid>
+                            <Slider x:Name="TextFontSizeSlider" Minimum="8" Maximum="400" StepFrequency="1" Value="32" ValueChanged="TextSettings_Changed"/>
+
+                            <TextBlock Text="文字颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel x:Name="TextColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+
+                            <StackPanel Orientation="Horizontal" Spacing="16">
+                                <CheckBox x:Name="TextBoldCheckBox" Content="加粗" IsChecked="False" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
+                                <CheckBox x:Name="TextItalicCheckBox" Content="斜体" IsChecked="False" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
+                            </StackPanel>
+
+                            <CheckBox x:Name="TextOutlineCheckBox" Content="文字描边" IsChecked="False" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
+
+                            <Grid>
+                                <TextBlock Text="描边粗细" FontSize="12"/>
+                                <TextBlock x:Name="TextOutlineThicknessValueText" Text="2 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </Grid>
+                            <Slider x:Name="TextOutlineThicknessSlider" Minimum="1" Maximum="12" StepFrequency="0.5" Value="2" IsEnabled="False" ValueChanged="TextSettings_Changed"/>
+
+                            <TextBlock Text="描边颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel x:Name="TextOutlineColorSwatchesPanel" Orientation="Horizontal" Spacing="6" IsHitTestVisible="False" Opacity="0.45"/>
+                        </StackPanel>
+                    </InkToolbarCustomToolButton.ConfigurationContent>
+                </InkToolbarCustomToolButton>
+                <InkToolbarCustomToolButton x:Name="ArrowToolButton" Style="{StaticResource SunValleyCustomToolButtonStyle}" Tag="Arrow" Click="VectorToolButton_Click" ToolTipService.ToolTip="箭头和线段工具（再次点击展开参数）">
+                    <FontIcon Glyph="&#xE8AD;" FontSize="16"/>
+                    <InkToolbarCustomToolButton.ConfigurationContent>
+                        <StackPanel x:Name="ArrowToolPanel" Width="282" Spacing="10" Padding="14,12" Loaded="VectorConfigPanel_Loaded" Unloaded="VectorConfigPanel_Unloaded">
+                            <TextBlock Text="箭头和线段参数" FontWeight="SemiBold" FontSize="14"/>
+
+                            <TextBlock Text="箭头样式" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <ComboBox x:Name="ArrowStyleComboBox" HorizontalAlignment="Stretch" SelectedIndex="2" SelectionChanged="ArrowSettings_Changed">
+                                <ComboBoxItem Content="尖括号箭头" Tag="Chevron"/>
+                                <ComboBoxItem Content="三角镂空箭头" Tag="HollowTriangle"/>
+                                <ComboBoxItem Content="三角填充箭头" Tag="FilledTriangle"/>
+                            </ComboBox>
+
+                            <TextBlock Text="箭头方向" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <ComboBox x:Name="ArrowDirectionComboBox" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="ArrowSettings_Changed">
+                                <ComboBoxItem Content="单向箭头" Tag="Single"/>
+                                <ComboBoxItem Content="双向箭头" Tag="Double"/>
+                                <ComboBoxItem Content="无箭头（纯线段）" Tag="None"/>
+                            </ComboBox>
+
+                            <CheckBox x:Name="ArrowRoundedCheckBox" Content="线条和箭头圆角" IsChecked="True" Checked="ArrowSettings_Changed" Unchecked="ArrowSettings_Changed"/>
+
+                            <Grid>
+                                <TextBlock Text="线条粗细" FontSize="12"/>
+                                <TextBlock x:Name="ArrowThicknessValueText" Text="4 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </Grid>
+                            <Slider x:Name="ArrowThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="ArrowSettings_Changed"/>
+
+                            <TextBlock Text="颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel x:Name="ArrowColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+                        </StackPanel>
+                    </InkToolbarCustomToolButton.ConfigurationContent>
+                </InkToolbarCustomToolButton>
             </InkToolbar>
 
-            <!-- 矢量工具参数快捷入口（仅选中矩形/椭圆/文字/箭头工具时显示） -->
-            <Button x:Name="ToolSettingsButton"
-                    Grid.Column="1"
-                    VerticalAlignment="Center"
-                    Margin="8,0,0,0"
-                    Padding="10,4"
-                    Visibility="Collapsed"
-                    ToolTipService.ToolTip="调节当前工具参数">
-                <Button.Flyout>
-                    <Flyout x:Name="VectorToolSettingsFlyout"
-                            Placement="Bottom"
-                            Opening="VectorToolSettingsFlyout_Opening"
-                            Closed="VectorToolSettingsFlyout_Closed">
-                        <Grid>
-                            <!-- 矩形工具参数 -->
-                            <StackPanel x:Name="RectToolPanel" Width="250" Spacing="10" Padding="4" Visibility="Collapsed">
-                                <TextBlock Text="矩形工具参数" FontWeight="SemiBold" FontSize="14"/>
-                                <TextBlock Text="颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                <StackPanel x:Name="RectColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
-                                <Grid>
-                                    <TextBlock Text="线条粗细" FontSize="12"/>
-                                    <TextBlock x:Name="RectThicknessValueText" Text="4 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </Grid>
-                                <Slider x:Name="RectThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="RectSettings_Changed"/>
-                                <Grid>
-                                    <TextBlock Text="圆角大小" FontSize="12"/>
-                                    <TextBlock x:Name="RectCornerValueText" Text="0%" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </Grid>
-                                <Slider x:Name="RectCornerSlider" Minimum="0" Maximum="100" StepFrequency="1" Value="0" ValueChanged="RectSettings_Changed"/>
-                                <CheckBox x:Name="RectFilledCheckBox" Content="填充矩形" IsChecked="False" Checked="RectSettings_Changed" Unchecked="RectSettings_Changed"/>
-                            </StackPanel>
-
-                            <!-- 椭圆工具参数 -->
-                            <StackPanel x:Name="EllipseToolPanel" Width="250" Spacing="10" Padding="4" Visibility="Collapsed">
-                                <TextBlock Text="椭圆工具参数" FontWeight="SemiBold" FontSize="14"/>
-                                <TextBlock Text="颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                <StackPanel x:Name="EllipseColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
-                                <Grid>
-                                    <TextBlock Text="线条粗细" FontSize="12"/>
-                                    <TextBlock x:Name="EllipseThicknessValueText" Text="4 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </Grid>
-                                <Slider x:Name="EllipseThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="EllipseSettings_Changed"/>
-                                <CheckBox x:Name="EllipseFilledCheckBox" Content="填充图形" IsChecked="False" Checked="EllipseSettings_Changed" Unchecked="EllipseSettings_Changed"/>
-                            </StackPanel>
-
-                            <!-- 文字工具参数 -->
-                            <StackPanel x:Name="TextToolPanel" Width="270" Spacing="8" Padding="4" Visibility="Collapsed">
-                                <TextBlock Text="文字工具参数" FontWeight="SemiBold" FontSize="14"/>
-
-                                <TextBlock Text="字体" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                <ComboBox x:Name="TextFontComboBox" HorizontalAlignment="Stretch" SelectionChanged="TextSettings_Changed"/>
-
-                                <Grid>
-                                    <TextBlock Text="字号" FontSize="12"/>
-                                    <TextBlock x:Name="TextFontSizeValueText" Text="32 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </Grid>
-                                <Slider x:Name="TextFontSizeSlider" Minimum="8" Maximum="400" StepFrequency="1" Value="32" ValueChanged="TextSettings_Changed"/>
-
-                                <TextBlock Text="文字颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                <StackPanel x:Name="TextColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
-
-                                <StackPanel Orientation="Horizontal" Spacing="16">
-                                    <CheckBox x:Name="TextBoldCheckBox" Content="加粗" IsChecked="False" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
-                                    <CheckBox x:Name="TextItalicCheckBox" Content="斜体" IsChecked="False" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
-                                </StackPanel>
-
-                                <CheckBox x:Name="TextOutlineCheckBox" Content="文字描边" IsChecked="False" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
-
-                                <Grid>
-                                    <TextBlock Text="描边粗细" FontSize="12"/>
-                                    <TextBlock x:Name="TextOutlineThicknessValueText" Text="2 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </Grid>
-                                <Slider x:Name="TextOutlineThicknessSlider" Minimum="1" Maximum="12" StepFrequency="0.5" Value="2" IsEnabled="False" ValueChanged="TextSettings_Changed"/>
-
-                                <TextBlock Text="描边颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                <StackPanel x:Name="TextOutlineColorSwatchesPanel" Orientation="Horizontal" Spacing="6" IsHitTestVisible="False" Opacity="0.45"/>
-                            </StackPanel>
-
-                            <!-- 箭头和线段工具参数 -->
-                            <StackPanel x:Name="ArrowToolPanel" Width="260" Spacing="10" Padding="4" Visibility="Collapsed">
-                                <TextBlock Text="箭头和线段参数" FontWeight="SemiBold" FontSize="14"/>
-
-                                <TextBlock Text="箭头样式" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                <ComboBox x:Name="ArrowStyleComboBox" HorizontalAlignment="Stretch" SelectedIndex="2" SelectionChanged="ArrowSettings_Changed">
-                                    <ComboBoxItem Content="尖括号箭头" Tag="Chevron"/>
-                                    <ComboBoxItem Content="三角镂空箭头" Tag="HollowTriangle"/>
-                                    <ComboBoxItem Content="三角填充箭头" Tag="FilledTriangle"/>
-                                </ComboBox>
-
-                                <TextBlock Text="箭头方向" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                <ComboBox x:Name="ArrowDirectionComboBox" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="ArrowSettings_Changed">
-                                    <ComboBoxItem Content="单向箭头" Tag="Single"/>
-                                    <ComboBoxItem Content="双向箭头" Tag="Double"/>
-                                    <ComboBoxItem Content="无箭头（纯线段）" Tag="None"/>
-                                </ComboBox>
-
-                                <CheckBox x:Name="ArrowRoundedCheckBox" Content="线条和箭头圆角" IsChecked="True" Checked="ArrowSettings_Changed" Unchecked="ArrowSettings_Changed"/>
-
-                                <Grid>
-                                    <TextBlock Text="线条粗细" FontSize="12"/>
-                                    <TextBlock x:Name="ArrowThicknessValueText" Text="4 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                </Grid>
-                                <Slider x:Name="ArrowThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="ArrowSettings_Changed"/>
-
-                                <TextBlock Text="颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                <StackPanel x:Name="ArrowColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
-                            </StackPanel>
-                        </Grid>
-                    </Flyout>
-                </Button.Flyout>
-                <StackPanel Orientation="Horizontal" Spacing="6" VerticalAlignment="Center">
-                    <Ellipse x:Name="ToolSettingsColorDot" Width="12" Height="12" Fill="#FFFF3B30" Stroke="{ThemeResource CardStrokeColorDefaultBrush}" StrokeThickness="1"/>
-                    <TextBlock x:Name="ToolSettingsLabel" Text="参数" FontSize="12" VerticalAlignment="Center"/>
-                    <FontIcon Glyph="&#xE70D;" FontSize="10" VerticalAlignment="Center"/>
-                </StackPanel>
-            </Button>
-
-            <CommandBar Grid.Column="2" DefaultLabelPosition="Right" Background="Transparent" HorizontalAlignment="Right" OverflowButtonVisibility="Collapsed">
+            <CommandBar Grid.Column="1" DefaultLabelPosition="Right" Background="Transparent" HorizontalAlignment="Right" OverflowButtonVisibility="Collapsed">
                 <AppBarButton x:Name="SdrLayerButton" Icon="Setting" Label="SDR 层" Visibility="Collapsed" ToolTipService.ToolTip="HDR 独立 SDR 层预览与调节（支持 Ultra HDR JPEG / PNG，不影响 HDR 层）">
                     <AppBarButton.Flyout>
                         <Flyout Placement="BottomEdgeAlignedRight">

@@ -12,6 +12,7 @@ using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Controls.Primitives;
 using Windows.UI.Xaml.Input;
 using Windows.UI.Xaml.Media;
+using Windows.UI.Xaml.Shapes;
 
 namespace MicroWinUI
 {
@@ -89,6 +90,17 @@ namespace MicroWinUI
         private bool _isSyncingInlineTextBox = false;
         private bool _isPointerOverHandle = false;
 
+        // 编辑态 DirectWrite 光标闪烁与选区状态
+        private readonly DispatcherTimer _caretBlinkTimer;
+        private bool _caretBlinkVisible = true;
+        private bool _isInlineEditorFocused = false;
+        private Brush _cachedSelectionAccentBrush;
+
+        // 编辑态字号拖拽 VSync 帧合并与 RichEdit 冻结状态
+        private bool _isTextResizing = false;
+        private bool _textResizeFramePending = false;
+        private bool _isTextResizeHooked = false;
+
         private const double ThumbSize = 14.0;
         private const double CornerArcSize = 20.0;
         private const double CornerArcOffset = 18.0;
@@ -108,6 +120,12 @@ namespace MicroWinUI
             ThumbTextResize.AddHandler(UIElement.PointerPressedEvent, trackResizePointer, true);
             ThumbTextResize.AddHandler(UIElement.PointerMovedEvent, trackResizePointer, true);
             ThumbTextResize.AddHandler(UIElement.PointerReleasedEvent, trackResizePointer, true);
+
+            _caretBlinkTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(530)
+            };
+            _caretBlinkTimer.Tick += CaretBlinkTimer_Tick;
         }
 
         public void Bind(
@@ -167,6 +185,11 @@ namespace MicroWinUI
 
         public void ResetAllState()
         {
+            StopTextResizeFrameLoop();
+            StopCaretBlink();
+            _isInlineEditorFocused = false;
+            _isTextResizing = false;
+            _textResizeFramePending = false;
             CommitTextEditing(commitChanges: false);
             _isCreating = false;
             _isMoving = false;
@@ -181,6 +204,9 @@ namespace MicroWinUI
             _selectedAnnotation = null;
             _hoveredTextAnnotation = null;
             DragBadgeBorder.Visibility = Visibility.Collapsed;
+            TextSelectionCanvas.Visibility = Visibility.Collapsed;
+            TextSelectionCanvas.Children.Clear();
+            TextCaretVisual.Visibility = Visibility.Collapsed;
             if (hadSelection)
             {
                 SelectionChanged?.Invoke(this, null);
@@ -195,7 +221,10 @@ namespace MicroWinUI
         {
             if (_editingTextAnnotation != null)
             {
-                ApplyStyleToInlineTextBox(_editingTextAnnotation);
+                if (!_isTextResizing)
+                {
+                    ApplyStyleToInlineTextBox(_editingTextAnnotation);
+                }
                 UpdateTextBoundsFromContent(_editingTextAnnotation);
             }
             else if (_selectedAnnotation != null && _selectedAnnotation.Kind == AnnotationKind.Text)
@@ -226,10 +255,18 @@ namespace MicroWinUI
 
             var item = _editingTextAnnotation;
             _editingTextAnnotation = null;
+            StopTextResizeFrameLoop();
+            StopCaretBlink();
+            _isInlineEditorFocused = false;
+            _isTextResizing = false;
+            _textResizeFramePending = false;
             if (_resizingTextTarget == item) _resizingTextTarget = null;
             _lastTextResizeUiPos = null;
 
             InlineTextBox.Visibility = Visibility.Collapsed;
+            TextSelectionCanvas.Visibility = Visibility.Collapsed;
+            TextSelectionCanvas.Children.Clear();
+            TextCaretVisual.Visibility = Visibility.Collapsed;
 
             if (commitChanges)
             {
@@ -460,6 +497,8 @@ namespace MicroWinUI
             TextControlBorder.Visibility = Visibility.Collapsed;
             SetTextMoveEdgesVisibility(Visibility.Collapsed);
             ThumbTextResize.Visibility = Visibility.Collapsed;
+            TextSelectionCanvas.Visibility = Visibility.Collapsed;
+            TextCaretVisual.Visibility = Visibility.Collapsed;
 
             if (!_activeTool.HasValue)
                 return;
@@ -622,14 +661,21 @@ namespace MicroWinUI
             if (showInlineEditor)
             {
                 InlineTextBox.Visibility = Visibility.Visible;
-                Canvas.SetLeft(InlineTextBox, x);
-                Canvas.SetTop(InlineTextBox, y);
-                InlineTextBox.Width = contentW + Math.Max(8.0, pad);
-                InlineTextBox.Height = contentH + 2.0;
+                // 拖拽调整字号期间冻结透明 InlineTextBox 的位置与尺寸，彻底消除 RichEdit 同步重排卡顿
+                if (!_isTextResizing)
+                {
+                    Canvas.SetLeft(InlineTextBox, x);
+                    Canvas.SetTop(InlineTextBox, y);
+                    InlineTextBox.Width = contentW + Math.Max(8.0, pad);
+                    InlineTextBox.Height = contentH + 2.0;
+                }
+                UpdateTextCaretAndSelectionVisuals();
             }
             else
             {
                 InlineTextBox.Visibility = Visibility.Collapsed;
+                TextSelectionCanvas.Visibility = Visibility.Collapsed;
+                TextCaretVisual.Visibility = Visibility.Collapsed;
             }
         }
 
@@ -1459,12 +1505,16 @@ namespace MicroWinUI
             }
 
             EditingAnnotationChanged?.Invoke(this, item.Id);
+            _caretBlinkVisible = true;
+            _isInlineEditorFocused = true;
             RefreshOverlayVisuals();
             AnnotationsChanged?.Invoke(this, EventArgs.Empty);
 
             InlineTextBox.Focus(FocusState.Programmatic);
             InlineTextBox.SelectionStart = InlineTextBox.Text.Length;
             InlineTextBox.SelectionLength = 0;
+            StartCaretBlink();
+            UpdateTextCaretAndSelectionVisuals();
         }
 
         private void ApplyStyleToInlineTextBox(VectorAnnotation item)
@@ -1476,7 +1526,7 @@ namespace MicroWinUI
                 _inlineTextFontFamilyName = fontName;
             }
 
-            double uiFontSize = Math.Max(8.0, item.FontSize * (_logicalHeight / _pixelHeight));
+            double uiFontSize = Math.Max(4.0, item.FontSize * (_logicalHeight / _pixelHeight));
             if (Math.Abs(InlineTextBox.FontSize - uiFontSize) > 0.05)
             {
                 InlineTextBox.FontSize = uiFontSize;
@@ -1501,6 +1551,134 @@ namespace MicroWinUI
             }
         }
 
+        private void StartCaretBlink()
+        {
+            _caretBlinkVisible = true;
+            _caretBlinkTimer.Stop();
+            _caretBlinkTimer.Start();
+        }
+
+        private void StopCaretBlink()
+        {
+            _caretBlinkTimer.Stop();
+            _caretBlinkVisible = false;
+        }
+
+        private void CaretBlinkTimer_Tick(object sender, object e)
+        {
+            if (_editingTextAnnotation == null || !_isInlineEditorFocused || _isTextResizing)
+            {
+                TextCaretVisual.Visibility = Visibility.Collapsed;
+                if (_editingTextAnnotation == null || !_isInlineEditorFocused)
+                {
+                    StopCaretBlink();
+                }
+                return;
+            }
+
+            _caretBlinkVisible = !_caretBlinkVisible;
+            if (InlineTextBox.SelectionLength == 0)
+            {
+                TextCaretVisual.Visibility = _caretBlinkVisible ? Visibility.Visible : Visibility.Collapsed;
+            }
+            else
+            {
+                TextCaretVisual.Visibility = Visibility.Collapsed;
+            }
+        }
+
+        private Brush GetSelectionAccentBrush()
+        {
+            if (_cachedSelectionAccentBrush == null)
+            {
+                if (Application.Current?.Resources != null &&
+                    Application.Current.Resources.TryGetValue("SystemControlHighlightAccentBrush", out object res) &&
+                    res is Brush brush)
+                {
+                    _cachedSelectionAccentBrush = brush;
+                }
+                else
+                {
+                    _cachedSelectionAccentBrush = new SolidColorBrush(Color.FromArgb(255, 0, 120, 215));
+                }
+            }
+            return _cachedSelectionAccentBrush;
+        }
+
+        private void UpdateTextCaretAndSelectionVisuals()
+        {
+            var item = _editingTextAnnotation;
+            if (item == null ||
+                _activeTool != AnnotationKind.Text ||
+                InlineTextBox.Visibility != Visibility.Visible ||
+                _canvasDevice == null)
+            {
+                TextSelectionCanvas.Visibility = Visibility.Collapsed;
+                TextSelectionCanvas.Children.Clear();
+                TextCaretVisual.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            // 拖拽字号期间隐藏闪烁光标与选区，避免高频重建 UI 子元素，松手后立即恢复精确位置
+            if (_isTextResizing)
+            {
+                TextSelectionCanvas.Visibility = Visibility.Collapsed;
+                TextCaretVisual.Visibility = Visibility.Collapsed;
+                return;
+            }
+
+            int selStart = InlineTextBox.SelectionStart;
+            int selLen = InlineTextBox.SelectionLength;
+            float maxW = (float)Math.Max(24.0, item.Width > 1.0 ? item.Width + 4.0 : 4096.0);
+            var layout = VectorAnnotationRenderer.ComputeTextCaretAndSelection(_canvasDevice, item, selStart, selLen, maxW);
+
+            // 1. 更新选区高亮矩形
+            TextSelectionCanvas.Children.Clear();
+            if (_isInlineEditorFocused && layout.SelectionRects.Count > 0)
+            {
+                var accent = GetSelectionAccentBrush();
+                for (int i = 0; i < layout.SelectionRects.Count; i++)
+                {
+                    var r = layout.SelectionRects[i];
+                    var rect = new Rectangle
+                    {
+                        Fill = accent,
+                        Opacity = 0.35,
+                        Width = Math.Max(1.0, PxToUiX(r.Width)),
+                        Height = Math.Max(1.0, PxToUiY(r.Height)),
+                        IsHitTestVisible = false
+                    };
+                    Canvas.SetLeft(rect, PxToUiX(item.X + r.X));
+                    Canvas.SetTop(rect, PxToUiY(item.Y + r.Y));
+                    TextSelectionCanvas.Children.Add(rect);
+                }
+                TextSelectionCanvas.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                TextSelectionCanvas.Visibility = Visibility.Collapsed;
+            }
+
+            // 2. 更新闪烁光标位置与尺寸
+            if (_isInlineEditorFocused && selLen == 0 && _caretBlinkVisible)
+            {
+                double invZ = InvZoom;
+                double caretW = Math.Max(1.5, 2.0 * invZ);
+                var c = layout.CaretRect;
+                TextCaretVisual.Width = caretW;
+                TextCaretVisual.CornerRadius = new CornerRadius(caretW * 0.5);
+                TextCaretVisual.BorderThickness = new Thickness(0.5 * invZ);
+                TextCaretVisual.Height = Math.Max(4.0 * invZ, PxToUiY(c.Height));
+                Canvas.SetLeft(TextCaretVisual, PxToUiX(item.X + c.X) - caretW * 0.5);
+                Canvas.SetTop(TextCaretVisual, PxToUiY(item.Y + c.Y));
+                TextCaretVisual.Visibility = Visibility.Visible;
+            }
+            else
+            {
+                TextCaretVisual.Visibility = Visibility.Collapsed;
+            }
+        }
+
         private void UpdateTextBoundsFromContent(VectorAnnotation item)
         {
             if (item == null || item.Kind != AnnotationKind.Text) return;
@@ -1517,13 +1695,43 @@ namespace MicroWinUI
 
             _editingTextAnnotation.Text = InlineTextBox.Text ?? string.Empty;
             UpdateTextBoundsFromContent(_editingTextAnnotation);
+            if (_isInlineEditorFocused)
+            {
+                StartCaretBlink();
+            }
             RefreshOverlayVisuals();
 
-            // 开启描边时实时触发底层 Win2D 外描边重绘
-            if (_editingTextAnnotation.HasTextOutline && _editingTextAnnotation.TextOutlineThickness > 0.05f)
+            // 编辑态全部文字（含无描边与带描边）均由底层 Win2D 统一渲染，需实时刷新预览
+            AnnotationsChanged?.Invoke(this, EventArgs.Empty);
+        }
+
+        private void InlineTextBox_SelectionChanged(object sender, RoutedEventArgs e)
+        {
+            if (_isSyncingInlineTextBox || _editingTextAnnotation == null || _isTextResizing)
+                return;
+
+            if (_isInlineEditorFocused)
             {
-                AnnotationsChanged?.Invoke(this, EventArgs.Empty);
+                StartCaretBlink();
             }
+            UpdateTextCaretAndSelectionVisuals();
+        }
+
+        private void InlineTextBox_GotFocus(object sender, RoutedEventArgs e)
+        {
+            if (_editingTextAnnotation == null)
+                return;
+
+            _isInlineEditorFocused = true;
+            StartCaretBlink();
+            UpdateTextCaretAndSelectionVisuals();
+        }
+
+        private void InlineTextBox_LostFocus(object sender, RoutedEventArgs e)
+        {
+            _isInlineEditorFocused = false;
+            StopCaretBlink();
+            UpdateTextCaretAndSelectionVisuals();
         }
 
         private void InlineTextBox_KeyDown(object sender, KeyRoutedEventArgs e)
@@ -1546,12 +1754,98 @@ namespace MicroWinUI
             SetCursor(CoreCursorType.SizeNorthwestSoutheast);
         }
 
+        private void ScheduleTextResizeFrame()
+        {
+            _textResizeFramePending = true;
+            if (!_isTextResizeHooked)
+            {
+                _isTextResizeHooked = true;
+                CompositionTarget.Rendering += OnTextResizeRenderingFrame;
+            }
+        }
+
+        private void StopTextResizeFrameLoop()
+        {
+            if (_isTextResizeHooked)
+            {
+                _isTextResizeHooked = false;
+                CompositionTarget.Rendering -= OnTextResizeRenderingFrame;
+            }
+        }
+
+        private void OnTextResizeRenderingFrame(object sender, object e)
+        {
+            if (!_textResizeFramePending)
+            {
+                if (!_isTextResizing)
+                {
+                    StopTextResizeFrameLoop();
+                }
+                return;
+            }
+
+            _textResizeFramePending = false;
+            ApplyPendingTextResize();
+
+            if (!_isTextResizing)
+            {
+                StopTextResizeFrameLoop();
+            }
+        }
+
+        private void ApplyPendingTextResize()
+        {
+            var target = _resizingTextTarget ?? _editingTextAnnotation ?? _selectedAnnotation;
+            if (target == null || target.Kind != AnnotationKind.Text) return;
+
+            double newW, newH;
+            if (_textResizeHasAbsoluteStart && _lastTextResizeUiPos.HasValue)
+            {
+                // 直接使用 RootGrid 绝对指针坐标计算新宽高，彻底避免 Thumb 移动造成的正反馈震荡
+                double curPxX = UiToPxX(_lastTextResizeUiPos.Value.X);
+                double curPxY = UiToPxY(_lastTextResizeUiPos.Value.Y);
+                newW = Math.Max(16.0, curPxX - _textResizeStartPointerOffsetX - target.X);
+                newH = Math.Max(16.0, curPxY - _textResizeStartPointerOffsetY - target.Y);
+            }
+            else
+            {
+                newW = Math.Max(16.0, _textResizeOrigW + _textResizeTotalDx);
+                newH = Math.Max(16.0, _textResizeOrigH + _textResizeTotalDy);
+            }
+            double newDiag = Math.Sqrt(newW * newW + newH * newH);
+
+            // 按 0.5px 量化防抖，避免亚像素微抖动重复触发 TextLayout 测量与 GPU 重绘
+            float nextFontSize = (float)(Math.Round(VectorAnnotation.ComputeScaledFontSize(
+                _textResizeInitialFontSize,
+                _textResizeInitialDiag,
+                newDiag) * 2.0) / 2.0);
+            if (Math.Abs(nextFontSize - target.FontSize) < 0.01f)
+                return;
+
+            target.FontSize = nextFontSize;
+            UpdateTextBoundsFromContent(target);
+
+            // 缩放期间绝不修改 InlineTextBox 的 FontSize/Width/Height，彻底消除 RichEdit 重排卡顿；
+            // 仅刷新 Win2D 矢量画面与轻量边框/徽章
+            ShowDragBadge($"字号 {(int)Math.Round(target.FontSize)} px", PxToUiX(target.X + target.Width), PxToUiY(target.Y + target.Height));
+            RefreshOverlayVisuals();
+            AnnotationsChanged?.Invoke(this, EventArgs.Empty);
+        }
+
         private void TextResizeThumb_DragStarted(object sender, DragStartedEventArgs e)
         {
             var target = _editingTextAnnotation ?? _hoveredTextAnnotation ?? _selectedAnnotation;
             if (target == null || target.Kind != AnnotationKind.Text) return;
             _resizingTextTarget = target;
             _hoveredTextAnnotation = target;
+            _isTextResizing = true;
+            _textResizeFramePending = false;
+
+            if (_editingTextAnnotation == target)
+            {
+                TextSelectionCanvas.Visibility = Visibility.Collapsed;
+                TextCaretVisual.Visibility = Visibility.Collapsed;
+            }
 
             _textResizeInitialFontSize = target.FontSize;
             _textResizeOrigW = Math.Max(16.0, target.Width);
@@ -1579,53 +1873,27 @@ namespace MicroWinUI
             var target = _resizingTextTarget ?? _editingTextAnnotation ?? _selectedAnnotation;
             if (target == null || target.Kind != AnnotationKind.Text) return;
 
-            double newW, newH;
-            if (_textResizeHasAbsoluteStart && _lastTextResizeUiPos.HasValue)
-            {
-                // 直接使用 RootGrid 绝对指针坐标计算新宽高，彻底避免 Thumb 移动造成的正反馈震荡
-                double curPxX = UiToPxX(_lastTextResizeUiPos.Value.X);
-                double curPxY = UiToPxY(_lastTextResizeUiPos.Value.Y);
-                newW = Math.Max(16.0, curPxX - _textResizeStartPointerOffsetX - target.X);
-                newH = Math.Max(16.0, curPxY - _textResizeStartPointerOffsetY - target.Y);
-            }
-            else
+            if (!_textResizeHasAbsoluteStart || !_lastTextResizeUiPos.HasValue)
             {
                 _textResizeTotalDx += UiToPxX(e.HorizontalChange);
                 _textResizeTotalDy += UiToPxY(e.VerticalChange);
-                newW = Math.Max(16.0, _textResizeOrigW + _textResizeTotalDx);
-                newH = Math.Max(16.0, _textResizeOrigH + _textResizeTotalDy);
-            }
-            double newDiag = Math.Sqrt(newW * newW + newH * newH);
-
-            // 按 0.5px 量化防抖，避免亚像素微抖动重复触发 TextLayout 测量与 GPU 重绘
-            float nextFontSize = (float)(Math.Round(VectorAnnotation.ComputeScaledFontSize(
-                _textResizeInitialFontSize,
-                _textResizeInitialDiag,
-                newDiag) * 2.0) / 2.0);
-            if (Math.Abs(nextFontSize - target.FontSize) < 0.01f)
-                return;
-
-            target.FontSize = nextFontSize;
-            UpdateTextBoundsFromContent(target);
-            if (_editingTextAnnotation == target)
-            {
-                ApplyStyleToInlineTextBox(target);
             }
 
-            ShowDragBadge($"字号 {(int)Math.Round(target.FontSize)} px", PxToUiX(target.X + target.Width), PxToUiY(target.Y + target.Height));
-            RefreshOverlayVisuals();
-
-            // 编辑态无描边时底层画面无任何变化，跳过无意义的 GPU 重绘通知
-            if (!(_editingTextAnnotation == target && (!target.HasTextOutline || target.TextOutlineThickness <= 0.05f)))
-            {
-                AnnotationsChanged?.Invoke(this, EventArgs.Empty);
-            }
+            ScheduleTextResizeFrame();
         }
 
         private void TextResizeThumb_DragCompleted(object sender, DragCompletedEventArgs e)
         {
+            StopTextResizeFrameLoop();
+            if (_textResizeFramePending)
+            {
+                _textResizeFramePending = false;
+                ApplyPendingTextResize();
+            }
+
             var resizedTarget = _resizingTextTarget;
             Point? releaseUiPos = _lastTextResizeUiPos;
+            _isTextResizing = false;
             _resizingTextTarget = null;
             _textResizeHasAbsoluteStart = false;
             _lastTextResizeUiPos = null;
@@ -1667,6 +1935,14 @@ namespace MicroWinUI
                 return;
             }
 
+            if (_editingTextAnnotation != null)
+            {
+                // 拖拽结束后一次性将最新字号与边界同步回透明 InlineTextBox，保证后续输入与 IME 候选框定位正确
+                ApplyStyleToInlineTextBox(_editingTextAnnotation);
+                _isInlineEditorFocused = true;
+                StartCaretBlink();
+            }
+
             RefreshOverlayVisuals();
             if (_editingTextAnnotation != null)
             {
@@ -1684,6 +1960,7 @@ namespace MicroWinUI
                     UpdateDefaultCursor();
                 }
                 InlineTextBox.Focus(FocusState.Programmatic);
+                UpdateTextCaretAndSelectionVisuals();
             }
             else
             {

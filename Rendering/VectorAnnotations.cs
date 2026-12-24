@@ -852,6 +852,15 @@ namespace MicroWinUI.Rendering
     }
 
     /// <summary>
+    /// 矢量标注文字编辑态光标与选区布局结果（图像像素坐标，相对于 item.X/item.Y）
+    /// </summary>
+    public sealed class TextCaretLayoutResult
+    {
+        public Rect CaretRect { get; set; }
+        public List<Rect> SelectionRects { get; } = new List<Rect>();
+    }
+
+    /// <summary>
     /// 矢量标注 Win2D 高清渲染器（用于纯 GPU 实时预览与 32-bit 浮点 CPU 保存管线）
     /// </summary>
     public static class VectorAnnotationRenderer
@@ -870,13 +879,10 @@ namespace MicroWinUI.Rendering
                 if (item == null) continue;
                 if (editingTextId.HasValue && item.Id == editingTextId.Value)
                 {
-                    // 编辑态：底层仅实时绘制矢量圆角外描边，内部文字与输入光标交由上层 InlineTextBox 渲染
-                    if (item.Kind == AnnotationKind.Text &&
-                        item.HasTextOutline &&
-                        item.TextOutlineThickness > 0.05f &&
-                        !string.IsNullOrEmpty(item.Text))
+                    // 编辑态：统一由 Win2D DirectWrite 同步绘制外描边与内部文字填充，消除与 RichEdit 的错位
+                    if (item.Kind == AnnotationKind.Text && !string.IsNullOrEmpty(item.Text))
                     {
-                        DrawTextOutlineOnly(ds, item);
+                        DrawTextAnnotation(ds, item);
                     }
                     continue;
                 }
@@ -980,34 +986,6 @@ namespace MicroWinUI.Rendering
                 {
                     ds.DrawTextLayout(layout, (float)item.X, (float)item.Y, item.StrokeColor);
                 }
-            }
-        }
-
-        private static void DrawTextOutlineOnly(CanvasDrawingSession ds, VectorAnnotation item)
-        {
-            if (string.IsNullOrEmpty(item.Text) || !item.HasTextOutline || item.TextOutlineThickness <= 0.05f)
-                return;
-
-            float maxW = (float)Math.Max(24.0, item.Width > 1.0 ? item.Width + 4.0 : 4096.0);
-            float maxH = (float)Math.Max(24.0, item.Height > 1.0 ? item.Height * 4.0 : 4096.0);
-
-            using (var format = CreateTextFormat(item))
-            using (var layout = new CanvasTextLayout(ds, item.Text, format, maxW, maxH))
-            using (var textGeo = CanvasGeometry.CreateText(layout))
-            using (var outlineStyle = new CanvasStrokeStyle
-            {
-                LineJoin = CanvasLineJoin.Round,
-                StartCap = CanvasCapStyle.Round,
-                EndCap = CanvasCapStyle.Round
-            })
-            {
-                ds.DrawGeometry(
-                    textGeo,
-                    (float)item.X,
-                    (float)item.Y,
-                    item.TextOutlineColor,
-                    item.TextOutlineThickness * 2.0f,
-                    outlineStyle);
             }
         }
 
@@ -1318,6 +1296,154 @@ namespace MicroWinUI.Rendering
                 double h = Math.Max(item.FontSize * 1.15, Math.Ceiling(Math.Max(0.0, lb.Top) + lb.Height));
                 return new Size(w, h);
             }
+        }
+
+        /// <summary>
+        /// 使用与 DrawTextAnnotation 完全一致的 CanvasTextLayout 计算编辑态光标位置与选区矩形（相对于 item.X/item.Y）
+        /// </summary>
+        public static TextCaretLayoutResult ComputeTextCaretAndSelection(
+            CanvasDevice device,
+            VectorAnnotation item,
+            int selectionStart,
+            int selectionLength,
+            float maxWidth = 4096f)
+        {
+            var result = new TextCaretLayoutResult();
+            if (device == null || item == null)
+            {
+                result.CaretRect = new Rect(0, 0, 2, 24);
+                return result;
+            }
+
+            string text = item.Text ?? string.Empty;
+            float maxW = (float)Math.Max(24.0, item.Width > 1.0 ? item.Width + 4.0 : Math.Max(40f, maxWidth));
+            float maxH = (float)Math.Max(24.0, item.Height > 1.0 ? item.Height * 4.0 : 4096.0);
+
+            using (var format = CreateTextFormat(item))
+            {
+                if (text.Length == 0)
+                {
+                    using (var sampleLayout = new CanvasTextLayout(device, "A", format, maxW, maxH))
+                    {
+                        double lineH = GetFallbackLineHeight(sampleLayout, item.FontSize);
+                        result.CaretRect = new Rect(0, 0, 2, lineH);
+                    }
+                    return result;
+                }
+
+                using (var layout = new CanvasTextLayout(device, text, format, maxW, maxH))
+                {
+                    int selStart = Math.Max(0, Math.Min(text.Length, selectionStart));
+                    int selLen = Math.Max(0, Math.Min(text.Length - selStart, selectionLength));
+
+                    // 1. 计算选区高亮矩形
+                    if (selLen > 0)
+                    {
+                        var regions = layout.GetCharacterRegions(selStart, selLen);
+                        if (regions != null)
+                        {
+                            double minEmptyLineW = Math.Max(4.0, item.FontSize * 0.25);
+                            for (int i = 0; i < regions.Length; i++)
+                            {
+                                var rb = regions[i].LayoutBounds;
+                                double rw = rb.Width > 0.5 ? rb.Width : minEmptyLineW;
+                                double rh = rb.Height > 0.5 ? rb.Height : GetFallbackLineHeight(layout, item.FontSize);
+                                result.SelectionRects.Add(new Rect(rb.X, rb.Y, rw, rh));
+                            }
+                        }
+                    }
+
+                    // 2. 计算光标位置与行高
+                    double caretX = 0.0;
+                    double caretY = 0.0;
+                    double caretH = GetFallbackLineHeight(layout, item.FontSize);
+
+                    bool endsWithNewline = text.Length > 0 && (text[text.Length - 1] == '\r' || text[text.Length - 1] == '\n');
+                    if (selStart == text.Length && endsWithNewline)
+                    {
+                        var lines = layout.LineMetrics;
+                        if (lines != null && lines.Length > 0)
+                        {
+                            double y = 0.0;
+                            for (int i = 0; i < lines.Length - 1; i++)
+                            {
+                                y += lines[i].Height;
+                            }
+                            caretX = 0.0;
+                            caretY = y;
+                            caretH = Math.Max(item.FontSize * 1.0, lines[lines.Length - 1].Height);
+                        }
+                        else
+                        {
+                            var pt = layout.GetCaretPosition(selStart - 1, true, out CanvasTextLayoutRegion r);
+                            caretX = 0.0;
+                            caretY = r.LayoutBounds.Top + Math.Max(item.FontSize * 1.0, r.LayoutBounds.Height);
+                            caretH = Math.Max(item.FontSize * 1.0, r.LayoutBounds.Height);
+                            _ = pt;
+                        }
+                    }
+                    else if (selStart >= text.Length)
+                    {
+                        var pt = layout.GetCaretPosition(text.Length - 1, true, out CanvasTextLayoutRegion r);
+                        caretX = pt.X;
+                        caretY = r.LayoutBounds.Top;
+                        caretH = r.LayoutBounds.Height > 0.5 ? r.LayoutBounds.Height : caretH;
+                    }
+                    else if (selStart == 0)
+                    {
+                        var pt = layout.GetCaretPosition(0, false, out CanvasTextLayoutRegion r);
+                        caretX = pt.X;
+                        caretY = r.LayoutBounds.Top;
+                        caretH = r.LayoutBounds.Height > 0.5 ? r.LayoutBounds.Height : caretH;
+                    }
+                    else
+                    {
+                        var pt = layout.GetCaretPosition(selStart, false, out CanvasTextLayoutRegion r);
+                        caretX = pt.X;
+                        caretY = r.LayoutBounds.Top;
+                        caretH = r.LayoutBounds.Height > 0.5 ? r.LayoutBounds.Height : caretH;
+                    }
+
+                    result.CaretRect = new Rect(Math.Max(0.0, caretX), Math.Max(0.0, caretY), 2.0, Math.Max(1.0, caretH));
+                }
+            }
+
+            return result;
+        }
+
+        /// <summary>
+        /// 使用与 DrawTextAnnotation 完全一致的 CanvasTextLayout 将局部像素坐标命中到字符插入点索引
+        /// </summary>
+        public static int HitTestTextCharacterIndex(
+            CanvasDevice device,
+            VectorAnnotation item,
+            double px,
+            double py)
+        {
+            if (device == null || item == null || string.IsNullOrEmpty(item.Text))
+                return 0;
+
+            float maxW = (float)Math.Max(24.0, item.Width > 1.0 ? item.Width + 4.0 : 4096.0);
+            float maxH = (float)Math.Max(24.0, item.Height > 1.0 ? item.Height * 4.0 : 4096.0);
+
+            using (var format = CreateTextFormat(item))
+            using (var layout = new CanvasTextLayout(device, item.Text, format, maxW, maxH))
+            {
+                layout.HitTest((float)px, (float)py, out CanvasTextLayoutRegion region, out bool isTrailingHit);
+                int idx = region.CharacterIndex + (isTrailingHit ? 1 : 0);
+                return Math.Max(0, Math.Min(item.Text.Length, idx));
+            }
+        }
+
+        private static double GetFallbackLineHeight(CanvasTextLayout layout, float fontSize)
+        {
+            var lines = layout.LineMetrics;
+            if (lines != null && lines.Length > 0 && lines[0].Height > 0.5)
+                return lines[0].Height;
+            var lb = layout.LayoutBoundsIncludingTrailingWhitespace;
+            if (lb.Height > 0.5)
+                return Math.Max(0.0, lb.Top) + lb.Height;
+            return Math.Max(12.0, fontSize * 1.25);
         }
     }
 }

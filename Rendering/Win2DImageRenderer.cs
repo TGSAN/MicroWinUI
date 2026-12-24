@@ -495,10 +495,7 @@ namespace MicroWinUI.Rendering
 
                 if (editingTextId.HasValue && item.Id == editingTextId.Value)
                 {
-                    if (!(item.Kind == AnnotationKind.Text &&
-                          item.HasTextOutline &&
-                          item.TextOutlineThickness > 0.05f &&
-                          !string.IsNullOrEmpty(item.Text)))
+                    if (!(item.Kind == AnnotationKind.Text && !string.IsNullOrEmpty(item.Text)))
                     {
                         continue;
                     }
@@ -609,10 +606,7 @@ namespace MicroWinUI.Rendering
                 if (a == null) continue;
                 if (editingTextId.HasValue && a.Id == editingTextId.Value)
                 {
-                    if (a.Kind == AnnotationKind.Text &&
-                        a.HasTextOutline &&
-                        a.TextOutlineThickness > 0.05f &&
-                        !string.IsNullOrEmpty(a.Text))
+                    if (a.Kind == AnnotationKind.Text && !string.IsNullOrEmpty(a.Text))
                     {
                         return true;
                     }

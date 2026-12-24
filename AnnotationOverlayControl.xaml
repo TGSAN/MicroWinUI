@@ -22,7 +22,7 @@
             </Setter>
         </Style>
 
-        <!-- 编辑态透明 TextBox 样式，保留真实光标与 IME 输入（Padding=0 与 Win2D 零偏移对齐） -->
+        <!-- 编辑态透明 TextBox 样式，保留真实焦点、选区与 IME 输入（Padding=0，视觉文字/描边/光标全部由 Win2D DirectWrite 统一渲染） -->
         <Style x:Key="InlineEditorTextBoxStyle" TargetType="TextBox">
             <Setter Property="Background" Value="Transparent"/>
             <Setter Property="BorderThickness" Value="0"/>
@@ -129,11 +129,28 @@
                     Visibility="Collapsed"
                     IsHitTestVisible="False"/>
 
-            <!-- 文字内联编辑框（带真实光标，四周由 TextControlBorder 绘制边框表示文本框大小） -->
+            <!-- 编辑态 DirectWrite 精确选区高亮与闪烁光标 -->
+            <Canvas x:Name="TextSelectionCanvas"
+                    IsHitTestVisible="False"
+                    Visibility="Collapsed"/>
+            <Border x:Name="TextCaretVisual"
+                    Width="2"
+                    CornerRadius="1"
+                    Background="{ThemeResource SystemControlHighlightAccentBrush}"
+                    BorderBrush="White"
+                    BorderThickness="0.5"
+                    Visibility="Collapsed"
+                    IsHitTestVisible="False"/>
+
+            <!-- 文字内联编辑框（透明保留焦点/输入/选区/IME，避免 RichEdit 与 Win2D 双引擎错位及重影） -->
             <TextBox x:Name="InlineTextBox"
                      Style="{StaticResource InlineEditorTextBoxStyle}"
+                     Opacity="0.002"
                      Visibility="Collapsed"
                      TextChanged="InlineTextBox_TextChanged"
+                     SelectionChanged="InlineTextBox_SelectionChanged"
+                     GotFocus="InlineTextBox_GotFocus"
+                     LostFocus="InlineTextBox_LostFocus"
                      KeyDown="InlineTextBox_KeyDown"/>
 
             <!-- 文字四周透明边框移动热区（确保悬停态与编辑态在边框及附近 100% 触发 Move 光标与拖动） -->

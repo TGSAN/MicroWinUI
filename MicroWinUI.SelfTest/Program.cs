@@ -2748,7 +2748,7 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                 renderer.Dispose();
             }
 
-            // 17B. 编辑态文字描边渲染测试：有描边仅绘外描边不画填充，无描边全透明
+            // 17B. 编辑态文字 WYSIWYG 统一渲染与 DirectWrite 光标/选区计算验证
             const int ew = 300, eh = 120;
             var outlinedEdit = new VectorAnnotation
             {
@@ -2763,6 +2763,7 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                 TextOutlineColor = Color.FromArgb(255, 0, 0, 255)
             };
             byte[] editPx;
+            byte[] commitPx;
             using (var rt = new CanvasRenderTarget(_device, ew, eh, 96f, DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied))
             {
                 using (var ds = rt.CreateDrawingSession())
@@ -2771,8 +2772,19 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                     VectorAnnotationRenderer.DrawAnnotations(ds, new[] { outlinedEdit }, editingTextId: outlinedEdit.Id);
                 }
                 editPx = rt.GetPixelBytes();
+
+                using (var ds = rt.CreateDrawingSession())
+                {
+                    ds.Clear(Colors.Transparent);
+                    VectorAnnotationRenderer.DrawAnnotations(ds, new[] { outlinedEdit }, editingTextId: null);
+                }
+                commitPx = rt.GetPixelBytes();
             }
-            int blueOutline = 0, whiteFill = 0;
+            int blueOutline = 0, whiteFill = 0, diffBytes = 0;
+            for (int i = 0; i < editPx.Length; i++)
+            {
+                if (editPx[i] != commitPx[i]) diffBytes++;
+            }
             for (int i = 0; i < editPx.Length; i += 4)
             {
                 if (editPx[i + 3] < 180) continue;
@@ -2781,14 +2793,42 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                 else if (r > 230 && g > 230 && b > 230) whiteFill++;
             }
             Assert(blueOutline > 200, $"17B 编辑态应渲染蓝色矢量外描边，实际像素={blueOutline}");
-            Assert(whiteFill == 0, $"17B 编辑态不应渲染内部白填充（交给 InlineTextBox），实际像素={whiteFill}");
+            Assert(whiteFill > 200, $"17B 编辑态应同步渲染白色内部填充（消除 RichEdit 错位），实际像素={whiteFill}");
+            Assert(diffBytes == 0, $"17B 编辑态与非编辑态应逐像素完全一致（零跳动/零错位），差异字节={diffBytes}");
             Assert(Win2DImageRenderer.HasVisibleAnnotations(new[] { outlinedEdit }, outlinedEdit.Id),
-                "17B HasVisibleAnnotations 对带描边编辑态文字应返回 true");
+                "17B HasVisibleAnnotations 对带描边编辑态非空文字应返回 true");
 
             var plainEdit = outlinedEdit.Clone(preserveId: true);
             plainEdit.HasTextOutline = false;
-            Assert(!Win2DImageRenderer.HasVisibleAnnotations(new[] { plainEdit }, plainEdit.Id),
-                "17B HasVisibleAnnotations 对无描边编辑态文字应返回 false");
+            Assert(Win2DImageRenderer.HasVisibleAnnotations(new[] { plainEdit }, plainEdit.Id),
+                "17B HasVisibleAnnotations 对无描边编辑态非空文字应返回 true");
+
+            var emptyEdit = outlinedEdit.Clone(preserveId: true);
+            emptyEdit.Text = string.Empty;
+            Assert(!Win2DImageRenderer.HasVisibleAnnotations(new[] { emptyEdit }, emptyEdit.Id),
+                "17B HasVisibleAnnotations 对编辑态空文本应返回 false");
+
+            // 光标与选区精确布局验证（空串、行首、行中、行尾、换行结尾新行、选区）
+            var caretEmpty = VectorAnnotationRenderer.ComputeTextCaretAndSelection(_device, emptyEdit, 0, 0);
+            Assert(Math.Abs(caretEmpty.CaretRect.X) < 0.5 && caretEmpty.CaretRect.Height > 20.0,
+                $"17B 空串光标应位于原点且具备有效行高: X={caretEmpty.CaretRect.X}, H={caretEmpty.CaretRect.Height}");
+
+            var caretStart = VectorAnnotationRenderer.ComputeTextCaretAndSelection(_device, plainEdit, 0, 0);
+            var caretMid = VectorAnnotationRenderer.ComputeTextCaretAndSelection(_device, plainEdit, 2, 0);
+            var caretEnd = VectorAnnotationRenderer.ComputeTextCaretAndSelection(_device, plainEdit, plainEdit.Text.Length, 0);
+            Assert(caretStart.CaretRect.X < caretMid.CaretRect.X && caretMid.CaretRect.X < caretEnd.CaretRect.X,
+                $"17B 单行光标 X 应严格递增: start={caretStart.CaretRect.X:F1}, mid={caretMid.CaretRect.X:F1}, end={caretEnd.CaretRect.X:F1}");
+
+            var selResult = VectorAnnotationRenderer.ComputeTextCaretAndSelection(_device, plainEdit, 1, 2);
+            Assert(selResult.SelectionRects.Count >= 1 && selResult.SelectionRects[0].Width > 5.0,
+                $"17B 选区应返回非空高亮矩形: count={selResult.SelectionRects.Count}");
+
+            var newlineEdit = plainEdit.Clone(preserveId: true);
+            newlineEdit.Text = "EDIT\r";
+            newlineEdit.Height = 160;
+            var caretNewLine = VectorAnnotationRenderer.ComputeTextCaretAndSelection(_device, newlineEdit, newlineEdit.Text.Length, 0);
+            Assert(caretNewLine.CaretRect.X < 1.0 && caretNewLine.CaretRect.Y > caretEnd.CaretRect.Y + 20.0,
+                $"17B 结尾换行光标应位于新行行首: X={caretNewLine.CaretRect.X:F1}, Y={caretNewLine.CaretRect.Y:F1}, prevY={caretEnd.CaretRect.Y:F1}");
 
             // 17C. 紧凑文字测量验证（不应包含右侧 +12 / 下侧 +10 等多余不对称硬留白）
             var measureSample = new VectorAnnotation
