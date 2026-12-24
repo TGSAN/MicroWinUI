@@ -412,7 +412,8 @@ namespace MicroWinUI
             if (_stencilButton != null) return;
             try
             {
-                if (MainInkToolbar.GetMenuButton(InkToolbarMenuKind.Stencil) is InkToolbarStencilButton btn)
+                var btn = MainInkToolbar.GetMenuButton(InkToolbarMenuKind.Stencil) as InkToolbarStencilButton ?? StencilButton;
+                if (btn != null)
                 {
                     _stencilButton = btn;
                     _stencilButton.Checked += StencilButton_StateChanged;
@@ -1117,17 +1118,6 @@ namespace MicroWinUI
             return false;
         }
 
-        private void VectorToolButton_Click(object sender, RoutedEventArgs e)
-        {
-            if (sender is FrameworkElement fe && fe.Tag is string tag && Enum.TryParse(tag, out AnnotationKind kind))
-            {
-                if (_activeVectorTool == kind)
-                {
-                    SyncToolSettingsUi(kind);
-                }
-            }
-        }
-
         private void VectorConfigPanel_Loaded(object sender, RoutedEventArgs e)
         {
             _isVectorSettingsFlyoutOpen = true;
@@ -1326,8 +1316,8 @@ namespace MicroWinUI
                 InkPresenterRuler ruler = null;
                 InkPresenterProtractor protractor = null;
 
-                var stencilMenu = MainInkToolbar.GetMenuButton(InkToolbarMenuKind.Stencil);
-                if (stencilMenu is InkToolbarStencilButton stencilBtn)
+                var stencilBtn = MainInkToolbar.GetMenuButton(InkToolbarMenuKind.Stencil) as InkToolbarStencilButton ?? StencilButton;
+                if (stencilBtn != null)
                 {
                     ruler = stencilBtn.Ruler;
                     protractor = stencilBtn.Protractor;
@@ -2391,6 +2381,7 @@ namespace MicroWinUI
 
             SaveButton.IsEnabled = true;
             MainInkToolbar.IsEnabled = true;
+            SetExternalToolButtonsEnabled(true);
             EnableHandMode();
         }
 
@@ -2665,21 +2656,143 @@ namespace MicroWinUI
             _isHandMode = true;
         }
 
+        private void SetExternalToolButtonsEnabled(bool isEnabled)
+        {
+            HandToolButton.IsEnabled = isEnabled;
+            TextToolButton.IsEnabled = isEnabled;
+            RectToolButton.IsEnabled = isEnabled;
+            EllipseToolButton.IsEnabled = isEnabled;
+            ArrowToolButton.IsEnabled = isEnabled;
+            ColorPickerButton.IsEnabled = isEnabled;
+            CropButton.IsEnabled = isEnabled;
+        }
+
+        private void SetActiveExternalToolButton(ToggleButton activeBtn)
+        {
+            HandToolButton.IsChecked = ReferenceEquals(activeBtn, HandToolButton);
+            TextToolButton.IsChecked = ReferenceEquals(activeBtn, TextToolButton);
+            RectToolButton.IsChecked = ReferenceEquals(activeBtn, RectToolButton);
+            EllipseToolButton.IsChecked = ReferenceEquals(activeBtn, EllipseToolButton);
+            ArrowToolButton.IsChecked = ReferenceEquals(activeBtn, ArrowToolButton);
+            ColorPickerButton.IsChecked = ReferenceEquals(activeBtn, ColorPickerButton);
+            CropButton.IsChecked = ReferenceEquals(activeBtn, CropButton);
+        }
+
         private void EnableHandMode()
         {
             if (_isApplyingActiveTool) return;
             _isApplyingActiveTool = true;
             try
             {
-                if (!ReferenceEquals(MainInkToolbar.ActiveTool, HandToolButton))
+                SetActiveExternalToolButton(HandToolButton);
+                if (!ReferenceEquals(MainInkToolbar.ActiveTool, ExternalToolPlaceholderButton))
                 {
-                    MainInkToolbar.ActiveTool = HandToolButton;
+                    MainInkToolbar.ActiveTool = ExternalToolPlaceholderButton;
                 }
                 ActivateHandModeCore();
             }
             finally
             {
                 _isApplyingActiveTool = false;
+            }
+        }
+
+        private void ExternalToolButton_Click(object sender, RoutedEventArgs e)
+        {
+            if (_document == null)
+            {
+                SetActiveExternalToolButton(null);
+                return;
+            }
+
+            if (!(sender is ToggleButton btn))
+                return;
+
+            if (ReferenceEquals(btn, HandToolButton))
+            {
+                SetActiveExternalToolButton(HandToolButton);
+                if (_isHandMode) return;
+
+                _isApplyingActiveTool = true;
+                try
+                {
+                    if (!ReferenceEquals(MainInkToolbar.ActiveTool, ExternalToolPlaceholderButton))
+                    {
+                        MainInkToolbar.ActiveTool = ExternalToolPlaceholderButton;
+                    }
+                    ActivateHandModeCore();
+                }
+                finally
+                {
+                    _isApplyingActiveTool = false;
+                }
+                return;
+            }
+
+            if (btn.Tag is string tag && Enum.TryParse(tag, out AnnotationKind kind))
+            {
+                bool alreadyActive = (_activeVectorTool == kind);
+                SetActiveExternalToolButton(btn);
+                if (alreadyActive)
+                {
+                    SyncToolSettingsUi(kind);
+                    FlyoutBase.ShowAttachedFlyout(btn);
+                    return;
+                }
+
+                _isApplyingActiveTool = true;
+                try
+                {
+                    if (!ReferenceEquals(MainInkToolbar.ActiveTool, ExternalToolPlaceholderButton))
+                    {
+                        MainInkToolbar.ActiveTool = ExternalToolPlaceholderButton;
+                    }
+                    ActivateVectorToolModeCore(kind);
+                }
+                finally
+                {
+                    _isApplyingActiveTool = false;
+                }
+                return;
+            }
+
+            if (ReferenceEquals(btn, ColorPickerButton))
+            {
+                SetActiveExternalToolButton(ColorPickerButton);
+                if (_isColorPickerMode) return;
+
+                _isApplyingActiveTool = true;
+                try
+                {
+                    if (!ReferenceEquals(MainInkToolbar.ActiveTool, ExternalToolPlaceholderButton))
+                    {
+                        MainInkToolbar.ActiveTool = ExternalToolPlaceholderButton;
+                    }
+                    ActivateColorPickerModeCore();
+                }
+                finally
+                {
+                    _isApplyingActiveTool = false;
+                }
+            }
+            else if (ReferenceEquals(btn, CropButton))
+            {
+                SetActiveExternalToolButton(CropButton);
+                if (cropControl.Visibility == Visibility.Visible) return;
+
+                _isApplyingActiveTool = true;
+                try
+                {
+                    if (!ReferenceEquals(MainInkToolbar.ActiveTool, ExternalToolPlaceholderButton))
+                    {
+                        MainInkToolbar.ActiveTool = ExternalToolPlaceholderButton;
+                    }
+                    ActivateCropModeCore();
+                }
+                finally
+                {
+                    _isApplyingActiveTool = false;
+                }
             }
         }
 
@@ -2738,41 +2851,12 @@ namespace MicroWinUI
         private void ApplyActiveToolFromToolbar(InkToolbarToolButton activeTool)
         {
             if (_isApplyingActiveTool || activeTool == null) return;
+            if (ReferenceEquals(activeTool, ExternalToolPlaceholderButton)) return;
             _isApplyingActiveTool = true;
             try
             {
-                if (ReferenceEquals(activeTool, HandToolButton))
-                {
-                    ActivateHandModeCore();
-                }
-                else if (ReferenceEquals(activeTool, ColorPickerButton))
-                {
-                    ActivateColorPickerModeCore();
-                }
-                else if (ReferenceEquals(activeTool, CropButton))
-                {
-                    ActivateCropModeCore();
-                }
-                else if (ReferenceEquals(activeTool, RectToolButton))
-                {
-                    ActivateVectorToolModeCore(AnnotationKind.Rectangle);
-                }
-                else if (ReferenceEquals(activeTool, EllipseToolButton))
-                {
-                    ActivateVectorToolModeCore(AnnotationKind.Ellipse);
-                }
-                else if (ReferenceEquals(activeTool, TextToolButton))
-                {
-                    ActivateVectorToolModeCore(AnnotationKind.Text);
-                }
-                else if (ReferenceEquals(activeTool, ArrowToolButton))
-                {
-                    ActivateVectorToolModeCore(AnnotationKind.Arrow);
-                }
-                else
-                {
-                    EnableInkMode();
-                }
+                SetActiveExternalToolButton(null);
+                EnableInkMode();
             }
             finally
             {
