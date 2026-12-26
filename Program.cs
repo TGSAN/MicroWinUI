@@ -16,6 +16,7 @@ namespace MicroWinUICore
         static bool SettingHide = false;
         static bool SettingEnableColorAccurate = false;
         static bool SettingEnableKeepHDR = false;
+        static bool SettingEnableDetachedDisplayActive = false;
         static bool SettingDisableNotify = false;
         public static Action ShowWindow;
         public static Action HideWindow;
@@ -47,11 +48,12 @@ namespace MicroWinUICore
                     StringBuilder stringBuilder = new StringBuilder();
                     stringBuilder.AppendLine("命令行参数");
                     stringBuilder.AppendLine();
-                    stringBuilder.AppendLine("--help, -h\t\t\t显示此帮助信息");
-                    stringBuilder.AppendLine("--hide\t\t\t启动时隐藏主界面");
-                    stringBuilder.AppendLine("--enable-color-accurate\t启动时默认打开\"自动保持色准\"功能");
-                    stringBuilder.AppendLine("--enable-keep-hdr\t\t启动时默认打开\"自动保持 HDR 亮度内容\"功能");
-                    stringBuilder.AppendLine("--disable-notify\t\t不要显示任何通知");
+                    stringBuilder.AppendLine("--help, -h\t\t\t\t显示此帮助信息");
+                    stringBuilder.AppendLine("--hide\t\t\t\t启动时隐藏主界面");
+                    stringBuilder.AppendLine("--enable-color-accurate\t\t启动时默认打开\"自动保持色准\"功能");
+                    stringBuilder.AppendLine("--enable-keep-hdr\t\t\t启动时默认打开\"自动保持 HDR 亮度内容\"功能");
+                    stringBuilder.AppendLine("--enable-detached-display-active\t启动时默认打开\"使所有从桌面删除的显示器保持活跃\"功能");
+                    stringBuilder.AppendLine("--disable-notify\t\t\t不要显示任何通知");
                     MessageBox.Show(stringBuilder.ToString().Trim());
                     return;
                 }
@@ -66,6 +68,10 @@ namespace MicroWinUICore
                 else if (arg.Equals("--enable-keep-hdr", StringComparison.OrdinalIgnoreCase) || arg.Equals("-k", StringComparison.OrdinalIgnoreCase))
                 {
                     SettingEnableKeepHDR = true;
+                }
+                else if (arg.Equals("--enable-detached-display-active", StringComparison.OrdinalIgnoreCase))
+                {
+                    SettingEnableDetachedDisplayActive = true;
                 }
                 else if (arg.Equals("--disable-notify", StringComparison.OrdinalIgnoreCase))
                 {
@@ -91,21 +97,31 @@ namespace MicroWinUICore
 
             ShowWindow = () =>
             {
-                page.VideoStart();
+                if (window.InvokeRequired)
+                {
+                    window.BeginInvoke(ShowWindow);
+                    return;
+                }
                 page.Visibility = Windows.UI.Xaml.Visibility.Visible; // 恢复渲染
                 window.Content = page;
                 window.Show();
                 Win32API.ShowWindow(window.Handle, Win32API.SW_RESTORE);
                 window.Activate();
+                page.VideoStart();
             };
 
             HideWindow = () =>
             {
+                if (window.InvokeRequired)
+                {
+                    window.BeginInvoke(HideWindow);
+                    return;
+                }
+                page.VideoStop();
                 Win32API.ShowWindow(window.Handle, Win32API.SW_RESTORE); // 防止恢复的时候处于最小化状态找不到
-                window.Hide();
                 page.Visibility = Windows.UI.Xaml.Visibility.Collapsed; // 停止渲染
                 window.Content = null;
-                page.VideoStop();
+                window.Hide();
                 if (!SettingDisableNotify)
                 {
                     notifyIcon.BalloonTipClicked += (s, e) =>
@@ -144,6 +160,11 @@ namespace MicroWinUICore
                 page.DisplayColorOverrideScenarioAccurate = true;
             }
 
+            if (SettingEnableDetachedDisplayActive)
+            {
+                page.KeepRemovedDisplaysActive = true;
+            }
+
             using TrayFlyoutManager trayManager = new(window, notifyIcon);
 
             notifyIcon.MouseClick += async (s, e) =>
@@ -176,6 +197,21 @@ namespace MicroWinUICore
                         };
                         flyout.Items.Add(showItem);
                     }
+                    flyout.Items.Add(trayManager.CreateMenuFlyoutSeparator());
+                    var keepRemovedDisplaysActiveItem = trayManager.CreateMenuFlyoutItem("使所有从桌面删除的显示器保持活跃", () =>
+                    {
+                        page.KeepRemovedDisplaysActive = !page.KeepRemovedDisplaysActive;
+                    });
+                    keepRemovedDisplaysActiveItem.Icon = new FontIcon
+                    {
+                        Glyph = page.KeepRemovedDisplaysActive ? "\uE73D" : "\uE739"
+                    };
+                    if (!page.IsKeepRemovedDisplaysActiveSupported)
+                    {
+                        keepRemovedDisplaysActiveItem.IsEnabled = false;
+                        keepRemovedDisplaysActiveItem.Text += " (不支持)";
+                    }
+                    flyout.Items.Add(keepRemovedDisplaysActiveItem);
                     flyout.Items.Add(trayManager.CreateMenuFlyoutSeparator());
                     var displayColorOverrideScenarioAccurate = trayManager.CreateMenuFlyoutItem("自动保持色准", () =>
                     {
@@ -275,6 +311,7 @@ namespace MicroWinUICore
                     flyout.Items.Add(trayManager.CreateMenuFlyoutSeparator());
                     var exitItem = trayManager.CreateMenuFlyoutItem("退出", () =>
                     {
+                        try { page.DisposeSpecializedDisplayKeeper(); } catch { }
                         try { notifyIcon.Visible = false; notifyIcon.Dispose(); } catch { }
                         try { window.Close(); } catch { }
                         try { Application.Exit(); } catch { }
@@ -295,6 +332,7 @@ namespace MicroWinUICore
 
             Application.Run(window);
 
+            page.DisposeSpecializedDisplayKeeper();
             app.Close();
 
             try

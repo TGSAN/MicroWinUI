@@ -21,6 +21,7 @@ using Windows.UI.Core;
 using Windows.UI.ViewManagement; // for UISettings
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
+using Windows.UI.Xaml.Controls.Primitives;
 using Windows.UI.Xaml.Media; // for Brush
 
 namespace MicroWinUI
@@ -50,6 +51,18 @@ namespace MicroWinUI
         double latestSetSdrBoostSliderValue = 0;
         bool sdrBoostSliderDraging = false;
         public ToggleSwitch laptopKeepHDRBrightnessModeToggleSwitch;
+        public ToggleSwitch keepRemovedDisplaysActiveToggleSwitch;
+        private TextBlock keepRemovedDisplaysActiveHeaderText;
+        private Border keepRemovedDisplaysActiveHelpBadge;
+        private FontIcon keepRemovedDisplaysActiveHelpIcon;
+        private Flyout keepRemovedDisplaysActiveHelpFlyout;
+        private Border keepRemovedDisplaysActiveHelpContentHost;
+        private DispatcherTimer _helpFlyoutCloseTimer;
+        private int _helpFlyoutOutsideTicks;
+        private bool _isPointerOverHelpFlyout;
+        private bool _isHelpFlyoutOpen;
+        private bool _keepRemovedDisplaysActive;
+        private SpecializedDisplayKeeper specializedDisplayKeeper;
         string sdrDemoPath = Environment.GetFolderPath(Environment.SpecialFolder.Windows) + @"\SystemResources\Windows.UI.SettingsAppThreshold\SystemSettings\Assets\SDRSample.mkv";
         string hdrDemoPath = Environment.GetFolderPath(Environment.SpecialFolder.Windows) + @"\SystemResources\Windows.UI.SettingsAppThreshold\SystemSettings\Assets\HDRSample.mkv";
         MediaPlayerElement sdrDemoPlayer;
@@ -109,6 +122,75 @@ namespace MicroWinUI
             }
         }
 
+        public bool IsKeepRemovedDisplaysActiveSupported
+        {
+            get { return SpecializedDisplayKeeper.IsApiSupported; }
+        }
+
+        public bool KeepRemovedDisplaysActive
+        {
+            get { return _keepRemovedDisplaysActive; }
+            set
+            {
+                bool targetValue = IsKeepRemovedDisplaysActiveSupported && value;
+                if (_keepRemovedDisplaysActive == targetValue)
+                {
+                    if (keepRemovedDisplaysActiveToggleSwitch != null && keepRemovedDisplaysActiveToggleSwitch.IsOn != targetValue)
+                    {
+                        keepRemovedDisplaysActiveToggleSwitch.IsOn = targetValue;
+                    }
+                    return;
+                }
+
+                _keepRemovedDisplaysActive = targetValue;
+
+                try
+                {
+                    if (_keepRemovedDisplaysActive)
+                    {
+                        if (specializedDisplayKeeper == null)
+                        {
+                            specializedDisplayKeeper = new SpecializedDisplayKeeper();
+                        }
+                        specializedDisplayKeeper.Start();
+                    }
+                    else
+                    {
+                        specializedDisplayKeeper?.Stop();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    Debug.WriteLine($"KeepRemovedDisplaysActive toggle failed: {ex}");
+                    _keepRemovedDisplaysActive = false;
+                }
+
+                if (keepRemovedDisplaysActiveToggleSwitch != null && keepRemovedDisplaysActiveToggleSwitch.IsOn != _keepRemovedDisplaysActive)
+                {
+                    keepRemovedDisplaysActiveToggleSwitch.IsOn = _keepRemovedDisplaysActive;
+                }
+            }
+        }
+
+        public void DisposeSpecializedDisplayKeeper()
+        {
+            try
+            {
+                _helpFlyoutCloseTimer?.Stop();
+            }
+            catch { }
+
+            try
+            {
+                specializedDisplayKeeper?.Dispose();
+                specializedDisplayKeeper = null;
+            }
+            catch (Exception ex)
+            {
+                Debug.WriteLine($"DisposeSpecializedDisplayKeeper failed: {ex}");
+            }
+        }
+
         private readonly ConcurrentDictionary<string, ConcurrentDictionary<float, float>> BrightnessNitsCache = new();
         private readonly ConcurrentDictionary<string, ConcurrentDictionary<float, float>> HDRBrightnessLevelCache = new();
         private WmiBrightnessWatcher wmiBrightnessWatcher; // WMI brightness watcher for current monitor
@@ -132,6 +214,7 @@ namespace MicroWinUI
 
             // 关闭按钮确认
             this.coreWindowHost.FormClosing += CoreWindowHost_FormClosing;
+            this.coreWindowHost.FormClosed += (s, e) => DisposeSpecializedDisplayKeeper();
 
             uiSettings = new UISettings();
             uiSettings.ColorValuesChanged += UiSettings_ColorValuesChanged; // 系统主题或强调色变化时触发
@@ -354,6 +437,8 @@ namespace MicroWinUI
                 rightPanel.Children.Add(laptopKeepHDRBrightnessModeToggleSwitch);
             }
 
+            rightPanel.Children.Add(CreateKeepRemovedDisplaysActiveSection());
+
             verticalContainer = new StackPanel
             {
                 Orientation = Orientation.Vertical,
@@ -435,7 +520,7 @@ namespace MicroWinUI
                             }
                             else if (result == ContentDialogResult.Secondary)
                             {
-                                Program.HideWindow();
+                                try { coreWindowHost.BeginInvoke((Action)(() => { try { Program.HideWindow(); } catch { } })); } catch { }
                             }
                         }
                         catch (Exception ex)
@@ -498,14 +583,34 @@ namespace MicroWinUI
 
         public void VideoStop()
         {
-            sdrDemoPlayer.Source = null;
-            sdrDemoPlayer.SetMediaPlayer(null);
-            hdrDemoPlayer.Source = null;
-            hdrDemoPlayer.SetMediaPlayer(null);
+            StopMediaPlayerElement(sdrDemoPlayer);
+            StopMediaPlayerElement(hdrDemoPlayer);
+        }
+
+        private static void StopMediaPlayerElement(MediaPlayerElement element)
+        {
+            if (element == null)
+            {
+                return;
+            }
+
+            var source = element.Source as IDisposable;
+            var player = element.MediaPlayer;
+
+            player?.Pause();
+            element.Source = null;
+            element.SetMediaPlayer(null);
+            source?.Dispose();
+            player?.Dispose();
         }
 
         public void VideoStart()
         {
+            if (sdrDemoPlayer == null || hdrDemoPlayer == null)
+            {
+                return;
+            }
+
             sdrDemoPlayer.SetMediaPlayer(new MediaPlayer());
             sdrDemoPlayer.MediaPlayer.SystemMediaTransportControls.IsEnabled = false;
             sdrDemoPlayer.MediaPlayer.IsLoopingEnabled = true;
@@ -526,12 +631,18 @@ namespace MicroWinUI
                 _ = this.coreWindow.Dispatcher.RunAsync(CoreDispatcherPriority.Normal,
                 () =>
                 {
+                    var hdrMp = hdrDemoPlayer?.MediaPlayer;
+                    var sdrMp = sdrDemoPlayer?.MediaPlayer;
+                    if (hdrMp == null || sdrMp == null)
+                    {
+                        return;
+                    }
                     Debug.WriteLine("SeekCompleted sync position");
-                    hdrDemoPlayer.MediaPlayer.Pause();
-                    sdrDemoPlayer.MediaPlayer.Pause();
-                    sdrDemoPlayer.MediaPlayer.PlaybackSession.Position = hdrDemoPlayer.MediaPlayer.PlaybackSession.Position;
-                    hdrDemoPlayer.MediaPlayer.Play();
-                    sdrDemoPlayer.MediaPlayer.Play();
+                    hdrMp.Pause();
+                    sdrMp.Pause();
+                    sdrMp.PlaybackSession.Position = hdrMp.PlaybackSession.Position;
+                    hdrMp.Play();
+                    sdrMp.Play();
                 });
             };
         }
@@ -683,6 +794,290 @@ namespace MicroWinUI
                 leftCard.BorderBrush = new SolidColorBrush(Color.FromArgb(0x10, 0x00, 0x00, 0x00));
                 rightCard.Background = new SolidColorBrush(Color.FromArgb(0x80, 0xFF, 0xFF, 0xFF));
                 rightCard.BorderBrush = new SolidColorBrush(Color.FromArgb(0x10, 0x00, 0x00, 0x00));
+            }
+
+            ApplyHelpBadgeTheme(theme);
+        }
+
+        private UIElement CreateKeepRemovedDisplaysActiveSection()
+        {
+            bool supported = IsKeepRemovedDisplaysActiveSupported;
+
+            var section = new StackPanel
+            {
+                Orientation = Orientation.Vertical,
+                Spacing = 6,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            var headerRow = new StackPanel
+            {
+                Orientation = Orientation.Horizontal,
+                Spacing = 6,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            keepRemovedDisplaysActiveHeaderText = new TextBlock
+            {
+                Text = "使所有从桌面删除的显示器保持活跃",
+                FontSize = 12,
+                Opacity = supported ? 1.0 : 0.5,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            headerRow.Children.Add(keepRemovedDisplaysActiveHeaderText);
+
+            keepRemovedDisplaysActiveHelpIcon = new FontIcon
+            {
+                Glyph = "\uE946",
+                FontSize = 14,
+                IsHitTestVisible = false,
+                HorizontalAlignment = HorizontalAlignment.Center,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+
+            keepRemovedDisplaysActiveHelpBadge = new Border
+            {
+                Padding = new Thickness(4, 2, 4, 2),
+                Background = new SolidColorBrush(Colors.Transparent),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = keepRemovedDisplaysActiveHelpIcon
+            };
+
+            const string tooltipText =
+                "开启 “从桌面删除显示器” 后会阻止 Windows 使用指定显示器，这会使显示器无法被 Windows 初始化，对于 HDMI 音频设备（如 TV 功放、音量条等设备）用途的显示器会表现为无法在 Windows 重新启动后看到对应的音频设备。\r\n\r\n开启此功能后，会监听并接管从 Windows 删除但仍然连接的显示器设备，并向其发送黑色的视频信号使其保持初始化。";
+
+            var helpTextBlock = new TextBlock
+            {
+                Text = tooltipText,
+                TextWrapping = TextWrapping.Wrap,
+                FontSize = 12,
+                MaxWidth = 340,
+                IsHitTestVisible = false
+            };
+
+            keepRemovedDisplaysActiveHelpContentHost = new Border
+            {
+                Background = new SolidColorBrush(Colors.Transparent),
+                Child = helpTextBlock
+            };
+
+            keepRemovedDisplaysActiveHelpFlyout = new Flyout
+            {
+                Content = keepRemovedDisplaysActiveHelpContentHost,
+                FlyoutPresenterStyle = BuildTooltipFlyoutPresenterStyle(),
+                LightDismissOverlayMode = LightDismissOverlayMode.Off
+            };
+
+            if (ApiInformation.IsPropertyPresent("Windows.UI.Xaml.Controls.Primitives.FlyoutBase", "ShouldConstrainToRootBounds"))
+            {
+                keepRemovedDisplaysActiveHelpFlyout.ShouldConstrainToRootBounds = false;
+            }
+
+            if (ApiInformation.IsPropertyPresent("Windows.UI.Xaml.Controls.Primitives.FlyoutBase", "OverlayInputPassThroughElement"))
+            {
+                keepRemovedDisplaysActiveHelpFlyout.OverlayInputPassThroughElement = keepRemovedDisplaysActiveHelpBadge;
+            }
+
+            _helpFlyoutCloseTimer = new DispatcherTimer
+            {
+                Interval = TimeSpan.FromMilliseconds(100)
+            };
+            _helpFlyoutCloseTimer.Tick += (s, e) =>
+            {
+                if (!_isHelpFlyoutOpen)
+                {
+                    _helpFlyoutCloseTimer.Stop();
+                    _helpFlyoutOutsideTicks = 0;
+                    return;
+                }
+
+                bool inside = coreWindowHost != null
+                    && coreWindowHost.Visible
+                    && (IsCursorOverHelpBadge() || _isPointerOverHelpFlyout);
+
+                if (inside)
+                {
+                    _helpFlyoutOutsideTicks = 0;
+                    return;
+                }
+
+                _helpFlyoutOutsideTicks++;
+                if (_helpFlyoutOutsideTicks >= 2)
+                {
+                    _helpFlyoutCloseTimer.Stop();
+                    _helpFlyoutOutsideTicks = 0;
+                    try { keepRemovedDisplaysActiveHelpFlyout.Hide(); } catch { }
+                }
+            };
+
+            keepRemovedDisplaysActiveHelpFlyout.Opened += (s, e) =>
+            {
+                _isHelpFlyoutOpen = true;
+                _helpFlyoutOutsideTicks = 0;
+                _helpFlyoutCloseTimer.Start();
+            };
+            keepRemovedDisplaysActiveHelpFlyout.Closed += (s, e) =>
+            {
+                _isHelpFlyoutOpen = false;
+                _isPointerOverHelpFlyout = false;
+                _helpFlyoutOutsideTicks = 0;
+                _helpFlyoutCloseTimer.Stop();
+            };
+
+            keepRemovedDisplaysActiveHelpContentHost.PointerEntered += (s, e) =>
+            {
+                _isPointerOverHelpFlyout = true;
+                _helpFlyoutOutsideTicks = 0;
+            };
+            keepRemovedDisplaysActiveHelpContentHost.PointerMoved += (s, e) =>
+            {
+                _isPointerOverHelpFlyout = true;
+                _helpFlyoutOutsideTicks = 0;
+            };
+            keepRemovedDisplaysActiveHelpContentHost.PointerExited += (s, e) =>
+            {
+                _isPointerOverHelpFlyout = false;
+            };
+
+            keepRemovedDisplaysActiveHelpBadge.PointerEntered += (s, e) =>
+            {
+                _helpFlyoutOutsideTicks = 0;
+                if (!_isHelpFlyoutOpen)
+                {
+                    try
+                    {
+                        var options = new FlyoutShowOptions
+                        {
+                            Placement = FlyoutPlacementMode.Top,
+                            ShowMode = FlyoutShowMode.Transient
+                        };
+                        keepRemovedDisplaysActiveHelpFlyout.ShowAt(keepRemovedDisplaysActiveHelpBadge, options);
+                    }
+                    catch
+                    {
+                    }
+                }
+            };
+            keepRemovedDisplaysActiveHelpBadge.PointerMoved += (s, e) =>
+            {
+                _helpFlyoutOutsideTicks = 0;
+            };
+
+            headerRow.Children.Add(keepRemovedDisplaysActiveHelpBadge);
+            section.Children.Add(headerRow);
+
+            keepRemovedDisplaysActiveToggleSwitch = new ToggleSwitch
+            {
+                Header = null,
+                FontSize = 12,
+                IsOn = false,
+                IsEnabled = supported,
+                HorizontalAlignment = HorizontalAlignment.Left,
+                VerticalAlignment = VerticalAlignment.Center
+            };
+            keepRemovedDisplaysActiveToggleSwitch.Toggled += (s, e) =>
+            {
+                KeepRemovedDisplaysActive = keepRemovedDisplaysActiveToggleSwitch.IsOn;
+            };
+            section.Children.Add(keepRemovedDisplaysActiveToggleSwitch);
+
+            ApplyHelpBadgeTheme(coreWindowHost?.ActualTheme ?? ElementTheme.Light);
+            return section;
+        }
+
+        private bool IsCursorOverHelpBadge()
+        {
+            try
+            {
+                if (keepRemovedDisplaysActiveHelpBadge == null || coreWindowHost == null || this.XamlRoot == null)
+                {
+                    return false;
+                }
+
+                double scale = this.XamlRoot.RasterizationScale;
+                if (scale <= 0) scale = 1.0;
+
+                var transform = keepRemovedDisplaysActiveHelpBadge.TransformToVisual(null);
+                var bounds = transform.TransformBounds(new Rect(
+                    0,
+                    0,
+                    keepRemovedDisplaysActiveHelpBadge.ActualWidth,
+                    keepRemovedDisplaysActiveHelpBadge.ActualHeight));
+
+                var clientScreen = coreWindowHost.RectangleToScreen(coreWindowHost.ClientRectangle);
+                var cursor = System.Windows.Forms.Cursor.Position;
+                double pad = 4.0 * scale;
+
+                double left = clientScreen.Left + bounds.Left * scale - pad;
+                double top = clientScreen.Top + bounds.Top * scale - pad;
+                double right = clientScreen.Left + bounds.Right * scale + pad;
+                double bottom = clientScreen.Top + bounds.Bottom * scale + pad;
+
+                return cursor.X >= left && cursor.X <= right && cursor.Y >= top && cursor.Y <= bottom;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void ApplyHelpBadgeTheme(ElementTheme theme)
+        {
+            bool isDark = theme == ElementTheme.Dark;
+            if (keepRemovedDisplaysActiveHelpIcon != null)
+            {
+                keepRemovedDisplaysActiveHelpIcon.Foreground = new SolidColorBrush(
+                    isDark ? Color.FromArgb(0xCC, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0xBB, 0x00, 0x00, 0x00));
+            }
+            if (keepRemovedDisplaysActiveHelpFlyout != null)
+            {
+                keepRemovedDisplaysActiveHelpFlyout.FlyoutPresenterStyle = BuildTooltipFlyoutPresenterStyle();
+            }
+        }
+
+        private Style BuildTooltipFlyoutPresenterStyle()
+        {
+            bool isDark = (coreWindowHost?.ActualTheme ?? ElementTheme.Light) == ElementTheme.Dark;
+            var style = new Style(typeof(FlyoutPresenter));
+            style.Setters.Add(new Setter(FlyoutPresenter.IsDefaultShadowEnabledProperty, false));
+            style.Setters.Add(new Setter(FlyoutPresenter.CornerRadiusProperty, new CornerRadius(8)));
+            style.Setters.Add(new Setter(FlyoutPresenter.BackgroundProperty, BuildTooltipAcrylicBackground(isDark)));
+            style.Setters.Add(new Setter(FlyoutPresenter.PaddingProperty, new Thickness(12, 10, 12, 10)));
+            style.Setters.Add(new Setter(FlyoutPresenter.BorderThicknessProperty, new Thickness(1)));
+            style.Setters.Add(new Setter(FlyoutPresenter.BorderBrushProperty, new SolidColorBrush(
+                isDark ? Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF) : Color.FromArgb(0x18, 0x00, 0x00, 0x00))));
+            style.Setters.Add(new Setter(FlyoutPresenter.MaxWidthProperty, 380.0));
+            style.Setters.Add(new Setter(FlyoutPresenter.MinHeightProperty, 0.0));
+            return style;
+        }
+
+        private Brush BuildTooltipAcrylicBackground(bool isDark)
+        {
+            try
+            {
+                var tint = isDark ? Color.FromArgb(0xFF, 0x2C, 0x2C, 0x2C) : Color.FromArgb(0xFF, 0xF9, 0xF9, 0xF9);
+                var fallback = isDark ? Color.FromArgb(0xE6, 0x22, 0x22, 0x22) : Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF);
+
+                bool effectsEnabled = true;
+                try { effectsEnabled = uiSettings.AdvancedEffectsEnabled; } catch { }
+                if (!effectsEnabled)
+                {
+                    return new SolidColorBrush(fallback);
+                }
+
+                return new AcrylicBrush
+                {
+                    BackgroundSource = AcrylicBackgroundSource.Backdrop,
+                    TintColor = tint,
+                    TintOpacity = 0,
+                    TintLuminosityOpacity = 0.85,
+                    FallbackColor = fallback
+                };
+            }
+            catch
+            {
+                return new SolidColorBrush(isDark ? Color.FromArgb(0xE6, 0x22, 0x22, 0x22) : Color.FromArgb(0xE6, 0xFF, 0xFF, 0xFF));
             }
         }
 

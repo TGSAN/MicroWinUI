@@ -1,5 +1,4 @@
 using System;
-using System.Diagnostics;
 using System.Windows.Forms;
 using Windows.Foundation;
 using Windows.UI.Xaml.Controls;
@@ -45,7 +44,7 @@ namespace MicroWinUICore
         {
             EnsureStyles();
             var flyout = new MenuFlyout();
-            try { flyout.MenuFlyoutPresenterStyle = _presenterStyle; } catch (Exception ex) { Debug.WriteLine("Presenter style apply failed: " + ex.Message); }
+            try { flyout.MenuFlyoutPresenterStyle = _presenterStyle; } catch { }
             return flyout;
         }
 
@@ -57,7 +56,7 @@ namespace MicroWinUICore
         {
             EnsureStyles();
             var item = new MenuFlyoutItem { Text = text ?? string.Empty };
-            try { if (_menuFlyoutItemStyle != null) item.Style = _menuFlyoutItemStyle; } catch (Exception ex) { Debug.WriteLine("MenuFlyoutItem style apply failed: " + ex.Message); }
+            try { if (_menuFlyoutItemStyle != null) item.Style = _menuFlyoutItemStyle; } catch { }
             if (onClick != null)
             {
                 item.Click += (s, e) => { try { onClick(); } catch { } };
@@ -73,7 +72,7 @@ namespace MicroWinUICore
         {
             EnsureStyles();
             var item = new ToggleMenuFlyoutItem { Text = text ?? string.Empty };
-            try { if (_toggleMenuFlyoutItemStyle != null) item.Style = _toggleMenuFlyoutItemStyle; } catch (Exception ex) { Debug.WriteLine("ToggleMenuFlyoutItem style apply failed: " + ex.Message); }
+            try { if (_toggleMenuFlyoutItemStyle != null) item.Style = _toggleMenuFlyoutItemStyle; } catch { }
             if (onClick != null)
             {
                 item.Click += (s, e) => { try { onClick(); } catch { } };
@@ -89,7 +88,7 @@ namespace MicroWinUICore
         {
             EnsureStyles();
             var item = new MenuFlyoutSubItem { Text = text ?? string.Empty };
-            try { if (_menuFlyoutSubItemStyle != null) item.Style = _menuFlyoutSubItemStyle; } catch (Exception ex) { Debug.WriteLine("MenuFlyoutSubItem style apply failed: " + ex.Message); }
+            try { if (_menuFlyoutSubItemStyle != null) item.Style = _menuFlyoutSubItemStyle; } catch { }
             return item;
         }
 
@@ -101,7 +100,7 @@ namespace MicroWinUICore
         {
             EnsureStyles();
             var item = new MenuFlyoutSeparator();
-            try { if (_menuFlyoutSeparatorStyle != null) item.Style = _menuFlyoutSeparatorStyle; } catch (Exception ex) { Debug.WriteLine("MenuFlyoutSeparator style apply failed: " + ex.Message); }
+            try { if (_menuFlyoutSeparatorStyle != null) item.Style = _menuFlyoutSeparatorStyle; } catch { }
             return item;
         }
 
@@ -162,9 +161,8 @@ namespace MicroWinUICore
                 _presenterStyle.Setters.Add(new Setter(MenuFlyoutPresenter.BorderBrushProperty, isDark ? new SolidColorBrush(Color.FromArgb(0x40, 0x00, 0x00, 0x00)) : new SolidColorBrush(Color.FromArgb(0x10, 0x00, 0x00, 0x00))));
                 _presenterStyle.Setters.Add(new Setter(MenuFlyoutPresenter.MarginProperty, new Thickness(0)));
             }
-            catch (Exception ex)
+            catch
             {
-                Debug.WriteLine("Presenter style creation failed: " + ex.Message);
             }
 
             if (_menuFlyoutItemStyle == null)
@@ -176,9 +174,8 @@ namespace MicroWinUICore
                     _menuFlyoutItemStyle.Setters.Add(new Setter(MenuFlyoutItem.PaddingProperty, new Thickness(0)));
                     _menuFlyoutItemStyle.Setters.Add(new Setter(MenuFlyoutItem.MarginProperty, new Thickness(0)));
                 }
-                catch (Exception ex)
+                catch
                 {
-                    Debug.WriteLine("MenuFlyoutItem style creation failed: " + ex.Message);
                 }
             }
 
@@ -191,9 +188,8 @@ namespace MicroWinUICore
                     _toggleMenuFlyoutItemStyle.Setters.Add(new Setter(ToggleMenuFlyoutItem.PaddingProperty, new Thickness(0)));
                     _toggleMenuFlyoutItemStyle.Setters.Add(new Setter(ToggleMenuFlyoutItem.MarginProperty, new Thickness(0)));
                 }
-                catch (Exception ex)
+                catch
                 {
-                    Debug.WriteLine("ToggleMenuFlyoutItem style creation failed: " + ex.Message);
                 }
             }
 
@@ -206,9 +202,8 @@ namespace MicroWinUICore
                     _menuFlyoutSubItemStyle.Setters.Add(new Setter(MenuFlyoutSubItem.PaddingProperty, new Thickness(0)));
                     _menuFlyoutSubItemStyle.Setters.Add(new Setter(MenuFlyoutSubItem.MarginProperty, new Thickness(0)));
                 }
-                catch (Exception ex)
+                catch
                 {
-                    Debug.WriteLine("MenuFlyoutSubItem style creation failed: " + ex.Message);
                 }
             }
 
@@ -220,9 +215,8 @@ namespace MicroWinUICore
                     _menuFlyoutSeparatorStyle.Setters.Add(new Setter(MenuFlyoutSeparator.BackgroundProperty, new SolidColorBrush(Color.FromArgb(0x10, 0x00, 0x00, 0x00))));
                     _menuFlyoutSeparatorStyle.Setters.Add(new Setter(MenuFlyoutSeparator.PaddingProperty, new Thickness(0, 4, 0, 4)));
                 }
-                catch (Exception ex)
+                catch
                 {
-                    Debug.WriteLine("MenuFlyoutSeparator style creation failed: " + ex.Message);
                 }
             }
         }
@@ -273,7 +267,7 @@ namespace MicroWinUICore
 
         private void TryHideActiveFlyout(string reason)
         {
-            try { if (_activeFlyout != null) { _activeFlyout.Hide(); Debug.WriteLine($"Flyout hidden ({reason})."); } } catch { }
+            try { if (_activeFlyout != null) { _activeFlyout.Hide(); } } catch { }
         }
 
         private void CleanupFlyoutResources()
