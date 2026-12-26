@@ -525,7 +525,7 @@ namespace MicroWinUI
                         return null;
                     }
 
-                    var chosenMode = SelectLowestOverheadMode(modes);
+                    var chosenMode = SelectAudioFriendlyMode(modes);
                     path.ApplyPropertiesFromMode(chosenMode);
 
                     var funcResult = state.TryFunctionalize(DisplayStateFunctionalizeOptions.None);
@@ -597,7 +597,8 @@ namespace MicroWinUI
                     SafeReleaseCom(task);
                     task = null;
 
-                    Debug.WriteLine($"SpecializedDisplayKeeper: Acquired & presented black frame {resolution.Width}x{resolution.Height}, Format={pixelFormat}");
+                    double chosenHz = GetRefreshRateHz(chosenMode);
+                    Debug.WriteLine($"SpecializedDisplayKeeper: Acquired & presented black frame {resolution.Width}x{resolution.Height}@{chosenHz:F2}Hz, Format={pixelFormat}");
 
                     return new TargetSession(target, state, device, source, taskPool, surface, scanout);
                 }
@@ -623,18 +624,46 @@ namespace MicroWinUI
             return null;
         }
 
-        private static DisplayModeInfo SelectLowestOverheadMode(IReadOnlyList<DisplayModeInfo> modes)
+        private static double GetRefreshRateHz(DisplayModeInfo mode)
         {
-            return modes
+            var r = mode.PresentationRate.VerticalSyncRate;
+            return r.Denominator > 0 ? (double)r.Numerator / r.Denominator : 0.0;
+        }
+
+        private static DisplayModeInfo SelectAudioFriendlyMode(IReadOnlyList<DisplayModeInfo> modes)
+        {
+            // HDMI 高码率音频（Dolby Atmos / MAT 2.0 / TrueHD / DTS-HD）寄生在视频消隐期，
+            // 640x480@60Hz（~25.175 MHz 像素时钟）带宽不足以承载 HBR 音频包，会导致仅剩 PCM 或无声。
+            // 优先选择 >= 1080p@59Hz（148.5 MHz+ CEA-861 时序）中分辨率/刷新率最小的模式（通常为 1920x1080@60Hz）；
+            // 若设备不支持 1080p@60Hz，则退回像素吞吐最大的模式以确保音频带宽。
+            var candidates = modes
                 .OrderBy(m => m.IsInterlaced ? 1 : 0)
                 .ThenBy(m => m.IsStereo ? 1 : 0)
                 .ThenBy(m => m.SourcePixelFormat == DirectXPixelFormat.B8G8R8A8UIntNormalized ? 0 : 1)
-                .ThenBy(m => (long)m.SourceResolution.Width * m.SourceResolution.Height)
-                .ThenBy(m =>
-                {
-                    var r = m.PresentationRate.VerticalSyncRate;
-                    return r.Denominator > 0 ? (double)r.Numerator / r.Denominator : double.MaxValue;
-                })
+                .ToList();
+
+            var hdModes = candidates
+                .Where(m => m.SourceResolution.Width >= 1920
+                    && m.SourceResolution.Height >= 1080
+                    && GetRefreshRateHz(m) >= 59.0)
+                .ToList();
+
+            if (hdModes.Count > 0)
+            {
+                return hdModes
+                    .OrderBy(m => m.IsInterlaced ? 1 : 0)
+                    .ThenBy(m => m.IsStereo ? 1 : 0)
+                    .ThenBy(m => m.SourcePixelFormat == DirectXPixelFormat.B8G8R8A8UIntNormalized ? 0 : 1)
+                    .ThenBy(m => (long)m.SourceResolution.Width * m.SourceResolution.Height)
+                    .ThenBy(GetRefreshRateHz)
+                    .First();
+            }
+
+            return candidates
+                .OrderBy(m => m.IsInterlaced ? 1 : 0)
+                .ThenBy(m => m.IsStereo ? 1 : 0)
+                .ThenBy(m => m.SourcePixelFormat == DirectXPixelFormat.B8G8R8A8UIntNormalized ? 0 : 1)
+                .ThenByDescending(m => (double)m.SourceResolution.Width * m.SourceResolution.Height * Math.Max(1.0, GetRefreshRateHz(m)))
                 .First();
         }
 
