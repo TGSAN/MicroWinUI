@@ -193,6 +193,8 @@ namespace MicroWinUI
 
         private readonly ConcurrentDictionary<string, ConcurrentDictionary<float, float>> BrightnessNitsCache = new();
         private readonly ConcurrentDictionary<string, ConcurrentDictionary<float, float>> HDRBrightnessLevelCache = new();
+        private readonly ConcurrentDictionary<string, Task<ConcurrentDictionary<float, float>>> BrightnessNitsBuildTasks = new();
+        private readonly ConcurrentDictionary<string, Task<ConcurrentDictionary<float, float>>> HDRBrightnessLevelBuildTasks = new();
         private WmiBrightnessWatcher wmiBrightnessWatcher; // WMI brightness watcher for current monitor
 
         public CodePage(IslandWindow coreWindowHost)
@@ -750,11 +752,8 @@ namespace MicroWinUI
             // 并行预热亮度百分比到尼特值的映射缓存
             if (this.IsBrightnessNitsControlSupportedForCurrentMonitor)
             {
-                new Thread(() =>
-                {
-                    _ = BuildBrightnessMappingAsync();
-                    _ = BuildHDRBrightnessMappingAsync();
-                }).Start();
+                _ = BuildBrightnessMappingAsync();
+                _ = BuildHDRBrightnessMappingAsync();
             }
             //GetLaptopPreciseKeepHDRBrightnessLevel().ContinueWith(task =>
             //{
@@ -1586,96 +1585,106 @@ namespace MicroWinUI
             }
         }
 
-        private async Task BuildBrightnessMappingAsync()
+        private string GetCurrentMonitorInterfaceId()
         {
-            var options = new ParallelOptions
-            {
-                MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount)
-            };
-
             var hwnd = coreWindowHost.coreWindowHWND;
             string interfaceId = Win32API.TryGetMonitorInterfaceIdFromWindow(hwnd);
-            if (string.IsNullOrEmpty(interfaceId))
+            return string.IsNullOrEmpty(interfaceId) ? "default" : interfaceId;
+        }
+
+        private Task<ConcurrentDictionary<float, float>> BuildBrightnessMappingAsync()
+        {
+            string interfaceId = GetCurrentMonitorInterfaceId();
+            if (BrightnessNitsCache.TryGetValue(interfaceId, out var cached))
             {
-                interfaceId = "default";
+                return Task.FromResult(cached);
             }
 
-            Parallel.For(0, 101, options, i =>
+            return BrightnessNitsBuildTasks.GetOrAdd(interfaceId, id => Task.Run(() =>
             {
-                var level = i * 0.01f;
-                try
+                var options = new ParallelOptions
                 {
-                    if (!BrightnessNitsCache.ContainsKey(interfaceId))
-                    {
-                        BrightnessNitsCache[interfaceId] = new();
-                    }
-                    var dict = BrightnessNitsCache[interfaceId];
-                    if (!dict.ContainsKey(level))
+                    MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount)
+                };
+
+                var dict = new ConcurrentDictionary<float, float>();
+                Parallel.For(0, 101, options, i =>
+                {
+                    var level = i * 0.01f;
+                    try
                     {
                         var settings = BrightnessOverrideSettings.CreateFromLevel(level);
                         dict[level] = settings.DesiredNits;
                         Debug.WriteLine($"Brightness Level: {i}%, Nits: {settings.DesiredNits}");
                     }
-                }
-                catch (Exception ex)
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"Brightness mapping failed at {i}%: {ex.Message}");
+                    }
+                });
+
+                if (dict.Count > 0)
                 {
-                    Debug.WriteLine($"Brightness mapping failed at {i}%: {ex.Message}");
+                    BrightnessNitsCache[id] = dict;
                 }
-            });
+                else
+                {
+                    BrightnessNitsBuildTasks.TryRemove(id, out _);
+                }
+
+                return dict;
+            }));
         }
 
-        private async Task BuildHDRBrightnessMappingAsync()
+        private Task<ConcurrentDictionary<float, float>> BuildHDRBrightnessMappingAsync()
         {
-            var options = new ParallelOptions
+            string interfaceId = GetCurrentMonitorInterfaceId();
+            if (HDRBrightnessLevelCache.TryGetValue(interfaceId, out var cached))
             {
-                MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount)
-            };
-
-            var hwnd = coreWindowHost.coreWindowHWND;
-            string interfaceId = Win32API.TryGetMonitorInterfaceIdFromWindow(hwnd);
-            if (string.IsNullOrEmpty(interfaceId))
-            {
-                interfaceId = "default";
+                return Task.FromResult(cached);
             }
 
-            Parallel.For(0, 101, options, i =>
+            return HDRBrightnessLevelBuildTasks.GetOrAdd(interfaceId, id => Task.Run(() =>
             {
-                var nits = (i * 4.0f) + 80.0f; // 80-480 Nits
-                try
+                var options = new ParallelOptions
                 {
-                    if (!HDRBrightnessLevelCache.ContainsKey(interfaceId))
-                    {
-                        HDRBrightnessLevelCache[interfaceId] = new();
-                    }
-                    var dict = HDRBrightnessLevelCache[interfaceId];
-                    if (!dict.ContainsKey(nits))
+                    MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount)
+                };
+
+                var dict = new ConcurrentDictionary<float, float>();
+                Parallel.For(0, 101, options, i =>
+                {
+                    var nits = (i * 4.0f) + 80.0f; // 80-480 Nits
+                    try
                     {
                         var settings = BrightnessOverrideSettings.CreateFromNits(nits);
                         dict[nits] = (float)settings.DesiredLevel;
                         Debug.WriteLine($"HDR Brightness Nits: {nits}, Level: {(float)settings.DesiredLevel * 100}%");
                     }
-                }
-                catch (Exception ex)
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"HDR Brightness mapping failed at Nits: {nits}: {ex.Message}");
+                    }
+                });
+
+                if (dict.Count > 0)
                 {
-                    Debug.WriteLine($"HDR Brightness mapping failed at Nits: {nits}: {ex.Message}");
+                    HDRBrightnessLevelCache[id] = dict;
                 }
-            });
+                else
+                {
+                    HDRBrightnessLevelBuildTasks.TryRemove(id, out _);
+                }
+
+                return dict;
+            }));
         }
 
         public async Task<KeyValuePair<float, float>[]> GetLaptopPreciseKeepHDRBrightnessLevelNitsPair()
         {
-            var hwnd = coreWindowHost.coreWindowHWND;
-            string interfaceId = Win32API.TryGetMonitorInterfaceIdFromWindow(hwnd);
-            if (string.IsNullOrEmpty(interfaceId))
-            {
-                interfaceId = "default";
-            }
-            if (!BrightnessNitsCache.ContainsKey(interfaceId))
-            {
-                await BuildBrightnessMappingAsync();
-            }
+            var dict = await BuildBrightnessMappingAsync();
             var result = new List<KeyValuePair<float, float>>();
-            if (BrightnessNitsCache.TryGetValue(interfaceId, out var dict))
+            if (dict != null)
             {
                 foreach (var pair in dict)
                 {
