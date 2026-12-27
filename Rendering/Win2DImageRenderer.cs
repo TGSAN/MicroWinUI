@@ -153,7 +153,8 @@ namespace MicroWinUI.Rendering
             bool isOriginalSdrSource,
             LuminanceReference lumRef,
             UltraHdrSdrLayerSettings settings,
-            CanvasRenderTarget targetRt)
+            CanvasRenderTarget targetRt,
+            float sdrReferenceWhiteNits = 203.0f)
         {
             if (device == null) throw new ArgumentNullException(nameof(device));
             if (sourceBitmap == null) throw new ArgumentNullException(nameof(sourceBitmap));
@@ -163,67 +164,130 @@ namespace MicroWinUI.Rendering
             bool hasExposure = Math.Abs(settings.ExposureEv) >= 1e-4f;
             bool hasContrast = Math.Abs(settings.Contrast - 1.0f) >= 1e-4f;
             bool hasSaturation = Math.Abs(settings.Saturation - 1.0f) >= 1e-4f;
+            bool preserveSdr = settings.PreserveSdrUnchanged || settings.HighlightRollOffKnee >= 0.999f;
 
             var disposables = new List<IDisposable>();
             try
             {
                 ICanvasImage current = sourceBitmap;
 
-                // 1. 预饱和阶段：合并 HDR 高光滚降 + 曝光 EV + sRGB 感官对比度为单张 2048 项 LUT
+                // 1. 预饱和阶段：白点对齐 +（保护 SDR 硬截切 / 柔和滚降）+ 曝光 EV + sRGB 感官对比度
                 double expGain = hasExposure ? Math.Pow(2.0, settings.ExposureEv) : 1.0;
                 if (!isOriginalSdrSource)
                 {
+                    float safeRefWhite = sdrReferenceWhiteNits > 10.0f
+                        ? sdrReferenceWhiteNits
+                        : (float)ColorMath.DefaultSdrReferenceWhiteNits;
                     float toRel = lumRef == LuminanceReference.HdrAbsolute80Nits
-                        ? (float)(ColorMath.ScRgbWhiteNits / ColorMath.DefaultSdrReferenceWhiteNits)
+                        ? (float)(ColorMath.ScRgbWhiteNits / safeRefWhite)
                         : 1.0f;
-                    float scale = toRel / SdrRollOffInputMax;
-                    float[] preSatLut = BuildPreSaturationSdrLut(
-                        2048,
-                        SdrRollOffInputMax,
-                        applyHighlightRollOff: true,
-                        settings.HighlightRollOffKnee,
-                        expGain,
-                        hasContrast,
-                        settings.Contrast);
 
-                    var scaleEff = new ColorMatrixEffect
+                    if (preserveSdr)
                     {
-                        Source = current,
-                        ColorMatrix = new Matrix5x4
+                        // 保护 SDR 不变：单 Pass 白点缩放并精确硬截切到 [0, 1]（纯白严格 1.0，暗部/中间调零变色）
+                        var clipEff = new ColorMatrixEffect
                         {
-                            M11 = scale,
-                            M22 = scale,
-                            M33 = scale,
-                            M44 = 1.0f
-                        },
-                        ClampOutput = true,
-                        AlphaMode = CanvasAlphaMode.Premultiplied,
-                        BufferPrecision = CanvasBufferPrecision.Precision16Float
-                    };
-                    var gammaEff = new GammaTransferEffect
+                            Source = current,
+                            ColorMatrix = new Matrix5x4
+                            {
+                                M11 = toRel,
+                                M22 = toRel,
+                                M33 = toRel,
+                                M44 = 1.0f
+                            },
+                            ClampOutput = true,
+                            AlphaMode = CanvasAlphaMode.Premultiplied,
+                            BufferPrecision = CanvasBufferPrecision.Precision16Float
+                        };
+                        disposables.Add(clipEff);
+                        current = clipEff;
+
+                        if (hasExposure || hasContrast)
+                        {
+                            float[] preSatLut = BuildPreSaturationSdrLut(
+                                2048,
+                                1.0,
+                                applyHighlightRollOff: false,
+                                settings.HighlightRollOffKnee,
+                                expGain,
+                                hasContrast,
+                                settings.Contrast);
+                            var gammaEff = new GammaTransferEffect
+                            {
+                                Source = current,
+                                RedExponent = 0.25f,
+                                GreenExponent = 0.25f,
+                                BlueExponent = 0.25f,
+                                AlphaDisable = true,
+                                ClampOutput = true,
+                                BufferPrecision = CanvasBufferPrecision.Precision16Float
+                            };
+                            var lutEff = new TableTransferEffect
+                            {
+                                Source = gammaEff,
+                                RedTable = preSatLut,
+                                GreenTable = preSatLut,
+                                BlueTable = preSatLut,
+                                AlphaDisable = true,
+                                ClampOutput = false,
+                                BufferPrecision = CanvasBufferPrecision.Precision16Float
+                            };
+                            disposables.Add(gammaEff);
+                            disposables.Add(lutEff);
+                            current = lutEff;
+                        }
+                    }
+                    else
                     {
-                        Source = scaleEff,
-                        RedExponent = 0.25f,
-                        GreenExponent = 0.25f,
-                        BlueExponent = 0.25f,
-                        AlphaDisable = true,
-                        ClampOutput = true,
-                        BufferPrecision = CanvasBufferPrecision.Precision16Float
-                    };
-                    var lutEff = new TableTransferEffect
-                    {
-                        Source = gammaEff,
-                        RedTable = preSatLut,
-                        GreenTable = preSatLut,
-                        BlueTable = preSatLut,
-                        AlphaDisable = true,
-                        ClampOutput = false,
-                        BufferPrecision = CanvasBufferPrecision.Precision16Float
-                    };
-                    disposables.Add(scaleEff);
-                    disposables.Add(gammaEff);
-                    disposables.Add(lutEff);
-                    current = lutEff;
+                        float scale = toRel / SdrRollOffInputMax;
+                        float[] preSatLut = BuildPreSaturationSdrLut(
+                            2048,
+                            SdrRollOffInputMax,
+                            applyHighlightRollOff: true,
+                            settings.HighlightRollOffKnee,
+                            expGain,
+                            hasContrast,
+                            settings.Contrast);
+
+                        var scaleEff = new ColorMatrixEffect
+                        {
+                            Source = current,
+                            ColorMatrix = new Matrix5x4
+                            {
+                                M11 = scale,
+                                M22 = scale,
+                                M33 = scale,
+                                M44 = 1.0f
+                            },
+                            ClampOutput = true,
+                            AlphaMode = CanvasAlphaMode.Premultiplied,
+                            BufferPrecision = CanvasBufferPrecision.Precision16Float
+                        };
+                        var gammaEff = new GammaTransferEffect
+                        {
+                            Source = scaleEff,
+                            RedExponent = 0.25f,
+                            GreenExponent = 0.25f,
+                            BlueExponent = 0.25f,
+                            AlphaDisable = true,
+                            ClampOutput = true,
+                            BufferPrecision = CanvasBufferPrecision.Precision16Float
+                        };
+                        var lutEff = new TableTransferEffect
+                        {
+                            Source = gammaEff,
+                            RedTable = preSatLut,
+                            GreenTable = preSatLut,
+                            BlueTable = preSatLut,
+                            AlphaDisable = true,
+                            ClampOutput = false,
+                            BufferPrecision = CanvasBufferPrecision.Precision16Float
+                        };
+                        disposables.Add(scaleEff);
+                        disposables.Add(gammaEff);
+                        disposables.Add(lutEff);
+                        current = lutEff;
+                    }
                 }
                 else if (hasExposure || hasContrast)
                 {
@@ -389,7 +453,8 @@ namespace MicroWinUI.Rendering
             CanvasBitmap sourceBitmap,
             bool isOriginalSdrSource,
             LuminanceReference lumRef,
-            UltraHdrSdrLayerSettings settings)
+            UltraHdrSdrLayerSettings settings,
+            float sdrReferenceWhiteNits = 203.0f)
         {
             if (_disposed || sourceBitmap == null) return sourceBitmap;
 
@@ -416,7 +481,7 @@ namespace MicroWinUI.Rendering
                 _sdrBaseH = height;
             }
 
-            RenderUltraHdrSdrBaseOnGpu(_device, sourceBitmap, isOriginalSdrSource, lumRef, settings, _sdrBaseRt);
+            RenderUltraHdrSdrBaseOnGpu(_device, sourceBitmap, isOriginalSdrSource, lumRef, settings, _sdrBaseRt, sdrReferenceWhiteNits);
 
             // 复用同一 _sdrBaseRt 引用时必须使干墨水静态底图缓存失效，避免返回旧画面
             if (ReferenceEquals(_cachedStaticBaseSource, _sdrBaseRt))

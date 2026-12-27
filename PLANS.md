@@ -265,3 +265,10 @@
    - **[MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)**：分离 `_cachedOriginalSdrGpuBitmap`（仅像素源变动时上传一次）与调色脏标记 `_isSdrPreviewDirty`；`InvalidateCachedSdrBase(bool invalidateOriginalTexture = false)` 仅在像素源变动时释放原 SDR 纹理，不再在调参期间销毁取色器资源。
    - **[ImageEditorPipeline.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/ImageEditorPipeline.cs)** & **[ColorMath.cs](file:///e:/source/MicroWinUIScreenshots/Imaging/ColorMath.cs)**：为 CPU 保存/取色路径引入 4096 项 sRGB/线性插值 LUT 与 `Parallel.For` 按行多核并行。
 3. **新增 `11E` 专项测试（[Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs)）**：验证 HDR 源与原 SDR 源纯 GPU 调色 vs CPU 精度（误差 `0.00008` / `0.00037`，并在对比度模式下保留纯白 `1.0` 不发灰）、复用 `_sdrBaseRt` 时干笔迹叠加缓存正确刷新，以及 4K (`3840×2160`) 连续 30 帧平均耗时 **`2.17 ms/帧`**。
+
+## 二十三次增强记录（SDR 层支持跟随系统 SDR 白点基准与保护 SDR 不变模式）
+1. **模型与撤销快照（[ImageModels.cs](file:///e:/source/MicroWinUIScreenshots/Imaging/ImageModels.cs)、[UndoHistoryManager.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/UndoHistoryManager.cs)）**：新增 `SdrReferenceWhiteMode`（默认 `SystemSdrWhite` 跟随当前 Windows HDR 显示器系统 SDR 内容亮度，非 HDR 屏回退 `203 nits`；可选 `Standard203Nits`）与 `PreserveSdrUnchanged`（默认 `true`，`[0, 1]` 内 1:1 恒等不变，超出 `1.0` 直接截切，纯白严格 `255`），默认滚降膝点调整为 `0.95f`（范围 `0.50 ~ 1.00`）。
+2. **CPU / GPU 管线与 UI 联动（[ImageEditorPipeline.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/ImageEditorPipeline.cs)、[Win2DImageRenderer.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/Win2DImageRenderer.cs)、[MainPage.xaml](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml)、[MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)）**：
+   - 新增 `ResolveSdrReferenceWhiteNits`，统一贯穿预览、取色与导出；保护 SDR 不变模式在无曝光/对比度/饱和度调整时仅需单次 GPU Pass。
+   - 「SDR 层」Flyout 新增「SDR 参考白点」原生 `RadioButton` 单选组（实时显示当前系统 SDR 亮度 nits，规避 `AppBarButton.Flyout` 内嵌 `ComboBox` 弹层不可选问题，并在禁用时在标题说明原因）与「保护 SDR 不变（不压暗亮部）」复选框；显示器色彩状态变动时同步联动刷新。
+3. **新增 `11F` 专项测试（[Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs)）**：验证 `160 nits` 系统 SDR 亮度下 `160 nits` 纯白映射为精确 `1.0`、SDR 彩色零变色、GPU vs CPU 误差 `< 0.002`、`203 nits` 标准切换、膝点 `0.95` 滚降以及撤销快照克隆/比对一致性。

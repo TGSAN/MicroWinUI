@@ -1568,6 +1568,7 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             var gradeSettings = new UltraHdrSdrLayerSettings
             {
                 UseOriginalSdrBase = false,
+                PreserveSdrUnchanged = false,
                 ExposureEv = 0.5f,
                 Contrast = 1.25f,
                 Saturation = 1.3f,
@@ -1639,12 +1640,12 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                     sb.SetDefaultDrawingAttributes(strokeAttrs);
                     var st = sb.CreateStrokeFromInkPoints(new[] { new InkPoint(new Point(4, 4), 0.5f), new InkPoint(new Point(12, 4), 0.5f) }, System.Numerics.Matrix3x2.Identity);
 
-                    var s1 = new UltraHdrSdrLayerSettings { UseOriginalSdrBase = false, ExposureEv = 0.0f, Contrast = 1.0f, Saturation = 1.0f, HighlightRollOffKnee = 0.85f };
+                    var s1 = new UltraHdrSdrLayerSettings { UseOriginalSdrBase = false, PreserveSdrUnchanged = false, ExposureEv = 0.0f, Contrast = 1.0f, Saturation = 1.0f, HighlightRollOffKnee = 0.85f };
                     var base1 = renderer.RenderUltraHdrSdrBaseOnGpuCached(gDoc.WorkingGpuBitmap, false, gradeInfo.LuminanceReference, s1);
                     var comp1 = renderer.CompositeDryInkOnGpuCached(base1, new[] { st }, gW, gH, 1.0f, strokesVersion: 1);
                     float[] px1 = ColorMath.UnpackFp16PremulToLinearStraight(((CanvasRenderTarget)comp1).GetPixelBytes(), gW, gH);
 
-                    var s2 = new UltraHdrSdrLayerSettings { UseOriginalSdrBase = false, ExposureEv = -1.5f, Contrast = 1.0f, Saturation = 1.0f, HighlightRollOffKnee = 0.85f };
+                    var s2 = new UltraHdrSdrLayerSettings { UseOriginalSdrBase = false, PreserveSdrUnchanged = false, ExposureEv = -1.5f, Contrast = 1.0f, Saturation = 1.0f, HighlightRollOffKnee = 0.85f };
                     var base2 = renderer.RenderUltraHdrSdrBaseOnGpuCached(gDoc.WorkingGpuBitmap, false, gradeInfo.LuminanceReference, s2);
                     var comp2 = renderer.CompositeDryInkOnGpuCached(base2, new[] { st }, gW, gH, 1.0f, strokesVersion: 1);
                     float[] px2 = ColorMath.UnpackFp16PremulToLinearStraight(((CanvasRenderTarget)comp2).GetPixelBytes(), gW, gH);
@@ -1660,7 +1661,7 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             using (var renderer4k = new Win2DImageRenderer(_device))
             {
                 using (var ds = src4k.CreateDrawingSession()) ds.Clear(Colors.Gray);
-                var benchS = new UltraHdrSdrLayerSettings { UseOriginalSdrBase = false, ExposureEv = 0.35f, Contrast = 1.2f, Saturation = 1.25f, HighlightRollOffKnee = 0.80f };
+                var benchS = new UltraHdrSdrLayerSettings { UseOriginalSdrBase = false, PreserveSdrUnchanged = false, ExposureEv = 0.35f, Contrast = 1.2f, Saturation = 1.25f, HighlightRollOffKnee = 0.80f };
                 var warmup = renderer4k.RenderUltraHdrSdrBaseOnGpuCached(src4k, false, LuminanceReference.HdrAbsolute80Nits, benchS);
                 ((CanvasRenderTarget)warmup).GetPixelBytes(0, 0, 1, 1);
 
@@ -1675,6 +1676,89 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                 double avgMs = sw.Elapsed.TotalMilliseconds / 30.0;
                 Console.WriteLine($"  11E. 4K (3840x2160) 纯 GPU SDR 层实时调参 30 帧平均耗时: {avgMs:F2} ms/帧");
                 Assert(avgMs < 12.0, $"11E 4K 纯 GPU SDR 层调参耗时过高: {avgMs:F2} ms/帧");
+            }
+
+            // 11F. macOS 风格「跟随系统 SDR 白点基准 + 保护 SDR 不变」验证
+            const int mW = 4, mH = 1;
+            float[] mHdr = new float[]
+            {
+                2.0f, 2.0f, 2.0f, 1.0f,   // 0: 160 nits 纯白
+                1.0f, 1.0f, 1.0f, 1.0f,   // 1: 80 nits 灰
+                1.6f, 0.8f, 0.2f, 1.0f,   // 2: SDR 彩色 (160 nits 基准下 = 0.8, 0.4, 0.1)
+                12.5f, 12.5f, 12.5f, 1.0f // 3: 1000 nits HDR 高光
+            };
+            var mDisplay160 = new DisplayColorState
+            {
+                ColorKind = Windows.Graphics.Display.AdvancedColorKind.HighDynamicRange,
+                SdrWhiteLevelInNits = 160.0f,
+                MaxLuminanceInNits = 1200.0f
+            };
+            var mInfo = new ImageColorInfo
+            {
+                Kind = ColorEncodingKind.ScRgbLinear,
+                LuminanceReference = LuminanceReference.HdrAbsolute80Nits,
+                IsHdr = true,
+                EstimatedMaxLuminanceNits = 1000.0f
+            };
+
+            using (var mDoc = new LoadedImageDocument(ImageFileFormat.Jxr, mW, mH, mHdr, mInfo, _device))
+            using (var mOutRt = new CanvasRenderTarget(_device, mW, mH, 96f, DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied))
+            {
+                // (1) 默认: SystemSdrWhite (160 nits) + PreserveSdrUnchanged = true
+                var sysSettings = new UltraHdrSdrLayerSettings { UseOriginalSdrBase = false };
+                Assert(sysSettings.ReferenceWhiteMode == SdrReferenceWhiteMode.SystemSdrWhite, "11F 默认参考白点应跟随系统 SDR 亮度");
+                Assert(sysSettings.PreserveSdrUnchanged, "11F 默认应开启保护 SDR 不变");
+                float refW = ImageEditorPipeline.ResolveSdrReferenceWhiteNits(sysSettings, mDisplay160);
+                AssertNear(refW, 160.0, 1e-4, "11F ResolveSdrReferenceWhiteNits 应返回 160 nits");
+
+                float[] cpuSys = ImageEditorPipeline.BuildUltraHdrSdrBaseLinearRgba(mDoc, sysSettings, mDisplay160);
+                Win2DImageRenderer.RenderUltraHdrSdrBaseOnGpu(_device, mDoc.WorkingGpuBitmap, false, mInfo.LuminanceReference, sysSettings, mOutRt, refW);
+                float[] gpuSys = ColorMath.UnpackFp16PremulToLinearStraight(mOutRt.GetPixelBytes(), mW, mH);
+
+                AssertNear(cpuSys[0], 1.0, 1e-4, "11F 160nits纯白@系统160nits 应保持精确 1.0");
+                AssertNear(cpuSys[4], 0.5, 1e-4, "11F 80nits中灰@系统160nits 应为精确 0.5");
+                AssertNear(cpuSys[8], 0.8, 1e-4, "11F 彩色R 应零变色 0.8");
+                AssertNear(cpuSys[9], 0.4, 1e-4, "11F 彩色G 应零变色 0.4");
+                AssertNear(cpuSys[10], 0.1, 1e-4, "11F 彩色B 应零变色 0.1");
+                AssertNear(cpuSys[12], 1.0, 1e-4, "11F 1000nits高光 应截切为 1.0");
+
+                double maxSysDiff = 0.0;
+                for (int i = 0; i < cpuSys.Length; i++)
+                {
+                    double d = Math.Abs(cpuSys[i] - gpuSys[i]);
+                    if (d > maxSysDiff) maxSysDiff = d;
+                }
+                Assert(maxSysDiff < 0.002, $"11F 保护 SDR 模式 GPU vs CPU 误差过大: {maxSysDiff:F5}");
+
+                // (2) 切换为 BT.2408 标准 203 nits
+                var stdSettings = new UltraHdrSdrLayerSettings
+                {
+                    UseOriginalSdrBase = false,
+                    ReferenceWhiteMode = SdrReferenceWhiteMode.Standard203Nits,
+                    PreserveSdrUnchanged = true
+                };
+                float[] cpuStd = ImageEditorPipeline.BuildUltraHdrSdrBaseLinearRgba(mDoc, stdSettings, mDisplay160);
+                AssertNear(cpuStd[0], 160.0 / 203.0, 1e-4, "11F 160nits纯白@203nits标准 应为 160/203");
+
+                // (3) 关闭 PreserveSdrUnchanged（膝点 0.95）
+                var rollSettings = new UltraHdrSdrLayerSettings
+                {
+                    UseOriginalSdrBase = false,
+                    ReferenceWhiteMode = SdrReferenceWhiteMode.SystemSdrWhite,
+                    PreserveSdrUnchanged = false,
+                    HighlightRollOffKnee = 0.95f
+                };
+                float[] cpuRoll = ImageEditorPipeline.BuildUltraHdrSdrBaseLinearRgba(mDoc, rollSettings, mDisplay160);
+                AssertNear(cpuRoll[8], 0.8, 1e-4, "11F 膝点0.95下低于膝点的 0.8 应保持恒等");
+                Assert(cpuRoll[12] > 0.95f && cpuRoll[12] < 1.0f, $"11F 膝点0.95下1000nits应平滑滚降至(0.95,1.0)，实际={cpuRoll[12]:F4}");
+
+                // (4) 快照克隆与相等性比对
+                var cloneStd = EditorStateSnapshot.CloneSdrLayerSettings(stdSettings);
+                Assert(EditorStateSnapshot.AreSdrLayerSettingsEqual(stdSettings, cloneStd), "11F Clone/Equal 应一致");
+                Assert(!EditorStateSnapshot.AreSdrLayerSettingsEqual(stdSettings, sysSettings), "11F 不同 ReferenceWhiteMode 应判定不等");
+                Assert(!EditorStateSnapshot.AreSdrLayerSettingsEqual(rollSettings, sysSettings), "11F 不同 PreserveSdrUnchanged 应判定不等");
+
+                Console.WriteLine($"  11F. 跟随系统 SDR 白点(160nits)与保护 SDR 不变验证通过 (GPU vs CPU 最大误差={maxSysDiff:F5})");
             }
         }
 

@@ -429,6 +429,26 @@
                                 <ToggleSwitch x:Name="PreviewSdrLayerToggle" Header="预览 SDR 层" OnContent="SDR 层" OffContent="HDR 层" Toggled="PreviewSdrLayerToggle_Toggled"/>
                                 <CheckBox x:Name="UseOriginalSdrCheckBox" Content="保留原图 SDR 层" IsChecked="True" Checked="SdrLayerSetting_Changed" Unchecked="SdrLayerSetting_Changed"/>
 
+                                <StackPanel Spacing="2">
+                                    <TextBlock x:Name="SdrRefWhiteHeaderText" Text="SDR 参考白点" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    <RadioButton x:Name="SdrRefWhiteSystemRadio"
+                                                 GroupName="SdrRefWhiteModeGroup"
+                                                 Content="跟随系统 SDR 亮度"
+                                                 MinWidth="0"
+                                                 MinHeight="28"
+                                                 FontSize="12"
+                                                 Checked="SdrLayerSetting_Changed"/>
+                                    <RadioButton x:Name="SdrRefWhite203Radio"
+                                                 GroupName="SdrRefWhiteModeGroup"
+                                                 Content="BT.2408 标准 (203 nits)"
+                                                 MinWidth="0"
+                                                 MinHeight="28"
+                                                 FontSize="12"
+                                                 Checked="SdrLayerSetting_Changed"/>
+                                </StackPanel>
+
+                                <CheckBox x:Name="PreserveSdrUnchangedCheckBox" Content="保护 SDR 不变（不压暗亮部）" IsChecked="True" Checked="SdrLayerSetting_Changed" Unchecked="SdrLayerSetting_Changed"/>
+
                                 <Grid>
                                     <TextBlock Text="曝光 (EV)" FontSize="12"/>
                                     <TextBlock x:Name="SdrExposureValueText" Text="0.00" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
@@ -449,9 +469,9 @@
 
                                 <Grid>
                                     <TextBlock Text="高光滚降膝点" FontSize="12"/>
-                                    <TextBlock x:Name="SdrKneeValueText" Text="0.85" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    <TextBlock x:Name="SdrKneeValueText" Text="0.95" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                 </Grid>
-                                <Slider x:Name="SdrKneeSlider" Minimum="0.50" Maximum="0.98" StepFrequency="0.01" Value="0.85" ValueChanged="SdrLayerSlider_ValueChanged"/>
+                                <Slider x:Name="SdrKneeSlider" Minimum="0.50" Maximum="1.00" StepFrequency="0.01" Value="0.95" ValueChanged="SdrLayerSlider_ValueChanged"/>
 
                                 <Button Content="重置默认" HorizontalAlignment="Right" Click="ResetSdrLayerButton_Click"/>
                             </StackPanel>

@@ -234,12 +234,14 @@ namespace MicroWinUI
 
             coreWindowHost.Backdrop = IslandWindow.SystemBackdrop.Tabbed;
             _isUpdatingToolSettingsUi = true;
+            _isUpdatingSdrLayerUi = true;
             try
             {
                 this.InitializeComponent();
             }
             finally
             {
+                _isUpdatingSdrLayerUi = false;
                 _isUpdatingToolSettingsUi = false;
             }
 
@@ -1832,11 +1834,13 @@ namespace MicroWinUI
                 srcBmp = _document.WorkingGpuBitmap;
             }
 
+            float refWhiteNits = ImageEditorPipeline.ResolveSdrReferenceWhiteNits(settings, _displayState);
             _lastSdrPreviewBitmap = _renderer.RenderUltraHdrSdrBaseOnGpuCached(
                 srcBmp,
                 useOriginal,
                 _document.ColorInfo.LuminanceReference,
-                settings);
+                settings,
+                refWhiteNits);
             _isSdrPreviewDirty = false;
             return _lastSdrPreviewBitmap;
         }
@@ -1918,20 +1922,59 @@ namespace MicroWinUI
 
                 var s = _document.SdrLayerSettings;
                 bool hasOriginal = _document.OriginalSdrBaseLinearRgba != null;
+                bool usingOriginal = hasOriginal && s.UseOriginalSdrBase;
                 PreviewSdrLayerToggle.IsOn = _document.PreviewSdrLayer;
                 UseOriginalSdrCheckBox.IsEnabled = hasOriginal;
-                UseOriginalSdrCheckBox.IsChecked = hasOriginal && s.UseOriginalSdrBase;
+                UseOriginalSdrCheckBox.IsChecked = usingOriginal;
+
+                if (_displayState != null && _displayState.IsHdrDisplay && _displayState.SdrWhiteLevelInNits > 10.0f)
+                {
+                    SdrRefWhiteSystemRadio.Content = $"跟随系统 SDR 亮度 ({_displayState.SdrWhiteLevelInNits:F0} nits)";
+                }
+                else
+                {
+                    SdrRefWhiteSystemRadio.Content = "跟随系统 SDR 亮度 (回退 203 nits)";
+                }
+                bool isStandard203 = s.ReferenceWhiteMode == SdrReferenceWhiteMode.Standard203Nits;
+                SdrRefWhiteSystemRadio.IsChecked = !isStandard203;
+                SdrRefWhite203Radio.IsChecked = isStandard203;
+                UpdateSdrRefWhiteControlsState(usingOriginal);
+
+                PreserveSdrUnchangedCheckBox.IsChecked = s.PreserveSdrUnchanged;
+                PreserveSdrUnchangedCheckBox.IsEnabled = !usingOriginal;
+
                 SdrExposureSlider.Value = s.ExposureEv;
                 SdrContrastSlider.Value = s.Contrast;
                 SdrSaturationSlider.Value = s.Saturation;
                 SdrKneeSlider.Value = s.HighlightRollOffKnee;
-                SdrKneeSlider.IsEnabled = !(hasOriginal && s.UseOriginalSdrBase);
+                SdrKneeSlider.IsEnabled = !usingOriginal && !s.PreserveSdrUnchanged;
 
                 UpdateSdrLayerValueLabels();
             }
             finally
             {
                 _isUpdatingSdrLayerUi = false;
+            }
+        }
+
+        private void UpdateSdrRefWhiteControlsState(bool usingOriginal)
+        {
+            bool isAbsoluteHdr = _document != null && _document.ColorInfo.LuminanceReference == LuminanceReference.HdrAbsolute80Nits;
+            bool canSelectRefWhite = !usingOriginal && isAbsoluteHdr;
+            SdrRefWhiteSystemRadio.IsEnabled = canSelectRefWhite;
+            SdrRefWhite203Radio.IsEnabled = canSelectRefWhite;
+
+            if (usingOriginal)
+            {
+                SdrRefWhiteHeaderText.Text = "SDR 参考白点（取消“保留原图 SDR 层”后可调）";
+            }
+            else if (!isAbsoluteHdr)
+            {
+                SdrRefWhiteHeaderText.Text = "SDR 参考白点（相对 HDR 已对齐 1.0 白点）";
+            }
+            else
+            {
+                SdrRefWhiteHeaderText.Text = "SDR 参考白点";
             }
         }
 
@@ -1948,12 +1991,20 @@ namespace MicroWinUI
             if (_isUpdatingSdrLayerUi || _document == null) return;
             var s = _document.SdrLayerSettings;
             bool hasOriginal = _document.OriginalSdrBaseLinearRgba != null;
-            s.UseOriginalSdrBase = hasOriginal && (UseOriginalSdrCheckBox.IsChecked == true);
+            bool usingOriginal = hasOriginal && (UseOriginalSdrCheckBox.IsChecked == true);
+            s.UseOriginalSdrBase = usingOriginal;
+            s.ReferenceWhiteMode = (SdrRefWhite203Radio.IsChecked == true)
+                ? SdrReferenceWhiteMode.Standard203Nits
+                : SdrReferenceWhiteMode.SystemSdrWhite;
+            s.PreserveSdrUnchanged = PreserveSdrUnchangedCheckBox.IsChecked == true;
             s.ExposureEv = (float)SdrExposureSlider.Value;
             s.Contrast = (float)SdrContrastSlider.Value;
             s.Saturation = (float)SdrSaturationSlider.Value;
             s.HighlightRollOffKnee = (float)SdrKneeSlider.Value;
-            SdrKneeSlider.IsEnabled = !s.UseOriginalSdrBase;
+
+            UpdateSdrRefWhiteControlsState(usingOriginal);
+            PreserveSdrUnchangedCheckBox.IsEnabled = !usingOriginal;
+            SdrKneeSlider.IsEnabled = !usingOriginal && !s.PreserveSdrUnchanged;
             UpdateSdrLayerValueLabels();
 
             if (_document.PreviewSdrLayer)
@@ -2548,7 +2599,7 @@ namespace MicroWinUI
             if (_document.PreviewSdrLayer)
             {
                 _colorPickerLinearBuffer = ImageEditorPipeline.CompositeUltraHdrSdrLayerRgba(
-                    _document, strokes, inkW, inkH, _renderer.Device, _vectorAnnotations);
+                    _document, strokes, inkW, inkH, _renderer.Device, _vectorAnnotations, _displayState);
             }
             else if (strokes.Count == 0 && _vectorAnnotations.Count == 0)
             {
@@ -2822,6 +2873,14 @@ namespace MicroWinUI
         {
             _displayState = DisplayColorState.FromCurrentView();
             DisplayStatusText.Text = _displayState.ToDisplayString();
+            if (_document != null && _document.ColorInfo.IsHdr)
+            {
+                SyncSdrLayerUiFromDocument();
+                if (_document.PreviewSdrLayer)
+                {
+                    InvalidateCachedSdrBase(invalidateOriginalTexture: false);
+                }
+            }
             RebuildCompositedDisplayAndRender();
         }
 
@@ -3079,7 +3138,8 @@ namespace MicroWinUI
                         inkW,
                         inkH,
                         _renderer.Device,
-                        _vectorAnnotations);
+                        _vectorAnnotations,
+                        _displayState);
                 }
 
                 await ImageCodecService.SaveToPathAsync(

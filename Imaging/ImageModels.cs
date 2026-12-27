@@ -352,6 +352,17 @@ namespace MicroWinUI.Imaging
     }
 
     /// <summary>
+    /// 从 HDR 重算 SDR 基础层时的参考白点基准
+    /// </summary>
+    public enum SdrReferenceWhiteMode
+    {
+        /// <summary>跟随当前 Windows HDR 显示器系统 SDR 内容亮度（非 HDR 屏回退 203 nits）</summary>
+        SystemSdrWhite = 0,
+        /// <summary>固定使用 ITU-R BT.2408 标准 203 nits</summary>
+        Standard203Nits = 1
+    }
+
+    /// <summary>
     /// Ultra HDR 独立 SDR 层显示效果调节参数（仅作用于 SDR Base 层，HDR 层保持不变）
     /// </summary>
     public sealed class UltraHdrSdrLayerSettings
@@ -360,6 +371,16 @@ namespace MicroWinUI.Imaging
         /// 是否优先基于原图自带的 SDR Base 层进行调节（仅 Ultra HDR 原图有效）
         /// </summary>
         public bool UseOriginalSdrBase { get; set; } = true;
+
+        /// <summary>
+        /// 从 HDR 重算 SDR 层时的参考白点基准（默认跟随系统 SDR 内容亮度）
+        /// </summary>
+        public SdrReferenceWhiteMode ReferenceWhiteMode { get; set; } = SdrReferenceWhiteMode.SystemSdrWhite;
+
+        /// <summary>
+        /// 是否保护 SDR 区间 [0, 1] 1:1 恒等不变（类似 macOS 截图，超出 1.0 直接截切，纯白保持 255）
+        /// </summary>
+        public bool PreserveSdrUnchanged { get; set; } = true;
 
         /// <summary>
         /// SDR 层曝光偏移 (EV)，范围建议 -2.0 ~ +2.0
@@ -377,19 +398,23 @@ namespace MicroWinUI.Imaging
         public float Saturation { get; set; } = 1.0f;
 
         /// <summary>
-        /// 从 HDR 重算 SDR 层时的高光滚降膝点，范围建议 0.50 ~ 0.98
+        /// 从 HDR 重算 SDR 层时的高光滚降膝点，范围建议 0.50 ~ 1.00
         /// </summary>
-        public float HighlightRollOffKnee { get; set; } = 0.85f;
+        public float HighlightRollOffKnee { get; set; } = 0.95f;
 
         public bool IsDefaultAdjustment =>
+            ReferenceWhiteMode == SdrReferenceWhiteMode.SystemSdrWhite &&
+            PreserveSdrUnchanged &&
             Math.Abs(ExposureEv) < 1e-4f &&
             Math.Abs(Contrast - 1.0f) < 1e-4f &&
             Math.Abs(Saturation - 1.0f) < 1e-4f &&
-            Math.Abs(HighlightRollOffKnee - 0.85f) < 1e-4f;
+            Math.Abs(HighlightRollOffKnee - 0.95f) < 1e-4f;
 
         public UltraHdrSdrLayerSettings Clone() => new UltraHdrSdrLayerSettings
         {
             UseOriginalSdrBase = UseOriginalSdrBase,
+            ReferenceWhiteMode = ReferenceWhiteMode,
+            PreserveSdrUnchanged = PreserveSdrUnchanged,
             ExposureEv = ExposureEv,
             Contrast = Contrast,
             Saturation = Saturation,
@@ -399,10 +424,12 @@ namespace MicroWinUI.Imaging
         public void Reset()
         {
             UseOriginalSdrBase = true;
+            ReferenceWhiteMode = SdrReferenceWhiteMode.SystemSdrWhite;
+            PreserveSdrUnchanged = true;
             ExposureEv = 0.0f;
             Contrast = 1.0f;
             Saturation = 1.0f;
-            HighlightRollOffKnee = 0.85f;
+            HighlightRollOffKnee = 0.95f;
         }
     }
 

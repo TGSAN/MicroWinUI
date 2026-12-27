@@ -101,6 +101,8 @@ namespace MicroWinUI.Rendering
             return new UltraHdrSdrLayerSettings
             {
                 UseOriginalSdrBase = source.UseOriginalSdrBase,
+                ReferenceWhiteMode = source.ReferenceWhiteMode,
+                PreserveSdrUnchanged = source.PreserveSdrUnchanged,
                 ExposureEv = source.ExposureEv,
                 Contrast = source.Contrast,
                 Saturation = source.Saturation,
@@ -113,6 +115,8 @@ namespace MicroWinUI.Rendering
             if (ReferenceEquals(a, b)) return true;
             if (a == null || b == null) return false;
             return a.UseOriginalSdrBase == b.UseOriginalSdrBase &&
+                   a.ReferenceWhiteMode == b.ReferenceWhiteMode &&
+                   a.PreserveSdrUnchanged == b.PreserveSdrUnchanged &&
                    Math.Abs(a.ExposureEv - b.ExposureEv) < 1e-4f &&
                    Math.Abs(a.Contrast - b.Contrast) < 1e-4f &&
                    Math.Abs(a.Saturation - b.Saturation) < 1e-4f &&

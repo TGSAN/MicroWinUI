@@ -98,10 +98,29 @@ namespace MicroWinUI.Rendering
         }
 
         /// <summary>
+        /// 解析当前 SDR 层重算所使用的参考白点（nits）。
+        /// SystemSdrWhite 模式优先跟随当前 HDR 显示器系统 SDR 内容亮度，非 HDR 或无效值回退 203 nits。
+        /// </summary>
+        public static float ResolveSdrReferenceWhiteNits(UltraHdrSdrLayerSettings settings, DisplayColorState displayState)
+        {
+            if ((settings?.ReferenceWhiteMode ?? SdrReferenceWhiteMode.SystemSdrWhite) == SdrReferenceWhiteMode.SystemSdrWhite &&
+                displayState != null &&
+                displayState.IsHdrDisplay &&
+                displayState.SdrWhiteLevelInNits > 10.0f)
+            {
+                return displayState.SdrWhiteLevelInNits;
+            }
+            return (float)ColorMath.DefaultSdrReferenceWhiteNits;
+        }
+
+        /// <summary>
         /// 根据文档与 UltraHdrSdrLayerSettings 生成独立 SDR Base 层（BT.709 线性光，Straight Alpha，范围 [0..1]）。
         /// 不会修改 doc.WorkingLinearRgba（HDR 层）。
         /// </summary>
-        public static float[] BuildUltraHdrSdrBaseLinearRgba(LoadedImageDocument doc, UltraHdrSdrLayerSettings settings)
+        public static float[] BuildUltraHdrSdrBaseLinearRgba(
+            LoadedImageDocument doc,
+            UltraHdrSdrLayerSettings settings,
+            DisplayColorState displayState = null)
         {
             if (doc == null) throw new ArgumentNullException(nameof(doc));
             settings ??= new UltraHdrSdrLayerSettings();
@@ -126,9 +145,11 @@ namespace MicroWinUI.Rendering
                     return dst;
             }
 
+            double refWhiteNits = ResolveSdrReferenceWhiteNits(settings, displayState);
             double toRelative = doc.ColorInfo.LuminanceReference == LuminanceReference.HdrAbsolute80Nits
-                ? ColorMath.ScRgbWhiteNits / ColorMath.DefaultSdrReferenceWhiteNits
+                ? ColorMath.ScRgbWhiteNits / refWhiteNits
                 : 1.0;
+            bool preserveSdr = settings.PreserveSdrUnchanged || settings.HighlightRollOffKnee >= 0.999f;
             double knee = settings.HighlightRollOffKnee;
             float[] src = doc.WorkingLinearRgba;
             double expGain = hasExposure ? Math.Pow(2.0, settings.ExposureEv) : 1.0;
@@ -147,6 +168,14 @@ namespace MicroWinUI.Rendering
                         r = dst[i];
                         g = dst[i + 1];
                         b = dst[i + 2];
+                    }
+                    else if (preserveSdr)
+                    {
+                        // 保护 SDR 区间 [0, 1] 1:1 恒等不变（类似 macOS 截图，超出 1.0 直接硬截切，纯白保持 255）
+                        r = ColorMath.Clamp01(src[i] * toRelative);
+                        g = ColorMath.Clamp01(src[i + 1] * toRelative);
+                        b = ColorMath.Clamp01(src[i + 2] * toRelative);
+                        dst[i + 3] = ColorMath.Clamp01(src[i + 3]);
                     }
                     else
                     {
@@ -231,9 +260,10 @@ namespace MicroWinUI.Rendering
             double inkCanvasWidth,
             double inkCanvasHeight,
             CanvasDevice device,
-            IReadOnlyList<VectorAnnotation> annotations)
+            IReadOnlyList<VectorAnnotation> annotations,
+            DisplayColorState displayState = null)
         {
-            float[] sdrBase = BuildUltraHdrSdrBaseLinearRgba(doc, doc.SdrLayerSettings);
+            float[] sdrBase = BuildUltraHdrSdrBaseLinearRgba(doc, doc.SdrLayerSettings, displayState);
             return CompositeInkOnBaseLinearRgba(
                 sdrBase,
                 doc.PixelWidth,
