@@ -3205,7 +3205,171 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                 }
             }
 
-            Console.WriteLine("  17A-17F 4K 局部脏区合成、编辑态描边、紧凑测量、标尺/量角器吸附、弯曲箭头与透明湿墨水全部通过。");
+            // 17G. 铅笔渲染一致性测试：GPU 干墨水 vs CPU 保存路径（回归验证 TableTransferEffect 无双重反预乘 Bug）、
+            //      实时 SourceOverLinear vs 松手干墨水零跳变、圆形笔尖 45° 标尺/量角器外切及透明度保留
+            const int pW = 200, pH = 120;
+            float[] pBase = new float[pW * pH * 4];
+            for (int y = 0; y < pH; y++)
+            {
+                for (int x = 0; x < pW; x++)
+                {
+                    int idx = (y * pW + x) * 4;
+                    if (x < 100)
+                    {
+                        // 左半边：1000 nits HDR 高光 (12.5)
+                        pBase[idx] = 12.5f; pBase[idx + 1] = 12.5f; pBase[idx + 2] = 12.5f; pBase[idx + 3] = 1.0f;
+                    }
+                    else if (y < 60)
+                    {
+                        // 右上：深灰暗区
+                        pBase[idx] = 0.02f; pBase[idx + 1] = 0.02f; pBase[idx + 2] = 0.02f; pBase[idx + 3] = 1.0f;
+                    }
+                    else
+                    {
+                        // 右下：半透明区域
+                        pBase[idx] = 0.1f; pBase[idx + 1] = 0.2f; pBase[idx + 2] = 0.05f; pBase[idx + 3] = 0.5f;
+                    }
+                }
+            }
+
+            var pencilColors = new[]
+            {
+                (Name: "白", Color: Colors.White),
+                (Name: "灰", Color: Color.FromArgb(255, 128, 128, 128)),
+                (Name: "橙", Color: Color.FromArgb(255, 255, 128, 0)),
+                (Name: "深蓝", Color: Color.FromArgb(255, 0, 64, 180))
+            };
+            var hdrDisplay17G = new DisplayColorState
+            {
+                ColorKind = Windows.Graphics.Display.AdvancedColorKind.HighDynamicRange,
+                SdrWhiteLevelInNits = 200.0f,
+                MaxLuminanceInNits = 1200.0f
+            };
+            var hdrInfo17G = new ImageColorInfo
+            {
+                Kind = ColorEncodingKind.ScRgbLinear,
+                LuminanceReference = LuminanceReference.HdrAbsolute80Nits,
+                IsHdr = true,
+                EstimatedMaxLuminanceNits = 1000.0f
+            };
+
+            double maxGpuVsCpu = 0.0;
+            double maxLiveVsDry = 0.0;
+            using (var pDoc = new LoadedImageDocument(ImageFileFormat.Jxr, pW, pH, pBase, hdrInfo17G, _device))
+            using (var liveMaskRt = new CanvasRenderTarget(_device, pW, pH, 96f, DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied))
+            using (var liveOutRt = new CanvasRenderTarget(_device, pW, pH, 96f, DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied))
+            using (var dryOutRt = new CanvasRenderTarget(_device, pW, pH, 96f, DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied))
+            {
+                float gain17G = ImageEditorPipeline.ComputeInkWhiteGain(hdrInfo17G, hdrDisplay17G);
+                foreach (var item in pencilColors)
+                {
+                    var pAttrs = InkDrawingAttributes.CreateForPencil();
+                    pAttrs.Color = item.Color;
+                    pAttrs.Size = new Windows.Foundation.Size(20, 20);
+                    pAttrs.PencilProperties.Opacity = 0.7;
+                    var pBuilder = new InkStrokeBuilder();
+                    pBuilder.SetDefaultDrawingAttributes(pAttrs);
+                    var pStroke = pBuilder.CreateStrokeFromInkPoints(
+                        new[] { new InkPoint(new Point(20, 60), 0.5f), new InkPoint(new Point(180, 60), 0.5f) },
+                        System.Numerics.Matrix3x2.Identity);
+
+                    // 1) GPU 干墨水 vs CPU 保存路径
+                    using (var gpuRt = Win2DImageRenderer.CompositeDryInkOnGpu(_device, pDoc.WorkingGpuBitmap, new[] { pStroke }, pW, pH, gain17G))
+                    {
+                        float[] gpuLin = ColorMath.UnpackFp16PremulToLinearStraight(gpuRt.GetPixelBytes(), pW, pH);
+                        float[] cpuLin = ImageEditorPipeline.CompositeInkToLinearRgba(pDoc, new[] { pStroke }, pW, pH, hdrDisplay17G, _device);
+                        double colorMaxErr = 0.0;
+                        for (int i = 0; i < gpuLin.Length; i++)
+                        {
+                            double d = Math.Abs(gpuLin[i] - cpuLin[i]);
+                            if (d > colorMaxErr) colorMaxErr = d;
+                        }
+                        if (colorMaxErr > maxGpuVsCpu) maxGpuVsCpu = colorMaxErr;
+                        Assert(colorMaxErr < 0.015, $"17G 铅笔({item.Name}) GPU 干墨水 vs CPU 保存路径误差过大: {colorMaxErr:F5}");
+
+                        // 2) 实时 SourceOverLinear RenderToSession vs 松手干墨水 RenderToSession
+                        using (var dsM = liveMaskRt.CreateDrawingSession())
+                        {
+                            dsM.Clear(Colors.Transparent);
+                            dsM.DrawInk(new[] { pStroke });
+                        }
+                        using (var dsLive = liveOutRt.CreateDrawingSession())
+                        {
+                            dsLive.Clear(Colors.Transparent);
+                            Win2DImageRenderer.RenderToSession(
+                                dsLive, pDoc.WorkingGpuBitmap, hdrInfo17G, hdrDisplay17G,
+                                DirectXPixelFormat.R16G16B16A16Float, new Rect(0, 0, pW, pH),
+                                drawCheckerboard: false, liveHighlighterMaskBgra: null,
+                                liveSourceOverInkBgra: liveMaskRt, liveSourceOverWhiteGain: gain17G);
+                        }
+                        using (var dsDry = dryOutRt.CreateDrawingSession())
+                        {
+                            dsDry.Clear(Colors.Transparent);
+                            Win2DImageRenderer.RenderToSession(
+                                dsDry, gpuRt, hdrInfo17G, hdrDisplay17G,
+                                DirectXPixelFormat.R16G16B16A16Float, new Rect(0, 0, pW, pH));
+                        }
+
+                        float[] livePx = ColorMath.UnpackFp16PremulToLinearStraight(liveOutRt.GetPixelBytes(), pW, pH);
+                        float[] dryPx = ColorMath.UnpackFp16PremulToLinearStraight(dryOutRt.GetPixelBytes(), pW, pH);
+                        double ldErr = 0.0;
+                        float hdrPeakUnderStroke = 0.0f;
+                        for (int p = 0; p < pW * pH; p++)
+                        {
+                            int off = p * 4;
+                            for (int c = 0; c < 4; c++)
+                            {
+                                double d = Math.Abs(livePx[off + c] - dryPx[off + c]);
+                                if (d > ldErr) ldErr = d;
+                            }
+                            if ((p % pW) < 100 && livePx[off] > hdrPeakUnderStroke)
+                                hdrPeakUnderStroke = livePx[off];
+                        }
+                        if (ldErr > maxLiveVsDry) maxLiveVsDry = ldErr;
+                        Assert(ldErr <= 0.015, $"17G 铅笔({item.Name}) 实时绘制 vs 松手干墨水误差过大: {ldErr:F5}");
+                        Assert(hdrPeakUnderStroke > 8.0f, $"17G 铅笔({item.Name}) 不应截断 HDR 高光，peak={hdrPeakUnderStroke:F3}");
+                    }
+                }
+            }
+
+            // 3) 圆形笔尖在 45° 旋转标尺与量角器上的精确半径外切，及 ConvertWetStrokeToDryPencil 保留 Opacity
+            var circleTip = new Windows.Foundation.Size(20, 20);
+            var ruler45 = System.Numerics.Matrix3x2.CreateRotation((float)(Math.PI / 4.0)) * System.Numerics.Matrix3x2.CreateTranslation(100f, 100f);
+            int pEdge = 0;
+            Assert(StencilSnapHelper.TrySnapPointToRuler(
+                new System.Numerics.Vector2(140f, 130f), ruler45, 300.0, 60.0, circleTip, System.Numerics.Matrix3x2.Identity, ref pEdge, out System.Numerics.Vector2 snapCircleRuler, PenTipShape.Circle),
+                "17G 圆形笔尖应吸附至 45° 标尺");
+            System.Numerics.Matrix3x2.Invert(ruler45, out System.Numerics.Matrix3x2 invRuler45);
+            System.Numerics.Vector2 localCircleRuler = System.Numerics.Vector2.Transform(snapCircleRuler, invRuler45);
+            AssertNear(Math.Abs(localCircleRuler.Y), 10.0, 0.05, "17G 圆形笔尖@45°标尺外切距离应为精确半径 10.0（非 L1 14.14）");
+
+            var pro45 = System.Numerics.Matrix3x2.CreateRotation((float)(Math.PI / 4.0)) * System.Numerics.Matrix3x2.CreateTranslation(150f, 150f);
+            bool pArc = false;
+            System.Numerics.Vector2 proCenter = System.Numerics.Vector2.Transform(new System.Numerics.Vector2(80f, 80f), pro45);
+            System.Numerics.Vector2 proProbe = proCenter + new System.Numerics.Vector2(0f, -85f);
+            Assert(StencilSnapHelper.TrySnapPointToProtractor(
+                proProbe, pro45, 80.0, circleTip, System.Numerics.Matrix3x2.Identity, ref pArc, out System.Numerics.Vector2 snapCircleArc, PenTipShape.Circle),
+                "17G 圆形笔尖应吸附至 45° 量角器外弧");
+            AssertNear(System.Numerics.Vector2.Distance(snapCircleArc, proCenter), 90.0, 0.05, "17G 圆形笔尖@45°量角器圆心距应为 80+10=90.0");
+
+            var wetPencilAttrs = StencilSnapHelper.CreateInvisibleWetInkAttributes(Colors.Orange, circleTip, ignorePressure: false, penTip: PenTipShape.Circle);
+            Assert(wetPencilAttrs.Kind == InkDrawingAttributesKind.Pencil && wetPencilAttrs.PencilProperties.Opacity == 0.0, "17G 隐身湿墨水应为 Pencil Opacity=0");
+            var wetPencilBuilder = new InkStrokeBuilder();
+            wetPencilBuilder.SetDefaultDrawingAttributes(wetPencilAttrs);
+            var wetPencilStroke = wetPencilBuilder.CreateStrokeFromInkPoints(
+                new[] { new InkPoint(new Point(10, 10), 0.5f), new InkPoint(new Point(50, 10), 0.5f) },
+                System.Numerics.Matrix3x2.Identity);
+            var dryTpl = InkDrawingAttributes.CreateForPencil();
+            dryTpl.Color = Colors.Orange;
+            dryTpl.Size = circleTip;
+            dryTpl.PencilProperties.Opacity = 0.65;
+            var dryPencil = StencilSnapHelper.ConvertWetStrokeToDryPencil(wetPencilStroke, dryTpl);
+            Assert(dryPencil.DrawingAttributes.Kind == InkDrawingAttributesKind.Pencil, "17G 干铅笔 Kind 应为 Pencil");
+            AssertNear(dryPencil.DrawingAttributes.PencilProperties.Opacity, 0.65, 1e-4, "17G ConvertWetStrokeToDryPencil 应保留真实 Opacity=0.65");
+            Assert(dryPencil.DrawingAttributes.PenTip == PenTipShape.Circle, "17G 干铅笔 PenTip 应为 Circle");
+
+            Console.WriteLine($"  17G. 铅笔 4 色 GPU vs CPU 最大误差: {maxGpuVsCpu:F5}，实时 vs 松手干墨水最大误差: {maxLiveVsDry:F5}");
+            Console.WriteLine("  17A-17G 4K 局部脏区合成、编辑态描边、紧凑测量、标尺/量角器吸附、弯曲箭头、透明湿墨水与铅笔一致性全部通过。");
         }
 
         #endregion

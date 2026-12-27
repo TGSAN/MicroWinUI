@@ -242,3 +242,13 @@
 3. **全编辑入口接入（[AnnotationOverlayControl.xaml.cs](file:///e:/source/MicroWinUIScreenshots/AnnotationOverlayControl.xaml.cs)、[MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)）**：
    - 覆盖干笔迹/荧光笔绘制、橡皮擦单次拖动合并、清除全部、裁剪、SDR 层调节（400ms 延迟合并滑块），以及矢量标注的创建、文字新建/编辑/删除、移动、8 把手缩放、圆角弧线拖动、箭头 3 把手调整、字号把手缩放、删除选中标注与参数面板样式修改。
 4. **新增 `18. UndoRedoHistoryTests` 自测（[Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs)）**：验证历史栈状态机与容量淘汰、非裁剪结构共享与裁剪 HDR/SDR 无损回退、以及 `Ctrl+Z` / `Ctrl+Shift+Z` 修饰键去重隔离。
+
+## 二十次修复记录（铅笔绘制与松手透明度一致 + 修复 `TableTransferEffect` 双重反预乘 Bug）
+1. **根因**：
+   - Direct2D `TableTransferEffect` 原生接收并输出 Premultiplied Alpha，[Win2DImageRenderer.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/Win2DImageRenderer.cs) 此前在 5 处 `TableTransferEffect` 外层额外包裹了 `UnPremultiplyEffect` + `PremultiplyEffect`，导致低 Alpha 铅笔像素被双重反预乘/再预乘（彩色通道爆表截断为 1.0、透明度塌陷为 $a^2$）；同时 `BuildLinearHighlighterFilterEffect` 中 `ColorMatrixEffect` 需设为 `AlphaMode = CanvasAlphaMode.Straight`。
+   - 铅笔绘制阶段走 DirectInk 8-bit 湿墨水（SDR sRGB 混合 / HDR DWM `UNORM_SRGB` 硬件混合），与松手后的 Win2D FP16 线性干墨水管线割裂，造成透明度与亮度跳变。
+2. **修复**：
+   - **[Win2DImageRenderer.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/Win2DImageRenderer.cs)**：移除全部 5 处 `TableTransferEffect` 外层多余的 `UnPremultiplyEffect` / `PremultiplyEffect`，`BuildLinearHighlighterFilterEffect` 中 `ColorMatrixEffect` 改为 `AlphaMode = CanvasAlphaMode.Straight`；新增 `LiveInkOverlayMode.SourceOverLinear` 与 `UpdateLiveSourceOverInkMask` / `ClearLiveInkOverlay`，在 `RenderToSession` 中新增可选 `liveSourceOverInkBgra` / `liveSourceOverWhiteGain` 纯 GPU 线性 Source-Over 合成图（保留 HDR > 1.0 高光）。
+   - **[StencilSnapHelper.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/StencilSnapHelper.cs)**：新增 `CreateInvisibleWetInkAttributes` 与 `ConvertWetStrokeToDryPencil`，并扩展 `ComputeTipSupportRadius`、`TrySnapPointToRuler`、`TrySnapPointToProtractor` 支持 `PenTipShape.Circle`（L2 范数精确外切）。
+   - **[MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)**：铅笔工具统一接入隐身湿墨水（优先从 `MainInkToolbar.InkDrawingAttributes` 读取真实铅笔属性防 `Opacity = 0.0` 自污染）+ Win2D 纯 GPU 实时预览 + 圆形笔尖标尺/量角器外切磁吸 + 松手提交同一条 `InkStroke`（Single Source of Truth）。
+3. **新增 `17G` 专项测试（[Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs)）**：验证白/灰/橙/深蓝 4 色铅笔 GPU 干墨水 vs CPU 保存路径（最大误差 `0.00833`）、实时预览 vs 松手干墨水（HDR 1000 nits 高光/暗区/半透明底图，最大误差 `0.00781`）、圆形笔尖 45° 标尺/量角器外切精度及 `ConvertWetStrokeToDryPencil` 透明度保留；同步规避 UWP `Kind == Pencil` 禁止写入 `PenTip` / `PenTipTransform` 的 `E_INVALIDARG` 限制。

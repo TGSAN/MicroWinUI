@@ -13,17 +13,54 @@ namespace MicroWinUI.Rendering
     {
         /// <summary>
         /// 创建真正 100% 透明的湿墨水属性（DirectInk 对普通 Default 画笔忽略 Alpha，仅 Pencil 遵循 PencilProperties.Opacity = 0.0）。
-        /// 配合 Win2D 纯 GPU 实时滤光预览，彻底消除标尺/量角器下“先不透明、松手突然变透明”的问题。
+        /// 注意：UWP 禁止对 Kind == Pencil 的属性写入 PenTip（会抛 E_INVALIDARG），其笔尖固定为圆形。
+        /// 配合 Win2D 纯 GPU 实时预览（荧光笔 Multiply / 铅笔线性 Source-Over），消除标尺/量角器及绘制松手时的视觉跳变。
         /// </summary>
-        public static InkDrawingAttributes CreateInvisibleWetHighlighterAttributes(Color color, Size size)
+        public static InkDrawingAttributes CreateInvisibleWetInkAttributes(
+            Color color,
+            Size size,
+            bool ignorePressure = true,
+            PenTipShape penTip = PenTipShape.Rectangle)
         {
             var wetAttrs = InkDrawingAttributes.CreateForPencil();
             wetAttrs.Color = Color.FromArgb(255, color.R, color.G, color.B);
             wetAttrs.PencilProperties.Opacity = 0.0;
             wetAttrs.Size = size;
-            wetAttrs.IgnorePressure = true;
+            wetAttrs.IgnorePressure = ignorePressure;
             wetAttrs.FitToCurve = true;
             return wetAttrs;
+        }
+
+        /// <summary>
+        /// 创建真正 100% 透明的荧光笔湿墨水属性（兼容转发至 CreateInvisibleWetInkAttributes）。
+        /// </summary>
+        public static InkDrawingAttributes CreateInvisibleWetHighlighterAttributes(Color color, Size size)
+        {
+            return CreateInvisibleWetInkAttributes(color, size, ignorePressure: true, penTip: PenTipShape.Rectangle);
+        }
+
+        /// <summary>
+        /// 将 DirectInk 原生收集到的（可能已由标尺/量角器精确磁吸的）透明 Pencil 湿墨水笔迹无损重建为保留真实透明度的铅笔干笔迹。
+        /// </summary>
+        public static InkStroke ConvertWetStrokeToDryPencil(InkStroke wetStroke, InkDrawingAttributes pencilTemplate)
+        {
+            if (wetStroke == null) return null;
+
+            Color baseColor = pencilTemplate != null ? pencilTemplate.Color : wetStroke.DrawingAttributes.Color;
+            double opacity = (pencilTemplate != null && pencilTemplate.Kind == InkDrawingAttributesKind.Pencil && pencilTemplate.PencilProperties.Opacity > 0.0)
+                ? pencilTemplate.PencilProperties.Opacity
+                : 0.5;
+
+            var dryAttrs = InkDrawingAttributes.CreateForPencil();
+            dryAttrs.Color = Color.FromArgb(255, baseColor.R, baseColor.G, baseColor.B);
+            dryAttrs.PencilProperties.Opacity = opacity;
+            dryAttrs.Size = pencilTemplate != null ? pencilTemplate.Size : wetStroke.DrawingAttributes.Size;
+            dryAttrs.IgnorePressure = pencilTemplate != null ? pencilTemplate.IgnorePressure : wetStroke.DrawingAttributes.IgnorePressure;
+            dryAttrs.FitToCurve = pencilTemplate != null ? pencilTemplate.FitToCurve : wetStroke.DrawingAttributes.FitToCurve;
+
+            var builder = new InkStrokeBuilder();
+            builder.SetDefaultDrawingAttributes(dryAttrs);
+            return builder.CreateStrokeFromInkPoints(wetStroke.GetInkPoints(), wetStroke.PointTransform);
         }
 
         /// <summary>
@@ -51,21 +88,35 @@ namespace MicroWinUI.Rendering
         }
 
         /// <summary>
-        /// 计算矩形笔尖在指定世界单位外法向上的精确支撑半径（Support Radius）。
-        /// 确保矩形荧光笔外缘严格 0 间隙外切直尺边或量角器圆弧（支持任意笔尖旋转与尺寸比例）。
+        /// 计算笔尖在指定世界单位外法向上的精确支撑半径（Support Radius）。
+        /// 矩形笔尖使用 L1 范数，圆形/椭圆笔尖使用 L2 范数，确保外缘严格 0 间隙外切直尺边或量角器圆弧。
         /// </summary>
-        public static float ComputeTipSupportRadius(Size tipSize, Matrix3x2 tipTransform, Vector2 unitNormal)
+        public static float ComputeTipSupportRadius(Size tipSize, Matrix3x2 tipTransform, Vector2 unitNormal, PenTipShape penTip)
         {
             if (tipSize.Width <= 0 && tipSize.Height <= 0)
                 return 0f;
 
             Vector2 ex = Vector2.TransformNormal(new Vector2((float)(tipSize.Width * 0.5), 0f), tipTransform);
             Vector2 ey = Vector2.TransformNormal(new Vector2(0f, (float)(tipSize.Height * 0.5)), tipTransform);
-            return Math.Abs(Vector2.Dot(ex, unitNormal)) + Math.Abs(Vector2.Dot(ey, unitNormal));
+            float dx = Vector2.Dot(ex, unitNormal);
+            float dy = Vector2.Dot(ey, unitNormal);
+            if (penTip == PenTipShape.Circle)
+            {
+                return (float)Math.Sqrt(dx * dx + dy * dy);
+            }
+            return Math.Abs(dx) + Math.Abs(dy);
         }
 
         /// <summary>
-        /// 将画布坐标点吸附到标尺长边（精确外切矩形笔尖）。lockedEdge: 0=未锁定, -1=上边(Y=0), 1=下边(Y=rulerWidth)
+        /// 计算矩形笔尖在指定世界单位外法向上的精确支撑半径（兼容旧签名，默认 PenTipShape.Rectangle）。
+        /// </summary>
+        public static float ComputeTipSupportRadius(Size tipSize, Matrix3x2 tipTransform, Vector2 unitNormal)
+        {
+            return ComputeTipSupportRadius(tipSize, tipTransform, unitNormal, PenTipShape.Rectangle);
+        }
+
+        /// <summary>
+        /// 将画布坐标点吸附到标尺长边（精确外切矩形或圆形笔尖）。lockedEdge: 0=未锁定, -1=上边(Y=0), 1=下边(Y=rulerWidth)
         /// </summary>
         public static bool TrySnapPointToRuler(
             Vector2 canvasPt,
@@ -75,7 +126,8 @@ namespace MicroWinUI.Rendering
             Size tipSize,
             Matrix3x2 tipTransform,
             ref int lockedEdge,
-            out Vector2 snappedPt)
+            out Vector2 snappedPt,
+            PenTipShape penTip = PenTipShape.Rectangle)
         {
             snappedPt = canvasPt;
             if (!Matrix3x2.Invert(rulerTransform, out Matrix3x2 invMat))
@@ -117,7 +169,7 @@ namespace MicroWinUI.Rendering
                 return false;
 
             Vector2 worldNormal = rawNormal / normalLen;
-            float support = ComputeTipSupportRadius(tipSize, tipTransform, worldNormal);
+            float support = ComputeTipSupportRadius(tipSize, tipTransform, worldNormal, penTip);
             snappedPt = edgeWorld + worldNormal * support;
             return true;
         }
@@ -141,7 +193,7 @@ namespace MicroWinUI.Rendering
         }
 
         /// <summary>
-        /// 将画布坐标点吸附到量角器外圆弧（精确外切矩形笔尖）。
+        /// 将画布坐标点吸附到量角器外圆弧（精确外切矩形或圆形笔尖）。
         /// 注意：UWP InkPresenterProtractor.Transform 以包围盒左上角 (0, 0) 为原点，局部圆心为 (radius, radius)。
         /// </summary>
         public static bool TrySnapPointToProtractor(
@@ -151,7 +203,8 @@ namespace MicroWinUI.Rendering
             Size tipSize,
             Matrix3x2 tipTransform,
             ref bool lockedArc,
-            out Vector2 snappedPt)
+            out Vector2 snappedPt,
+            PenTipShape penTip = PenTipShape.Rectangle)
         {
             snappedPt = canvasPt;
             if (radius <= 1.0)
@@ -180,7 +233,7 @@ namespace MicroWinUI.Rendering
                 return false;
 
             Vector2 worldNormal = relWorld / distWorld;
-            float support = ComputeTipSupportRadius(tipSize, tipTransform, worldNormal);
+            float support = ComputeTipSupportRadius(tipSize, tipTransform, worldNormal, penTip);
             snappedPt = worldCenter + worldNormal * (worldRadius + support);
             return true;
         }

@@ -52,20 +52,24 @@ namespace MicroWinUI
         private Guid? _editingAnnotationId = null;
 
         private bool _isCurrentToolHighlighter = false;
+        private bool _isCurrentToolPencil = false;
         private bool _isEraserMode = false;
         private bool _isUpdatingWetAttributes = false;
         private Color _highlighterBaseColor = Colors.Yellow;
+        private Color _pencilBaseColor = Colors.Black;
+        private double _pencilBaseOpacity = 0.5;
         private Windows.Foundation.Point? _lastErasePoint;
         private double _currentLogicalWidth = 0;
         private double _currentLogicalHeight = 0;
         private bool _isUpdatingSdrLayerUi = false;
 
-        // 纯 GPU 实时荧光笔拖拽 + CompositionTarget.Rendering 帧合并（零 CPU 回读/上传，原生兼容标尺/量角器）
+        // 纯 GPU 实时荧光笔/铅笔拖拽 + CompositionTarget.Rendering 帧合并（零 CPU 回读/上传，原生兼容标尺/量角器）
         private bool _isDrawingLiveHighlighter = false;
         private bool _liveHighlighterDirty = false;
         private bool _isLiveHighlighterRenderingHooked = false;
         private readonly List<InkPoint> _liveHighlighterPoints = new List<InkPoint>();
         private InkDrawingAttributes _liveHighlighterTemplateAttrs = null;
+        private InkDrawingAttributes _livePencilTemplateAttrs = null;
         private InkStroke _pendingDryHighlighterStroke = null;
         private int _liveHighlighterRulerEdge = 0;
         private bool _liveHighlighterProtractorLocked = false;
@@ -467,11 +471,11 @@ namespace MicroWinUI
 
         private void StencilButton_StateChanged(object sender, RoutedEventArgs e)
         {
-            if (!_isCurrentToolHighlighter || _isEraserMode) return;
+            if ((!_isCurrentToolHighlighter && !_isCurrentToolPencil) || _isEraserMode) return;
             SyncWetInkAttributesForHdr();
             _ = Dispatcher.RunAsync(CoreDispatcherPriority.Low, () =>
             {
-                if (_isCurrentToolHighlighter && !_isEraserMode)
+                if ((_isCurrentToolHighlighter || _isCurrentToolPencil) && !_isEraserMode)
                 {
                     SyncWetInkAttributesForHdr();
                 }
@@ -1250,6 +1254,63 @@ namespace MicroWinUI
             return attrs;
         }
 
+        private InkDrawingAttributes CaptureCurrentPencilAttributes()
+        {
+            var toolbarAttrs = MainInkToolbar?.InkDrawingAttributes;
+            var presenterAttrs = inkCanvas.InkPresenter.CopyDefaultDrawingAttributes();
+            var srcAttrs = (toolbarAttrs != null && toolbarAttrs.Kind == InkDrawingAttributesKind.Pencil)
+                ? toolbarAttrs
+                : presenterAttrs;
+
+            double opacity = _pencilBaseOpacity;
+            if (toolbarAttrs != null && toolbarAttrs.Kind == InkDrawingAttributesKind.Pencil && toolbarAttrs.PencilProperties.Opacity > 0.0)
+            {
+                opacity = toolbarAttrs.PencilProperties.Opacity;
+            }
+            else if (presenterAttrs != null && presenterAttrs.Kind == InkDrawingAttributesKind.Pencil && presenterAttrs.PencilProperties.Opacity > 0.0)
+            {
+                opacity = presenterAttrs.PencilProperties.Opacity;
+            }
+            if (opacity <= 0.0)
+            {
+                opacity = 0.5;
+            }
+            _pencilBaseOpacity = opacity;
+
+            var attrs = InkDrawingAttributes.CreateForPencil();
+            attrs.PencilProperties.Opacity = opacity;
+            attrs.IgnorePressure = srcAttrs != null && srcAttrs.IgnorePressure;
+            attrs.FitToCurve = srcAttrs == null || srcAttrs.FitToCurve;
+            attrs.Size = srcAttrs != null ? srcAttrs.Size : new Windows.Foundation.Size(4, 4);
+
+            Color color = _pencilBaseColor;
+            if (MainInkToolbar.ActiveTool is InkToolbarPencilButton pencilBtn)
+            {
+                if (pencilBtn.SelectedBrush is SolidColorBrush scb)
+                {
+                    color = Color.FromArgb(255, scb.Color.R, scb.Color.G, scb.Color.B);
+                }
+                else if (srcAttrs != null)
+                {
+                    color = Color.FromArgb(255, srcAttrs.Color.R, srcAttrs.Color.G, srcAttrs.Color.B);
+                }
+
+                double w = pencilBtn.SelectedStrokeWidth;
+                if (w > 0)
+                {
+                    attrs.Size = new Windows.Foundation.Size(w, w);
+                }
+            }
+            else if (srcAttrs != null)
+            {
+                color = Color.FromArgb(255, srcAttrs.Color.R, srcAttrs.Color.G, srcAttrs.Color.B);
+            }
+
+            _pencilBaseColor = color;
+            attrs.Color = color;
+            return attrs;
+        }
+
         private void SyncWetInkAttributesForHdr()
         {
             if (_isUpdatingWetAttributes) return;
@@ -1259,6 +1320,7 @@ namespace MicroWinUI
                 if (MainInkToolbar.ActiveTool is InkToolbarHighlighterButton)
                 {
                     _isCurrentToolHighlighter = true;
+                    _isCurrentToolPencil = false;
                     _liveHighlighterTemplateAttrs = CaptureCurrentHighlighterAttributes();
                     if (!_isEraserMode)
                     {
@@ -1272,9 +1334,28 @@ namespace MicroWinUI
                         inkCanvas.InkPresenter.UpdateDefaultDrawingAttributes(wetAttrs);
                     }
                 }
+                else if (MainInkToolbar.ActiveTool is InkToolbarPencilButton)
+                {
+                    _isCurrentToolHighlighter = false;
+                    _isCurrentToolPencil = true;
+                    _livePencilTemplateAttrs = CaptureCurrentPencilAttributes();
+                    if (!_isEraserMode)
+                    {
+                        // 铅笔同样隐藏 DirectInk 8-bit 湿墨水，由 Win2D 纯 GPU 实时线性 Source-Over 渲染，
+                        // 彻底消除绘制中（sRGB / UNORM_SRGB 湿墨水）与松手后（FP16 线性干墨水）的透明度与色泽跳变。
+                        inkCanvas.InkPresenter.InputProcessingConfiguration.Mode = InkInputProcessingMode.Inking;
+                        var wetAttrs = StencilSnapHelper.CreateInvisibleWetInkAttributes(
+                            _pencilBaseColor,
+                            _livePencilTemplateAttrs.Size,
+                            _livePencilTemplateAttrs.IgnorePressure,
+                            PenTipShape.Circle);
+                        inkCanvas.InkPresenter.UpdateDefaultDrawingAttributes(wetAttrs);
+                    }
+                }
                 else
                 {
                     _isCurrentToolHighlighter = false;
+                    _isCurrentToolPencil = false;
                 }
             }
             finally
@@ -1291,7 +1372,7 @@ namespace MicroWinUI
         private void StrokeInput_StrokeStarted(InkStrokeInput sender, PointerEventArgs args)
         {
             SyncWetInkAttributesForHdr();
-            if (_document != null && _isCurrentToolHighlighter && !_isEraserMode)
+            if (_document != null && (_isCurrentToolHighlighter || _isCurrentToolPencil) && !_isEraserMode)
             {
                 _pendingDryHighlighterStroke = null;
                 _liveHighlighterRulerEdge = 0;
@@ -1312,7 +1393,7 @@ namespace MicroWinUI
         {
             if (_isDrawingLiveHighlighter)
             {
-                // 追加终点并构建最终荧光笔干笔迹（Single Source of Truth：确保松手前预览 === 松手后干笔迹，零跳位）
+                // 追加终点并构建最终干笔迹（Single Source of Truth：确保松手前预览 === 松手后干笔迹，零跳位）
                 if (args?.CurrentPoint != null)
                 {
                     UpdateLiveHighlighterStroke(args.CurrentPoint);
@@ -1326,7 +1407,7 @@ namespace MicroWinUI
                     _pendingDryHighlighterStroke = finalStroke;
                     if (inkW > 0 && inkH > 0)
                     {
-                        _renderer.UpdateLiveHighlighterMask(finalStroke, inkW, inkH, _document);
+                        UpdateLiveInkOverlayOnRenderer(finalStroke, inkW, inkH);
                         _renderer.RenderToPanel(DisplayCanvasPanel, _document, _displayState, inkW, inkH, syncVBlank: false);
                     }
                 }
@@ -1352,7 +1433,7 @@ namespace MicroWinUI
                 _pendingDryHighlighterStroke = null;
                 _liveHighlighterRulerEdge = 0;
                 _liveHighlighterProtractorLocked = false;
-                _renderer.ClearLiveHighlighterMask();
+                _renderer.ClearLiveInkOverlay();
                 RenderCurrentDocument();
             }
         }
@@ -1371,22 +1452,25 @@ namespace MicroWinUI
                     protractor = stencilBtn.Protractor;
                 }
 
-                Windows.Foundation.Size tipSize = _liveHighlighterTemplateAttrs != null
-                    ? _liveHighlighterTemplateAttrs.Size
-                    : new Windows.Foundation.Size(16, 32);
-                Matrix3x2 tipTransform = _liveHighlighterTemplateAttrs != null
-                    ? _liveHighlighterTemplateAttrs.PenTipTransform
+                bool isPencil = _isCurrentToolPencil;
+                InkDrawingAttributes activeAttrs = isPencil ? _livePencilTemplateAttrs : _liveHighlighterTemplateAttrs;
+                PenTipShape penTip = isPencil ? PenTipShape.Circle : PenTipShape.Rectangle;
+                Windows.Foundation.Size tipSize = activeAttrs != null
+                    ? activeAttrs.Size
+                    : (isPencil ? new Windows.Foundation.Size(4, 4) : new Windows.Foundation.Size(16, 32));
+                Matrix3x2 tipTransform = activeAttrs != null
+                    ? activeAttrs.PenTipTransform
                     : Matrix3x2.Identity;
                 var pt = new Vector2((float)rawPos.X, (float)rawPos.Y);
 
                 if (ruler != null && ruler.IsVisible &&
-                    StencilSnapHelper.TrySnapPointToRuler(pt, ruler.Transform, ruler.Length, ruler.Width, tipSize, tipTransform, ref _liveHighlighterRulerEdge, out Vector2 snappedRuler))
+                    StencilSnapHelper.TrySnapPointToRuler(pt, ruler.Transform, ruler.Length, ruler.Width, tipSize, tipTransform, ref _liveHighlighterRulerEdge, out Vector2 snappedRuler, penTip))
                 {
                     return new Windows.Foundation.Point(snappedRuler.X, snappedRuler.Y);
                 }
 
                 if (protractor != null && protractor.IsVisible &&
-                    StencilSnapHelper.TrySnapPointToProtractor(pt, protractor.Transform, protractor.Radius, tipSize, tipTransform, ref _liveHighlighterProtractorLocked, out Vector2 snappedArc))
+                    StencilSnapHelper.TrySnapPointToProtractor(pt, protractor.Transform, protractor.Radius, tipSize, tipTransform, ref _liveHighlighterProtractorLocked, out Vector2 snappedArc, penTip))
                 {
                     return new Windows.Foundation.Point(snappedArc.X, snappedArc.Y);
                 }
@@ -1399,14 +1483,15 @@ namespace MicroWinUI
         private void InkPresenter_StrokesCollected(InkPresenter sender, InkStrokesCollectedEventArgs args)
         {
             IReadOnlyList<InkStroke> wetStrokes = null;
+            bool isLiveTool = _isCurrentToolHighlighter || _isCurrentToolPencil;
             try
             {
                 wetStrokes = _inkSynchronizer.BeginDry();
                 var clonedList = new List<InkStroke>();
 
-                if (_isCurrentToolHighlighter && _pendingDryHighlighterStroke != null)
+                if (isLiveTool && _pendingDryHighlighterStroke != null)
                 {
-                    // 直接提交松手前同一条已吸附的荧光笔预览笔迹，确保预览与落笔结果 0 像素差异
+                    // 直接提交松手前同一条已吸附的实时预览笔迹，确保预览与落笔结果 0 像素差异
                     clonedList.Add(_pendingDryHighlighterStroke);
                     _pendingDryHighlighterStroke = null;
                 }
@@ -1415,6 +1500,9 @@ namespace MicroWinUI
                     var hlTemplate = _isCurrentToolHighlighter
                         ? (_liveHighlighterTemplateAttrs ?? CaptureCurrentHighlighterAttributes())
                         : null;
+                    var pencilTemplate = _isCurrentToolPencil
+                        ? (_livePencilTemplateAttrs ?? CaptureCurrentPencilAttributes())
+                        : null;
                     foreach (var s in wetStrokes)
                     {
                         if (_isCurrentToolHighlighter)
@@ -1422,6 +1510,12 @@ namespace MicroWinUI
                             var dryHl = StencilSnapHelper.ConvertWetPencilStrokeToDryHighlighter(s, hlTemplate);
                             if (dryHl != null)
                                 clonedList.Add(dryHl);
+                        }
+                        else if (_isCurrentToolPencil)
+                        {
+                            var dryPencil = StencilSnapHelper.ConvertWetStrokeToDryPencil(s, pencilTemplate);
+                            if (dryPencil != null)
+                                clonedList.Add(dryPencil);
                         }
                         else
                         {
@@ -1441,10 +1535,10 @@ namespace MicroWinUI
                 _inkSynchronizer.EndDry();
             }
 
-            if (_isCurrentToolHighlighter)
+            if (isLiveTool)
             {
                 _pendingDryHighlighterStroke = null;
-                _renderer.ClearLiveHighlighterMask();
+                _renderer.ClearLiveInkOverlay();
             }
             RebuildCompositedDisplayAndRender();
             PushUndoSnapshot("绘制笔迹");
@@ -1523,7 +1617,11 @@ namespace MicroWinUI
 
         private void BeginLiveHighlighterStroke(Windows.UI.Input.PointerPoint pointerPoint)
         {
-            _liveHighlighterTemplateAttrs = CaptureCurrentHighlighterAttributes();
+            if (_isCurrentToolPencil)
+                _livePencilTemplateAttrs = CaptureCurrentPencilAttributes();
+            else
+                _liveHighlighterTemplateAttrs = CaptureCurrentHighlighterAttributes();
+
             _liveHighlighterPoints.Clear();
             float pressure = pointerPoint.Properties.Pressure > 0 ? pointerPoint.Properties.Pressure : 0.5f;
             var snapped = ApplyActiveStencilSnap(pointerPoint.Position);
@@ -1567,6 +1665,22 @@ namespace MicroWinUI
             }
         }
 
+        private void UpdateLiveInkOverlayOnRenderer(InkStroke stroke, double inkW, double inkH)
+        {
+            if (_document == null || stroke == null) return;
+            if (_isCurrentToolPencil)
+            {
+                float gain = _document.PreviewSdrLayer
+                    ? 1.0f
+                    : ImageEditorPipeline.ComputeInkWhiteGain(_document.ColorInfo, _displayState);
+                _renderer.UpdateLiveSourceOverInkMask(stroke, inkW, inkH, _document, gain);
+            }
+            else
+            {
+                _renderer.UpdateLiveHighlighterMask(stroke, inkW, inkH, _document);
+            }
+        }
+
         private void OnLiveHighlighterRendering(object sender, object e)
         {
             if (!_isDrawingLiveHighlighter || !_liveHighlighterDirty || _document == null || _liveHighlighterPoints.Count == 0)
@@ -1579,14 +1693,17 @@ namespace MicroWinUI
             if (inkW <= 0 || inkH <= 0) return;
 
             var stroke = BuildLiveHighlighterStroke();
-            _renderer.UpdateLiveHighlighterMask(stroke, inkW, inkH, _document);
+            UpdateLiveInkOverlayOnRenderer(stroke, inkW, inkH);
             _renderer.RenderToPanel(DisplayCanvasPanel, _document, _displayState, inkW, inkH, syncVBlank: false);
         }
 
         private InkStroke BuildLiveHighlighterStroke()
         {
             var builder = new InkStrokeBuilder();
-            builder.SetDefaultDrawingAttributes(_liveHighlighterTemplateAttrs ?? CaptureCurrentHighlighterAttributes());
+            var templateAttrs = _isCurrentToolPencil
+                ? (_livePencilTemplateAttrs ?? CaptureCurrentPencilAttributes())
+                : (_liveHighlighterTemplateAttrs ?? CaptureCurrentHighlighterAttributes());
+            builder.SetDefaultDrawingAttributes(templateAttrs);
 
             if (_liveHighlighterPoints.Count == 1)
             {
@@ -2776,7 +2893,7 @@ namespace MicroWinUI
             _pendingDryHighlighterStroke = null;
             _liveHighlighterRulerEdge = 0;
             _liveHighlighterProtractorLocked = false;
-            _renderer.ClearLiveHighlighterMask();
+            _renderer.ClearLiveInkOverlay();
             InvalidateCachedSdrBase();
             _colorPickerLinearBuffer = null;
             _lastSampledPixel = null;
@@ -2957,6 +3074,7 @@ namespace MicroWinUI
             _isHandMode = false;
             _isEraserMode = false;
             _isCurrentToolHighlighter = false;
+            _isCurrentToolPencil = false;
             _isDrawingLiveHighlighter = false;
             _liveHighlighterDirty = false;
             StopLiveHighlighterRendering();
@@ -2964,7 +3082,7 @@ namespace MicroWinUI
             _pendingDryHighlighterStroke = null;
             _liveHighlighterRulerEdge = 0;
             _liveHighlighterProtractorLocked = false;
-            _renderer.ClearLiveHighlighterMask();
+            _renderer.ClearLiveInkOverlay();
             _liveHighlighterPoints.Clear();
             _lastErasePoint = null;
             if (_eraserDidModifyDuringStroke)
@@ -3272,12 +3390,22 @@ namespace MicroWinUI
             {
                 _isEraserMode = true;
                 _isCurrentToolHighlighter = false;
+                _isCurrentToolPencil = false;
                 inkCanvas.InkPresenter.InputProcessingConfiguration.Mode = InkInputProcessingMode.None;
             }
             else if (MainInkToolbar.ActiveTool is InkToolbarHighlighterButton)
             {
                 _isEraserMode = false;
                 _isCurrentToolHighlighter = true;
+                _isCurrentToolPencil = false;
+                inkCanvas.InkPresenter.InputProcessingConfiguration.Mode = InkInputProcessingMode.Inking;
+                SyncWetInkAttributesForHdr();
+            }
+            else if (MainInkToolbar.ActiveTool is InkToolbarPencilButton)
+            {
+                _isEraserMode = false;
+                _isCurrentToolHighlighter = false;
+                _isCurrentToolPencil = true;
                 inkCanvas.InkPresenter.InputProcessingConfiguration.Mode = InkInputProcessingMode.Inking;
                 SyncWetInkAttributesForHdr();
             }
@@ -3285,6 +3413,7 @@ namespace MicroWinUI
             {
                 _isEraserMode = false;
                 _isCurrentToolHighlighter = false;
+                _isCurrentToolPencil = false;
                 inkCanvas.InkPresenter.InputProcessingConfiguration.Mode = InkInputProcessingMode.Inking;
             }
         }

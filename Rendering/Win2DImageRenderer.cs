@@ -26,11 +26,19 @@ namespace MicroWinUI.Rendering
         private int _currentPixelWidth;
         private int _currentPixelHeight;
 
-        // 纯 GPU 实时荧光笔白底 sRGB 滤光图（复用，仅在尺寸变更时重建）
+        private enum LiveInkOverlayMode
+        {
+            None,
+            HighlighterMultiply,
+            SourceOverLinear
+        }
+
+        // 纯 GPU 实时荧光笔 / 铅笔掩膜（复用，仅在尺寸变更时重建）
         private CanvasRenderTarget _liveMaskRt;
         private int _liveMaskW;
         private int _liveMaskH;
-        private bool _hasLiveHighlighterMask;
+        private LiveInkOverlayMode _liveOverlayMode = LiveInkOverlayMode.None;
+        private float _liveOverlayWhiteGain = 1.0f;
 
         // 可复用的干墨水/矢量标注 GPU 合成缓冲（静态底图缓存 + 矢量局部脏区合成，消除拖拽缩放时全图重绘）
         private CanvasRenderTarget _dryOutputRt;
@@ -151,7 +159,55 @@ namespace MicroWinUI.Rendering
                 ds.DrawInk(new[] { clone });
             }
 
-            _hasLiveHighlighterMask = true;
+            _liveOverlayMode = LiveInkOverlayMode.HighlighterMultiply;
+        }
+
+        /// <summary>
+        /// 纯 GPU 更新实时普通/铅笔笔迹 sRGB 掩膜（保持原始 DrawingAttributes，零 CPU 回读/上传）。
+        /// 在 RenderToSession 中按线性 Source-Over 与底图精确合成，确保绘制时、松手后与保存输出 100% 一致。
+        /// </summary>
+        public void UpdateLiveSourceOverInkMask(
+            InkStroke liveStroke,
+            double inkCanvasWidth,
+            double inkCanvasHeight,
+            LoadedImageDocument document,
+            float inkWhiteGain)
+        {
+            if (_disposed || liveStroke == null || document == null)
+                return;
+
+            int maxDim = Math.Min((int)_device.MaximumBitmapSizeInPixels, 8192);
+            ComputeTargetSize(document.PixelWidth, document.PixelHeight, maxDim, out int targetPxW, out int targetPxH);
+
+            if (_liveMaskRt == null || _liveMaskW != targetPxW || _liveMaskH != targetPxH)
+            {
+                _liveMaskRt?.Dispose();
+                _liveMaskRt = new CanvasRenderTarget(
+                    _device,
+                    targetPxW,
+                    targetPxH,
+                    96.0f,
+                    DirectXPixelFormat.B8G8R8A8UIntNormalized,
+                    CanvasAlphaMode.Premultiplied);
+                _liveMaskW = targetPxW;
+                _liveMaskH = targetPxH;
+            }
+
+            float scaleX = inkCanvasWidth > 0 ? (float)(targetPxW / inkCanvasWidth) : 1.0f;
+            float scaleY = inkCanvasHeight > 0 ? (float)(targetPxH / inkCanvasHeight) : 1.0f;
+
+            using (var ds = _liveMaskRt.CreateDrawingSession())
+            {
+                ds.Clear(Colors.Transparent);
+                if (!float.IsNaN(scaleX) && !float.IsNaN(scaleY) && !float.IsInfinity(scaleX) && !float.IsInfinity(scaleY))
+                {
+                    ds.Transform = Matrix3x2.CreateScale(scaleX, scaleY);
+                }
+                ds.DrawInk(new[] { liveStroke });
+            }
+
+            _liveOverlayWhiteGain = inkWhiteGain;
+            _liveOverlayMode = LiveInkOverlayMode.SourceOverLinear;
         }
 
         /// <summary>
@@ -159,7 +215,15 @@ namespace MicroWinUI.Rendering
         /// </summary>
         public void ClearLiveHighlighterMask()
         {
-            _hasLiveHighlighterMask = false;
+            ClearLiveInkOverlay();
+        }
+
+        /// <summary>
+        /// 清除实时 GPU 笔迹叠加层（荧光笔 Multiply 与铅笔线性 Source-Over 共用）
+        /// </summary>
+        public void ClearLiveInkOverlay()
+        {
+            _liveOverlayMode = LiveInkOverlayMode.None;
         }
 
         private static void ComputeTargetSize(int srcW, int srcH, int maxDim, out int targetW, out int targetH)
@@ -243,7 +307,9 @@ namespace MicroWinUI.Rendering
                     targetFormat,
                     new Rect(0, 0, targetPxW, targetPxH),
                     drawCheckerboard: document.HasAlpha,
-                    liveHighlighterMaskBgra: _hasLiveHighlighterMask ? _liveMaskRt : null);
+                    liveHighlighterMaskBgra: _liveOverlayMode == LiveInkOverlayMode.HighlighterMultiply ? _liveMaskRt : null,
+                    liveSourceOverInkBgra: _liveOverlayMode == LiveInkOverlayMode.SourceOverLinear ? _liveMaskRt : null,
+                    liveSourceOverWhiteGain: _liveOverlayWhiteGain);
             }
 
             if (syncVBlank)
@@ -406,20 +472,18 @@ namespace MicroWinUI.Rendering
                         }
 
                         using (var crop = new CropEffect { Source = _dryScratchBgra, SourceRectangle = dirty })
-                        using (var unpremul = new UnPremultiplyEffect { Source = crop })
                         using (var table = new TableTransferEffect
                         {
-                            Source = unpremul,
+                            Source = crop,
                             RedTable = penLut,
                             GreenTable = penLut,
                             BlueTable = penLut,
                             ClampOutput = false,
                             BufferPrecision = CanvasBufferPrecision.Precision16Float
                         })
-                        using (var premul = new PremultiplyEffect { Source = table })
                         using (var dsOut = _dryOutputRt.CreateDrawingSession())
                         {
-                            dsOut.DrawImage(premul, dirty, dirty);
+                            dsOut.DrawImage(table, dirty, dirty);
                         }
                     }
 
@@ -442,20 +506,18 @@ namespace MicroWinUI.Rendering
                 VectorAnnotationRenderer.DrawAnnotations(dsVec, annotations, editingTextId);
             }
 
-            using (var unpremul = new UnPremultiplyEffect { Source = _dryScratchBgra })
             using (var table = new TableTransferEffect
             {
-                Source = unpremul,
+                Source = _dryScratchBgra,
                 RedTable = penLut,
                 GreenTable = penLut,
                 BlueTable = penLut,
                 ClampOutput = false,
                 BufferPrecision = CanvasBufferPrecision.Precision16Float
             })
-            using (var premul = new PremultiplyEffect { Source = table })
             using (var dsOut = _dryOutputRt.CreateDrawingSession())
             {
-                dsOut.DrawImage(premul);
+                dsOut.DrawImage(table);
             }
 
             _dryOutputInitialized = true;
@@ -815,20 +877,18 @@ namespace MicroWinUI.Rendering
                                 dsInk.DrawInk(batch);
                             }
 
-                            using (var unpremul = new UnPremultiplyEffect { Source = scratchBgra })
                             using (var table = new TableTransferEffect
                             {
-                                Source = unpremul,
+                                Source = scratchBgra,
                                 RedTable = penLut,
                                 GreenTable = penLut,
                                 BlueTable = penLut,
                                 ClampOutput = false,
                                 BufferPrecision = CanvasBufferPrecision.Precision16Float
                             })
-                            using (var premul = new PremultiplyEffect { Source = table })
                             using (var dsOut = curRt.CreateDrawingSession())
                             {
-                                dsOut.DrawImage(premul);
+                                dsOut.DrawImage(table);
                             }
                         }
                     }
@@ -844,20 +904,18 @@ namespace MicroWinUI.Rendering
                         VectorAnnotationRenderer.DrawAnnotations(dsVec, annotations, editingTextId);
                     }
 
-                    using (var unpremul = new UnPremultiplyEffect { Source = scratchBgra })
                     using (var table = new TableTransferEffect
                     {
-                        Source = unpremul,
+                        Source = scratchBgra,
                         RedTable = penLut,
                         GreenTable = penLut,
                         BlueTable = penLut,
                         ClampOutput = false,
                         BufferPrecision = CanvasBufferPrecision.Precision16Float
                     })
-                    using (var premul = new PremultiplyEffect { Source = table })
                     using (var dsOut = curRt.CreateDrawingSession())
                     {
-                        dsOut.DrawImage(premul);
+                        dsOut.DrawImage(table);
                     }
                 }
 
@@ -890,7 +948,7 @@ namespace MicroWinUI.Rendering
             _liveMaskRt = null;
             _liveMaskW = 0;
             _liveMaskH = 0;
-            _hasLiveHighlighterMask = false;
+            _liveOverlayMode = LiveInkOverlayMode.None;
             _currentPixelWidth = 0;
             _currentPixelHeight = 0;
         }
@@ -906,7 +964,9 @@ namespace MicroWinUI.Rendering
             DirectXPixelFormat targetFormat,
             Rect destRect,
             bool drawCheckerboard = false,
-            CanvasBitmap liveHighlighterMaskBgra = null)
+            CanvasBitmap liveHighlighterMaskBgra = null,
+            CanvasBitmap liveSourceOverInkBgra = null,
+            float liveSourceOverWhiteGain = 1.0f)
         {
             if (ds == null || workingBitmap == null) return;
             colorInfo ??= new ImageColorInfo();
@@ -960,6 +1020,81 @@ namespace MicroWinUI.Rendering
                     };
                     disposables.Add(mul);
                     current = mul;
+                }
+                else if (liveSourceOverInkBgra != null)
+                {
+                    ICanvasImage inkMask = liveSourceOverInkBgra;
+                    float bmpW = (float)workingBitmap.SizeInPixels.Width;
+                    float bmpH = (float)workingBitmap.SizeInPixels.Height;
+                    float maskW = (float)liveSourceOverInkBgra.SizeInPixels.Width;
+                    float maskH = (float)liveSourceOverInkBgra.SizeInPixels.Height;
+
+                    if (Math.Abs(bmpW - maskW) > 0.5f || Math.Abs(bmpH - maskH) > 0.5f)
+                    {
+                        var scaledMask = new ScaleEffect
+                        {
+                            Source = inkMask,
+                            Scale = new Vector2(bmpW / maskW, bmpH / maskH),
+                            InterpolationMode = CanvasImageInterpolation.Linear
+                        };
+                        disposables.Add(scaledMask);
+                        inkMask = scaledMask;
+                    }
+
+                    float[] penLut = Math.Abs(liveSourceOverWhiteGain - 1.0f) < 1e-4f
+                        ? SrgbToLinearLut
+                        : BuildSrgbToLinearLut(liveSourceOverWhiteGain);
+
+                    // TableTransferEffect 原生接收并输出 Premultiplied Alpha，直接映射 sRGB -> Linear * gain
+                    var linearInk = new TableTransferEffect
+                    {
+                        Source = inkMask,
+                        RedTable = penLut,
+                        GreenTable = penLut,
+                        BlueTable = penLut,
+                        ClampOutput = false,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    // AlphaMode = Straight 使矩阵直接作用于预乘通道，生成 (1 - a, 1 - a, 1 - a, 1 - a)
+                    var invAlpha = new ColorMatrixEffect
+                    {
+                        Source = linearInk,
+                        ColorMatrix = new Matrix5x4
+                        {
+                            M41 = -1.0f, M42 = -1.0f, M43 = -1.0f, M44 = -1.0f,
+                            M51 = 1.0f, M52 = 1.0f, M53 = 1.0f, M54 = 1.0f
+                        },
+                        ClampOutput = false,
+                        AlphaMode = CanvasAlphaMode.Straight,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    var bgScaled = new ArithmeticCompositeEffect
+                    {
+                        Source1 = current,
+                        Source2 = invAlpha,
+                        MultiplyAmount = 1.0f,
+                        Source1Amount = 0.0f,
+                        Source2Amount = 0.0f,
+                        Offset = 0.0f,
+                        ClampOutput = false,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    var composited = new ArithmeticCompositeEffect
+                    {
+                        Source1 = linearInk,
+                        Source2 = bgScaled,
+                        MultiplyAmount = 0.0f,
+                        Source1Amount = 1.0f,
+                        Source2Amount = 1.0f,
+                        Offset = 0.0f,
+                        ClampOutput = false,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    disposables.Add(linearInk);
+                    disposables.Add(invAlpha);
+                    disposables.Add(bgScaled);
+                    disposables.Add(composited);
+                    current = composited;
                 }
 
                 var lumRef = colorInfo.LuminanceReference;
@@ -1049,25 +1184,24 @@ namespace MicroWinUI.Rendering
 
         /// <summary>
         /// 将透明底预乘纯色荧光笔掩膜 (sa * H_srgb, sa) 转换为物理精确的线性滤光图 M = 1 - sa + sa * H_lin（Alpha = 1）。
-        /// 抗锯齿边缘与 CPU 32-bit 浮点 Multiply 完全一致。
+        /// TableTransferEffect 原生按 Premultiplied Alpha 执行内部反预乘/再预乘；
+        /// 后续 ColorMatrixEffect 设 AlphaMode = Straight 以直接对预乘输入做矩阵变换。
         /// </summary>
         private static ICanvasImage BuildLinearHighlighterFilterEffect(ICanvasImage premulBgraMask, List<IDisposable> disposables)
         {
-            var unpremul = new UnPremultiplyEffect { Source = premulBgraMask };
             var table = new TableTransferEffect
             {
-                Source = unpremul,
+                Source = premulBgraMask,
                 RedTable = SrgbToLinearLut,
                 GreenTable = SrgbToLinearLut,
                 BlueTable = SrgbToLinearLut,
                 ClampOutput = false,
                 BufferPrecision = CanvasBufferPrecision.Precision16Float
             };
-            var premul = new PremultiplyEffect { Source = table };
             // 线性滤光变换: outRGB = srcRGB - srcA + 1, outA = 1
             var toFilter = new ColorMatrixEffect
             {
-                Source = premul,
+                Source = table,
                 ColorMatrix = new Matrix5x4
                 {
                     M11 = 1.0f,
@@ -1078,12 +1212,10 @@ namespace MicroWinUI.Rendering
                     M51 = 1.0f, M52 = 1.0f, M53 = 1.0f, M54 = 1.0f
                 },
                 ClampOutput = false,
-                AlphaMode = CanvasAlphaMode.Premultiplied,
+                AlphaMode = CanvasAlphaMode.Straight,
                 BufferPrecision = CanvasBufferPrecision.Precision16Float
             };
-            disposables.Add(unpremul);
             disposables.Add(table);
-            disposables.Add(premul);
             disposables.Add(toFilter);
             return toFilter;
         }
