@@ -2730,7 +2730,44 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             AssertNear(VectorAnnotation.ComputeScaledFontSize(100f, 100.0, 260.0), 260.0f, 1e-4, "260 px 大字号不应被 200 截断");
             AssertNear(VectorAnnotation.ComputeScaledFontSize(100f, 100.0, 600.0), 400.0f, 1e-4, "字号上限应夹紧到 400 px");
 
-            Console.WriteLine("  16A-16F 快捷键 64 位单调时钟去重/修饰键隔离/KeyUp 重置及字号边界全部通过。");
+            // 16G. 键盘缩放键位识别、等比步进/100%吸附/边界夹紧与视口中心锚点保持
+            Assert(ZoomHelper.IsZoomInKey(ZoomHelper.OemPlusKey) && ZoomHelper.IsZoomInKey(VirtualKey.Add), "16G 应识别主键盘+/=与小键盘+");
+            Assert(ZoomHelper.IsZoomOutKey(ZoomHelper.OemMinusKey) && ZoomHelper.IsZoomOutKey(VirtualKey.Subtract), "16G 应识别主键盘-与小键盘-");
+            Assert(ZoomHelper.IsZoomResetKey(VirtualKey.Number0) && ZoomHelper.IsZoomResetKey(VirtualKey.NumberPad0), "16G 应识别主键盘0与小键盘0");
+            Assert(!ZoomHelper.IsZoomInKey(VirtualKey.C) && !ZoomHelper.IsZoomOutKey(VirtualKey.Z) && !ZoomHelper.IsZoomResetKey(VirtualKey.Y), "16G 不应误识别无关按键");
+
+            AssertNear(ZoomHelper.ComputeNextZoomFactor(1.0f, +1, 0.1f, 5.0f), 1.2f, 1e-4, "16G 1.0 放大一步应为 1.2");
+            AssertNear(ZoomHelper.ComputeNextZoomFactor(1.2f, -1, 0.1f, 5.0f), 1.0f, 1e-4, "16G 1.2 缩小一步应吸附 1.0");
+            AssertNear(ZoomHelper.ComputeNextZoomFactor(0.95f, +1, 0.1f, 5.0f), 1.0f, 1e-4, "16G 0.95 放大应跨越吸附 1.0");
+            AssertNear(ZoomHelper.ComputeNextZoomFactor(1.05f, -1, 0.1f, 5.0f), 1.0f, 1e-4, "16G 1.05 缩小应跨越吸附 1.0");
+            AssertNear(ZoomHelper.ComputeNextZoomFactor(4.8f, +1, 0.1f, 5.0f), 5.0f, 1e-4, "16G 放大应夹紧至上限 5.0");
+            AssertNear(ZoomHelper.ComputeNextZoomFactor(0.11f, -1, 0.1f, 5.0f), 0.1f, 1e-4, "16G 缩小应夹紧至下限 0.1");
+            AssertNear(ZoomHelper.ComputeNextZoomFactor(2.75f, 0, 0.1f, 5.0f), 1.0f, 1e-4, "16G 重置应回到 1.0");
+            AssertNear(ZoomHelper.ComputeNextZoomFactor(0.99999994f, +1, 0.1f, 5.0f), 1.2f, 1e-4, "16G 0.99999994f 放大不得误吸回 1.0");
+            AssertNear(ZoomHelper.ComputeNextZoomFactor(0.998f, +1, 0.1f, 5.0f), 1.2f, 1e-4, "16G 0.998f 放大不得误吸回 1.0");
+            AssertNear(ZoomHelper.ComputeNextZoomFactor(1.0000001f, -1, 0.1f, 5.0f), 1.0f / 1.2f, 1e-4, "16G 1.0000001f 缩小不得误吸回 1.0");
+            AssertNear(ZoomHelper.ComputeNextZoomFactor(1.002f, -1, 0.1f, 5.0f), 1.0f / 1.2f, 1e-4, "16G 1.002f 缩小不得误吸回 1.0");
+
+            // 居中未超出视口
+            ZoomHelper.ComputeViewportContentCenter(800, 600, 1280, 720, 0, 0, 1.0f, out double cX1, out double cY1);
+            AssertNear(cX1, 400.0, 1e-4, "16G 未超视口内容中心 X");
+            AssertNear(cY1, 300.0, 1e-4, "16G 未超视口内容中心 Y");
+
+            // 超出视口已滚动场景：连续放大->缩小后中心内容坐标保持不变
+            ZoomHelper.ComputeViewportContentCenter(2000, 1500, 1000, 600, 300, 200, 1.5f, out double cX2, out double cY2);
+            float zIn = ZoomHelper.ComputeNextZoomFactor(1.5f, +1, 0.1f, 5.0f);
+            ZoomHelper.ComputeOffsetsForContentCenter(2000, 1500, 1000, 600, cX2, cY2, zIn, out double oxIn, out double oyIn);
+            ZoomHelper.ComputeViewportContentCenter(2000, 1500, 1000, 600, oxIn, oyIn, zIn, out double cXAfterIn, out double cYAfterIn);
+            AssertNear(cXAfterIn, cX2, 1e-4, "16G 放大后视口中心内容 X 应保持不变");
+            AssertNear(cYAfterIn, cY2, 1e-4, "16G 放大后视口中心内容 Y 应保持不变");
+
+            float zOut = ZoomHelper.ComputeNextZoomFactor(zIn, -1, 0.1f, 5.0f);
+            ZoomHelper.ComputeOffsetsForContentCenter(2000, 1500, 1000, 600, cXAfterIn, cYAfterIn, zOut, out double oxOut, out double oyOut);
+            ZoomHelper.ComputeViewportContentCenter(2000, 1500, 1000, 600, oxOut, oyOut, zOut, out double cXAfterOut, out double cYAfterOut);
+            AssertNear(cXAfterOut, cX2, 1e-4, "16G 缩小回退后视口中心内容 X 应保持不变");
+            AssertNear(cYAfterOut, cY2, 1e-4, "16G 缩小回退后视口中心内容 Y 应保持不变");
+
+            Console.WriteLine("  16A-16G 快捷键 64 位单调时钟去重/修饰键隔离/KeyUp 重置、字号边界及键盘平滑缩放逻辑全部通过。");
         }
 
         #endregion

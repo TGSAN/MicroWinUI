@@ -107,6 +107,15 @@ namespace MicroWinUI
         private readonly ShortcutKeyDeduplicator _shortcutDeduplicator = new ShortcutKeyDeduplicator();
         private HotkeyMessageFilter _hotkeyFilter = null;
 
+        // 连续键盘缩放动画目标追踪（快速连按 Ctrl++ / Ctrl+- 时累加目标不丢步）
+        private float? _pendingZoomTarget = null;
+        private double _pendingZoomCenterX = 0;
+        private double _pendingZoomCenterY = 0;
+        private long _pendingZoomTimestampMs = 0;
+        private static readonly Stopwatch _zoomClock = Stopwatch.StartNew();
+
+        private void ClearPendingZoomTarget() => _pendingZoomTarget = null;
+
         private sealed class HotkeyMessageFilter : System.Windows.Forms.IMessageFilter
         {
             private readonly MainPage _owner;
@@ -126,6 +135,12 @@ namespace MicroWinUI
                 0x5A => VirtualKey.Z,
                 0x2E => VirtualKey.Delete,
                 0x1B => VirtualKey.Escape,
+                0xBB => ZoomHelper.OemPlusKey,
+                0x6B => VirtualKey.Add,
+                0xBD => ZoomHelper.OemMinusKey,
+                0x6D => VirtualKey.Subtract,
+                0x30 => VirtualKey.Number0,
+                0x60 => VirtualKey.NumberPad0,
                 _ => VirtualKey.None
             };
 
@@ -2345,7 +2360,7 @@ namespace MicroWinUI
             // 使用 64 位单调时钟（Stopwatch）+ (key, ctrlDown, shiftDown) 维度防多层事件源重复触发
             bool isDuplicate = _shortcutDeduplicator.IsDuplicate(key, ctrlDown, shiftDown);
 
-            // 全局撤销 / 还原快捷键（文字编辑态与输入框内不拦截，保留原生文本撤销）
+            // 全局撤销 / 还原与画布缩放快捷键（文字编辑态与输入框内不拦截，保留原生文本行为）
             if (_document != null && ctrlDown && !IsAltModifierDown() &&
                 !annotationOverlay.IsEditingText && !IsTextInputFocused() && !HasOpenPopup())
             {
@@ -2361,6 +2376,27 @@ namespace MicroWinUI
                     if (isDuplicate) return true;
                     _shortcutDeduplicator.RecordHandled(key, ctrlDown, shiftDown);
                     PerformRedo();
+                    return true;
+                }
+                if (ZoomHelper.IsZoomInKey(key))
+                {
+                    if (isDuplicate) return true;
+                    _shortcutDeduplicator.RecordHandled(key, ctrlDown, shiftDown);
+                    ApplyKeyboardZoom(+1);
+                    return true;
+                }
+                if (ZoomHelper.IsZoomOutKey(key))
+                {
+                    if (isDuplicate) return true;
+                    _shortcutDeduplicator.RecordHandled(key, ctrlDown, shiftDown);
+                    ApplyKeyboardZoom(-1);
+                    return true;
+                }
+                if (ZoomHelper.IsZoomResetKey(key))
+                {
+                    if (isDuplicate || wasKeyDown) return true;
+                    _shortcutDeduplicator.RecordHandled(key, ctrlDown, shiftDown);
+                    ApplyKeyboardZoom(0);
                     return true;
                 }
             }
@@ -2924,6 +2960,7 @@ namespace MicroWinUI
             UpdateLayoutSizeFromDocument();
             UpdateStatusText();
 
+            ClearPendingZoomTarget();
             MainScrollViewer.ChangeView(0, 0, 1.0f, true);
 
             SaveButton.IsEnabled = true;
@@ -3443,13 +3480,62 @@ namespace MicroWinUI
 
         #region 抓手拖拽与惯性滚动
 
+        private void ApplyKeyboardZoom(int direction)
+        {
+            if (_document == null || MainScrollViewer == null) return;
+
+            StopInertia();
+
+            float curZoom = MainScrollViewer.ZoomFactor;
+            float minZoom = MainScrollViewer.MinZoomFactor;
+            float maxZoom = MainScrollViewer.MaxZoomFactor;
+            double contentW = _currentLogicalWidth > 0 ? _currentLogicalWidth : ImageGrid.ActualWidth;
+            double contentH = _currentLogicalHeight > 0 ? _currentLogicalHeight : ImageGrid.ActualHeight;
+            double vpW = MainScrollViewer.ViewportWidth;
+            double vpH = MainScrollViewer.ViewportHeight;
+
+            long nowMs = _zoomClock.ElapsedMilliseconds;
+            bool isChaining = _pendingZoomTarget.HasValue &&
+                              (nowMs - _pendingZoomTimestampMs) < 600 &&
+                              Math.Abs(curZoom - _pendingZoomTarget.Value) > 0.001f;
+
+            float baseZoom = isChaining ? _pendingZoomTarget.Value : curZoom;
+            float targetZoom = ZoomHelper.ComputeNextZoomFactor(baseZoom, direction, minZoom, maxZoom);
+
+            if (!isChaining)
+            {
+                ZoomHelper.ComputeViewportContentCenter(
+                    contentW, contentH, vpW, vpH,
+                    MainScrollViewer.HorizontalOffset, MainScrollViewer.VerticalOffset,
+                    curZoom,
+                    out _pendingZoomCenterX, out _pendingZoomCenterY);
+            }
+
+            ZoomHelper.ComputeOffsetsForContentCenter(
+                contentW, contentH, vpW, vpH,
+                _pendingZoomCenterX, _pendingZoomCenterY,
+                targetZoom,
+                out double targetOffX, out double targetOffY);
+
+            _pendingZoomTarget = targetZoom;
+            _pendingZoomTimestampMs = nowMs;
+
+            // 使用 UWP ScrollViewer 原生动画缩放（与鼠标 Ctrl+滚轮动画一致）
+            MainScrollViewer.ChangeView(targetOffX, targetOffY, targetZoom, disableAnimation: false);
+        }
+
         private void MainScrollViewer_ViewChanged(object sender, ScrollViewerViewChangedEventArgs e)
         {
+            if (!e.IsIntermediate)
+            {
+                ClearPendingZoomTarget();
+            }
             annotationOverlay.SetZoomFactor(MainScrollViewer.ZoomFactor);
         }
 
         private void MainScrollViewer_PointerPressed(object sender, PointerRoutedEventArgs e)
         {
+            ClearPendingZoomTarget();
             if (_isHandMode)
             {
                 StopInertia();
