@@ -525,7 +525,24 @@ namespace MicroWinUI
                         return null;
                     }
 
-                    var chosenMode = SelectAudioFriendlyMode(modes);
+                    byte[] edid = null;
+                    try
+                    {
+                        var monitor = target.TryGetMonitor();
+                        if (monitor != null)
+                        {
+                            edid = monitor.GetDescriptor(DisplayMonitorDescriptorKind.Edid);
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        Debug.WriteLine($"SpecializedDisplayKeeper: Failed to read EDID: {ex.Message}");
+                    }
+
+                    var edidProfile = EdidTimingParser.Parse(edid);
+                    Debug.WriteLine($"SpecializedDisplayKeeper: EDID parsed, HasADB={edidProfile.HasAudioDataBlock}, Timings={edidProfile.Timings.Count}, RequiredAudio={edidProfile.RequiredAudioPacketsPerSec / 1000.0:F0}k pkt/s, SafeAudio={edidProfile.SafeAudioPacketsPerSec / 1000.0:F0}k pkt/s");
+
+                    var chosenMode = SelectModeFromEdid(modes, edidProfile, out EdidTiming matchedTiming);
                     path.ApplyPropertiesFromMode(chosenMode);
 
                     var funcResult = state.TryFunctionalize(DisplayStateFunctionalizeOptions.None);
@@ -598,7 +615,14 @@ namespace MicroWinUI
                     task = null;
 
                     double chosenHz = GetRefreshRateHz(chosenMode);
-                    Debug.WriteLine($"SpecializedDisplayKeeper: Acquired & presented black frame {resolution.Width}x{resolution.Height}@{chosenHz:F2}Hz, Format={pixelFormat}");
+                    if (matchedTiming != null)
+                    {
+                        Debug.WriteLine($"SpecializedDisplayKeeper: Acquired & presented black frame {resolution.Width}x{resolution.Height}@{chosenHz:F2}Hz, Format={pixelFormat}, EDID={matchedTiming.Source}, PixelClock={matchedTiming.PixelClockHz / 1000000.0:F2}MHz, HBlank={matchedTiming.HBlank}, AudioCap={matchedTiming.AudioPacketsPerSec / 1000.0:F1}k pkt/s");
+                    }
+                    else
+                    {
+                        Debug.WriteLine($"SpecializedDisplayKeeper: Acquired & presented black frame {resolution.Width}x{resolution.Height}@{chosenHz:F2}Hz, Format={pixelFormat}, EDID=Fallback(no timing match)");
+                    }
 
                     return new TargetSession(target, state, device, source, taskPool, surface, scanout);
                 }
@@ -630,41 +654,71 @@ namespace MicroWinUI
             return r.Denominator > 0 ? (double)r.Numerator / r.Denominator : 0.0;
         }
 
-        private static DisplayModeInfo SelectAudioFriendlyMode(IReadOnlyList<DisplayModeInfo> modes)
+        private static DisplayModeInfo SelectModeFromEdid(
+            IReadOnlyList<DisplayModeInfo> modes,
+            EdidAudioVideoProfile profile,
+            out EdidTiming matchedTiming)
         {
-            // HDMI 高码率音频（Dolby Atmos / MAT 2.0 / TrueHD / DTS-HD）寄生在视频消隐期，
-            // 640x480@60Hz（~25.175 MHz 像素时钟）带宽不足以承载 HBR 音频包，会导致仅剩 PCM 或无声。
-            // 优先选择 >= 1080p@59Hz（148.5 MHz+ CEA-861 时序）中分辨率/刷新率最小的模式（通常为 1920x1080@60Hz）；
-            // 若设备不支持 1080p@60Hz，则退回像素吞吐最大的模式以确保音频带宽。
-            var candidates = modes
-                .OrderBy(m => m.IsInterlaced ? 1 : 0)
-                .ThenBy(m => m.IsStereo ? 1 : 0)
-                .ThenBy(m => m.SourcePixelFormat == DirectXPixelFormat.B8G8R8A8UIntNormalized ? 0 : 1)
+            // 纯基于 EDID 物理参数选择（不写死分辨率/帧率档位）：
+            // 1. 优先满足 EDID 音频需求 1.5 倍安全余量的模式（Tier 0）：
+            //    取像素时钟（MHz 档位，容差 1 MHz 以合并 74.18 / 74.25 MHz）最低者以降低线材衰减与功耗；
+            //    同一像素时钟档位内，优先选择音频发包能力（HBlank * HFreq）最高的模式。
+            // 2. 若无模式达到 1.5 倍安全余量，则取满足 1.0 倍需求的模式（Tier 1），按音频发包能力降序。
+            // 3. 若 EDID 缺失或未匹配到任何时序（Tier 2），回退到像素吞吐量最高的模式以避免音频带宽不足。
+            var evaluated = modes
+                .Select(m =>
+                {
+                    double hz = GetRefreshRateHz(m);
+                    int w = m.TargetResolution.Width > 0 ? m.TargetResolution.Width : m.SourceResolution.Width;
+                    int h = m.TargetResolution.Height > 0 ? m.TargetResolution.Height : m.SourceResolution.Height;
+                    var timing = EdidTimingParser.FindBestMatchingTiming(profile, w, h, hz, m.IsInterlaced);
+
+                    int tier;
+                    if (timing != null && timing.AudioPacketsPerSec >= profile.SafeAudioPacketsPerSec)
+                    {
+                        tier = 0;
+                    }
+                    else if (timing != null && timing.AudioPacketsPerSec >= profile.RequiredAudioPacketsPerSec)
+                    {
+                        tier = 1;
+                    }
+                    else
+                    {
+                        tier = 2;
+                    }
+
+                    long pixelClockBucketMHz = timing != null
+                        ? (long)Math.Round(timing.PixelClockHz / 1000000.0)
+                        : long.MaxValue;
+
+                    return new
+                    {
+                        Mode = m,
+                        Timing = timing,
+                        Hz = hz,
+                        Width = w,
+                        Height = h,
+                        Tier = tier,
+                        PixelClockBucketMHz = pixelClockBucketMHz
+                    };
+                })
                 .ToList();
 
-            var hdModes = candidates
-                .Where(m => m.SourceResolution.Width >= 1920
-                    && m.SourceResolution.Height >= 1080
-                    && GetRefreshRateHz(m) >= 59.0)
-                .ToList();
-
-            if (hdModes.Count > 0)
-            {
-                return hdModes
-                    .OrderBy(m => m.IsInterlaced ? 1 : 0)
-                    .ThenBy(m => m.IsStereo ? 1 : 0)
-                    .ThenBy(m => m.SourcePixelFormat == DirectXPixelFormat.B8G8R8A8UIntNormalized ? 0 : 1)
-                    .ThenBy(m => (long)m.SourceResolution.Width * m.SourceResolution.Height)
-                    .ThenBy(GetRefreshRateHz)
-                    .First();
-            }
-
-            return candidates
-                .OrderBy(m => m.IsInterlaced ? 1 : 0)
-                .ThenBy(m => m.IsStereo ? 1 : 0)
-                .ThenBy(m => m.SourcePixelFormat == DirectXPixelFormat.B8G8R8A8UIntNormalized ? 0 : 1)
-                .ThenByDescending(m => (double)m.SourceResolution.Width * m.SourceResolution.Height * Math.Max(1.0, GetRefreshRateHz(m)))
+            var best = evaluated
+                .OrderBy(e => e.Mode.IsInterlaced ? 1 : 0)
+                .ThenBy(e => e.Mode.IsStereo ? 1 : 0)
+                .ThenBy(e => e.Mode.SourcePixelFormat == DirectXPixelFormat.B8G8R8A8UIntNormalized ? 0 : 1)
+                .ThenBy(e => e.Tier)
+                .ThenBy(e => e.Tier == 0 ? e.PixelClockBucketMHz : 0L)
+                .ThenByDescending(e => e.Timing != null ? e.Timing.AudioPacketsPerSec : 0.0)
+                .ThenBy(e => e.Tier == 1 && e.Timing != null ? e.Timing.PixelClockHz : 0L)
+                .ThenByDescending(e => e.Tier == 2 ? (double)e.Width * e.Height * Math.Max(1.0, e.Hz) : 0.0)
+                .ThenBy(e => (long)e.Width * e.Height)
+                .ThenByDescending(e => e.Hz)
                 .First();
+
+            matchedTiming = best.Timing;
+            return best.Mode;
         }
 
         private static string BuildTargetKey(DisplayTarget target)
