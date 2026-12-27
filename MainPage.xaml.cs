@@ -87,6 +87,13 @@ namespace MicroWinUI
         private const double Friction = 0.88;
         private const double VelocityThreshold = 0.1;
 
+        // 撤销 / 还原历史栈与延迟样式合并状态
+        private readonly UndoHistoryManager<EditorStateSnapshot> _undoHistory = new UndoHistoryManager<EditorStateSnapshot>(50);
+        private ImagePixelSnapshot _currentPixelSnapshot = null;
+        private bool _eraserDidModifyDuringStroke = false;
+        private DispatcherTimer _deferredUndoTimer = null;
+        private string _deferredUndoActionName = null;
+
         // 取色工具状态
         private bool _isColorPickerMode = false;
         private bool _isColorPickerDragging = false;
@@ -111,6 +118,8 @@ namespace MicroWinUI
                 0x09 => VirtualKey.Tab,
                 0x10 or 0xA0 or 0xA1 => VirtualKey.Shift,
                 0x43 => VirtualKey.C,
+                0x59 => VirtualKey.Y,
+                0x5A => VirtualKey.Z,
                 0x2E => VirtualKey.Delete,
                 0x1B => VirtualKey.Escape,
                 _ => VirtualKey.None
@@ -229,9 +238,14 @@ namespace MicroWinUI
             // 绑定矢量标注叠加层与取色器 HDR 放大镜渲染器
             annotationOverlay.Bind(_vectorAnnotations, CreateAnnotationTemplate, _renderer.Device);
             annotationOverlay.AnnotationsChanged += AnnotationOverlay_AnnotationsChanged;
+            annotationOverlay.AnnotationEditCommitted += AnnotationOverlay_AnnotationEditCommitted;
             annotationOverlay.EditingAnnotationChanged += AnnotationOverlay_EditingAnnotationChanged;
             annotationOverlay.SelectionChanged += AnnotationOverlay_SelectionChanged;
             colorPickerOverlay.Initialize(_renderer.Device);
+
+            _undoHistory.HistoryChanged += UndoHistory_HistoryChanged;
+            _deferredUndoTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
+            _deferredUndoTimer.Tick += DeferredUndoTimer_Tick;
 
             Loaded += MainPage_Loaded;
             Unloaded += MainPage_Unloaded;
@@ -279,8 +293,15 @@ namespace MicroWinUI
             inkCanvas.InkPresenter.UnprocessedInput.PointerLost -= UnprocessedInput_PointerLost;
 
             annotationOverlay.AnnotationsChanged -= AnnotationOverlay_AnnotationsChanged;
+            annotationOverlay.AnnotationEditCommitted -= AnnotationOverlay_AnnotationEditCommitted;
             annotationOverlay.EditingAnnotationChanged -= AnnotationOverlay_EditingAnnotationChanged;
             annotationOverlay.SelectionChanged -= AnnotationOverlay_SelectionChanged;
+
+            _deferredUndoTimer?.Stop();
+            _deferredUndoTimer = null;
+            _undoHistory.HistoryChanged -= UndoHistory_HistoryChanged;
+            _undoHistory.Clear();
+            _currentPixelSnapshot = null;
 
             if (_colorDetailWindow != null && !_colorDetailWindow.IsDisposed)
             {
@@ -324,6 +345,7 @@ namespace MicroWinUI
                         {
                             sel.StrokeColor = c;
                             RebuildCompositedDisplayAndRender();
+                            PushUndoSnapshot("修改样式");
                         }
                         else
                         {
@@ -340,6 +362,7 @@ namespace MicroWinUI
                         {
                             sel.StrokeColor = c;
                             RebuildCompositedDisplayAndRender();
+                            PushUndoSnapshot("修改样式");
                         }
                         else
                         {
@@ -357,6 +380,7 @@ namespace MicroWinUI
                             target.StrokeColor = c;
                             annotationOverlay.SyncEditingOrSelectedVisuals();
                             RebuildCompositedDisplayAndRender();
+                            if (!annotationOverlay.IsEditingText) PushUndoSnapshot("修改样式");
                         }
                         else
                         {
@@ -374,6 +398,7 @@ namespace MicroWinUI
                             target.TextOutlineColor = c;
                             annotationOverlay.SyncEditingOrSelectedVisuals();
                             RebuildCompositedDisplayAndRender();
+                            if (!annotationOverlay.IsEditingText) PushUndoSnapshot("修改样式");
                         }
                         else
                         {
@@ -390,6 +415,7 @@ namespace MicroWinUI
                         {
                             sel.StrokeColor = c;
                             RebuildCompositedDisplayAndRender();
+                            PushUndoSnapshot("修改样式");
                         }
                         else
                         {
@@ -905,6 +931,7 @@ namespace MicroWinUI
                 {
                     sel.StrokeThickness = thickness;
                     RequestCompositedRenderFrame();
+                    ScheduleDeferredUndoSnapshot("修改样式");
                 }
                 else
                 {
@@ -919,6 +946,7 @@ namespace MicroWinUI
                 {
                     sel.CornerRadiusRatio = cornerRatio;
                     RequestCompositedRenderFrame();
+                    ScheduleDeferredUndoSnapshot("修改样式");
                 }
                 else
                 {
@@ -932,6 +960,7 @@ namespace MicroWinUI
                 {
                     sel.IsFilled = filled;
                     RebuildCompositedDisplayAndRender();
+                    PushUndoSnapshot("修改样式");
                 }
                 else
                 {
@@ -953,6 +982,7 @@ namespace MicroWinUI
                 {
                     sel.StrokeThickness = thickness;
                     RequestCompositedRenderFrame();
+                    ScheduleDeferredUndoSnapshot("修改样式");
                 }
                 else
                 {
@@ -966,6 +996,7 @@ namespace MicroWinUI
                 {
                     sel.IsFilled = filled;
                     RebuildCompositedDisplayAndRender();
+                    PushUndoSnapshot("修改样式");
                 }
                 else
                 {
@@ -984,7 +1015,7 @@ namespace MicroWinUI
                 if (TextFontComboBox.SelectedItem is string fontName && !string.IsNullOrWhiteSpace(fontName))
                 {
                     if (target != null)
-                        ApplySingleTextPropertyToActiveTarget(target, t => t.FontFamily = fontName);
+                        ApplySingleTextPropertyToActiveTarget(target, t => t.FontFamily = fontName, deferUndo: false);
                     else
                         _textFontFamily = fontName;
                 }
@@ -994,7 +1025,7 @@ namespace MicroWinUI
                 float fontSize = (float)TextFontSizeSlider.Value;
                 TextFontSizeValueText.Text = $"{(int)Math.Round(fontSize)} px";
                 if (target != null)
-                    ApplySingleTextPropertyToActiveTarget(target, t => t.FontSize = fontSize);
+                    ApplySingleTextPropertyToActiveTarget(target, t => t.FontSize = fontSize, deferUndo: true);
                 else
                     _textFontSize = fontSize;
             }
@@ -1002,7 +1033,7 @@ namespace MicroWinUI
             {
                 bool bold = TextBoldCheckBox.IsChecked == true;
                 if (target != null)
-                    ApplySingleTextPropertyToActiveTarget(target, t => t.IsBold = bold);
+                    ApplySingleTextPropertyToActiveTarget(target, t => t.IsBold = bold, deferUndo: false);
                 else
                     _textBold = bold;
             }
@@ -1010,7 +1041,7 @@ namespace MicroWinUI
             {
                 bool italic = TextItalicCheckBox.IsChecked == true;
                 if (target != null)
-                    ApplySingleTextPropertyToActiveTarget(target, t => t.IsItalic = italic);
+                    ApplySingleTextPropertyToActiveTarget(target, t => t.IsItalic = italic, deferUndo: false);
                 else
                     _textItalic = italic;
             }
@@ -1019,7 +1050,7 @@ namespace MicroWinUI
                 bool hasOutline = TextOutlineCheckBox.IsChecked == true;
                 SetTextOutlineControlsEnabled(hasOutline);
                 if (target != null)
-                    ApplySingleTextPropertyToActiveTarget(target, t => t.HasTextOutline = hasOutline);
+                    ApplySingleTextPropertyToActiveTarget(target, t => t.HasTextOutline = hasOutline, deferUndo: false);
                 else
                     _textHasOutline = hasOutline;
             }
@@ -1028,19 +1059,24 @@ namespace MicroWinUI
                 float outlineThickness = (float)TextOutlineThicknessSlider.Value;
                 TextOutlineThicknessValueText.Text = $"{outlineThickness:0.#} px";
                 if (target != null)
-                    ApplySingleTextPropertyToActiveTarget(target, t => t.TextOutlineThickness = outlineThickness);
+                    ApplySingleTextPropertyToActiveTarget(target, t => t.TextOutlineThickness = outlineThickness, deferUndo: true);
                 else
                     _textOutlineThickness = outlineThickness;
             }
         }
 
-        private void ApplySingleTextPropertyToActiveTarget(VectorAnnotation target, Action<VectorAnnotation> mutate)
+        private void ApplySingleTextPropertyToActiveTarget(VectorAnnotation target, Action<VectorAnnotation> mutate, bool deferUndo = false)
         {
             if (target != null && target.Kind == AnnotationKind.Text)
             {
                 mutate(target);
                 annotationOverlay.SyncEditingOrSelectedVisuals();
                 RequestCompositedRenderFrame();
+                if (!annotationOverlay.IsEditingText)
+                {
+                    if (deferUndo) ScheduleDeferredUndoSnapshot("修改样式");
+                    else PushUndoSnapshot("修改样式");
+                }
             }
         }
 
@@ -1058,6 +1094,7 @@ namespace MicroWinUI
                     {
                         sel.ArrowHeadStyle = parsedStyle;
                         RebuildCompositedDisplayAndRender();
+                        PushUndoSnapshot("修改样式");
                     }
                     else
                     {
@@ -1074,6 +1111,7 @@ namespace MicroWinUI
                     {
                         sel.ArrowDirection = parsedDir;
                         RebuildCompositedDisplayAndRender();
+                        PushUndoSnapshot("修改样式");
                     }
                     else
                     {
@@ -1088,6 +1126,7 @@ namespace MicroWinUI
                 {
                     sel.IsRounded = rounded;
                     RebuildCompositedDisplayAndRender();
+                    PushUndoSnapshot("修改样式");
                 }
                 else
                 {
@@ -1102,6 +1141,7 @@ namespace MicroWinUI
                 {
                     sel.StrokeThickness = thickness;
                     RequestCompositedRenderFrame();
+                    ScheduleDeferredUndoSnapshot("修改样式");
                 }
                 else
                 {
@@ -1131,6 +1171,7 @@ namespace MicroWinUI
 
         private void VectorConfigPanel_Unloaded(object sender, RoutedEventArgs e)
         {
+            FlushPendingDeferredUndoSnapshot();
             _isVectorSettingsFlyoutOpen = false;
             if (ReferenceEquals(sender, TextToolPanel) && _activeVectorTool == AnnotationKind.Text)
             {
@@ -1145,6 +1186,11 @@ namespace MicroWinUI
                 SyncActiveToolSettingsUi();
             }
             RequestCompositedRenderFrame();
+        }
+
+        private void AnnotationOverlay_AnnotationEditCommitted(object sender, string actionName)
+        {
+            PushUndoSnapshot(actionName);
         }
 
         private void AnnotationOverlay_EditingAnnotationChanged(object sender, Guid? editingId)
@@ -1401,16 +1447,22 @@ namespace MicroWinUI
                 _renderer.ClearLiveHighlighterMask();
             }
             RebuildCompositedDisplayAndRender();
+            PushUndoSnapshot("绘制笔迹");
         }
 
         private void MainInkToolbar_EraseAllClicked(InkToolbar sender, object args)
         {
+            bool hadContent = _dryStrokeContainer.GetStrokes().Count > 0 || _vectorAnnotations.Count > 0;
             _dryStrokeContainer.Clear();
             _dryStrokesVersion++;
             _vectorAnnotations.Clear();
             _editingAnnotationId = null;
             annotationOverlay.ResetAllState();
             RebuildCompositedDisplayAndRender();
+            if (hadContent)
+            {
+                PushUndoSnapshot("清除全部");
+            }
         }
 
         private void UnprocessedInput_PointerPressed(InkUnprocessedInput sender, PointerEventArgs args)
@@ -1419,8 +1471,12 @@ namespace MicroWinUI
 
             if (_isEraserMode)
             {
+                _eraserDidModifyDuringStroke = false;
                 _lastErasePoint = args.CurrentPoint.Position;
-                TryEraseSegment(_lastErasePoint.Value, _lastErasePoint.Value);
+                if (TryEraseSegment(_lastErasePoint.Value, _lastErasePoint.Value))
+                {
+                    _eraserDidModifyDuringStroke = true;
+                }
                 args.Handled = true;
             }
         }
@@ -1432,7 +1488,10 @@ namespace MicroWinUI
             if (_isEraserMode && _lastErasePoint.HasValue)
             {
                 var cur = args.CurrentPoint.Position;
-                TryEraseSegment(_lastErasePoint.Value, cur);
+                if (TryEraseSegment(_lastErasePoint.Value, cur))
+                {
+                    _eraserDidModifyDuringStroke = true;
+                }
                 _lastErasePoint = cur;
                 args.Handled = true;
             }
@@ -1443,6 +1502,11 @@ namespace MicroWinUI
             if (_isEraserMode)
             {
                 _lastErasePoint = null;
+                if (_eraserDidModifyDuringStroke)
+                {
+                    _eraserDidModifyDuringStroke = false;
+                    PushUndoSnapshot("擦除");
+                }
                 args.Handled = true;
             }
         }
@@ -1450,6 +1514,11 @@ namespace MicroWinUI
         private void UnprocessedInput_PointerLost(InkUnprocessedInput sender, PointerEventArgs args)
         {
             _lastErasePoint = null;
+            if (_eraserDidModifyDuringStroke)
+            {
+                _eraserDidModifyDuringStroke = false;
+                PushUndoSnapshot("擦除");
+            }
         }
 
         private void BeginLiveHighlighterStroke(Windows.UI.Input.PointerPoint pointerPoint)
@@ -1529,7 +1598,7 @@ namespace MicroWinUI
             return builder.CreateStrokeFromInkPoints(_liveHighlighterPoints, Matrix3x2.Identity);
         }
 
-        private void TryEraseSegment(Windows.Foundation.Point p0, Windows.Foundation.Point p1)
+        private bool TryEraseSegment(Windows.Foundation.Point p0, Windows.Foundation.Point p1)
         {
             bool changed = false;
 
@@ -1571,6 +1640,7 @@ namespace MicroWinUI
             {
                 RebuildCompositedDisplayAndRender();
             }
+            return changed;
         }
 
         private void InvalidateCachedSdrBase()
@@ -1737,12 +1807,16 @@ namespace MicroWinUI
 
         private void SdrLayerSetting_Changed(object sender, RoutedEventArgs e)
         {
+            if (_isUpdatingSdrLayerUi || _document == null) return;
             ApplySdrLayerUiToDocument();
+            PushUndoSnapshot("调整 SDR 层");
         }
 
         private void SdrLayerSlider_ValueChanged(object sender, RangeBaseValueChangedEventArgs e)
         {
+            if (_isUpdatingSdrLayerUi || _document == null) return;
             ApplySdrLayerUiToDocument();
+            ScheduleDeferredUndoSnapshot("调整 SDR 层");
         }
 
         private void ResetSdrLayerButton_Click(object sender, RoutedEventArgs e)
@@ -1755,6 +1829,224 @@ namespace MicroWinUI
             {
                 RebuildCompositedDisplayAndRender();
             }
+            PushUndoSnapshot("调整 SDR 层");
+        }
+
+        #endregion
+
+        #region 撤销 / 还原历史管理
+
+        private void UndoHistory_HistoryChanged(object sender, EventArgs e)
+        {
+            UpdateUndoRedoButtonStates();
+        }
+
+        private void UpdateUndoRedoButtonStates()
+        {
+            if (UndoButton != null)
+            {
+                UndoButton.IsEnabled = _document != null && _undoHistory.CanUndo;
+            }
+            if (RedoButton != null)
+            {
+                RedoButton.IsEnabled = _document != null && _undoHistory.CanRedo;
+            }
+        }
+
+        private void UndoButton_Click(object sender, RoutedEventArgs e)
+        {
+            PerformUndo();
+        }
+
+        private void RedoButton_Click(object sender, RoutedEventArgs e)
+        {
+            PerformRedo();
+        }
+
+        private ImagePixelSnapshot GetOrCreateCurrentPixelSnapshot()
+        {
+            if (_document == null) return null;
+            if (_currentPixelSnapshot == null ||
+                !ReferenceEquals(_currentPixelSnapshot.WorkingLinearRgba, _document.WorkingLinearRgba) ||
+                !ReferenceEquals(_currentPixelSnapshot.OriginalSdrBaseLinearRgba, _document.OriginalSdrBaseLinearRgba) ||
+                _currentPixelSnapshot.PixelWidth != _document.PixelWidth ||
+                _currentPixelSnapshot.PixelHeight != _document.PixelHeight)
+            {
+                _currentPixelSnapshot = new ImagePixelSnapshot(
+                    _document.PixelWidth,
+                    _document.PixelHeight,
+                    _document.WorkingLinearRgba,
+                    _document.OriginalSdrBaseLinearRgba);
+            }
+            return _currentPixelSnapshot;
+        }
+
+        private EditorStateSnapshot CaptureCurrentSnapshot(string actionName)
+        {
+            if (_document == null) return null;
+            double logicalW = _currentLogicalWidth > 0 ? _currentLogicalWidth : DisplayCanvasPanel.Width;
+            double logicalH = _currentLogicalHeight > 0 ? _currentLogicalHeight : DisplayCanvasPanel.Height;
+            return new EditorStateSnapshot(
+                GetOrCreateCurrentPixelSnapshot(),
+                logicalW,
+                logicalH,
+                _dryStrokeContainer.GetStrokes(),
+                _vectorAnnotations,
+                _document.SdrLayerSettings,
+                actionName);
+        }
+
+        private void PushUndoSnapshot(string actionName)
+        {
+            if (_document == null) return;
+            _deferredUndoTimer?.Stop();
+            _deferredUndoActionName = null;
+            var snap = CaptureCurrentSnapshot(actionName);
+            if (snap != null)
+            {
+                _undoHistory.Push(snap);
+            }
+        }
+
+        private void ScheduleDeferredUndoSnapshot(string actionName)
+        {
+            if (_document == null || _deferredUndoTimer == null) return;
+            _deferredUndoActionName = actionName;
+            _deferredUndoTimer.Stop();
+            _deferredUndoTimer.Start();
+        }
+
+        private void FlushPendingDeferredUndoSnapshot()
+        {
+            if (_deferredUndoActionName == null) return;
+            string pendingAction = _deferredUndoActionName;
+            _deferredUndoActionName = null;
+            _deferredUndoTimer?.Stop();
+            PushUndoSnapshot(pendingAction);
+        }
+
+        private void DeferredUndoTimer_Tick(object sender, object e)
+        {
+            FlushPendingDeferredUndoSnapshot();
+        }
+
+        private void PerformUndo()
+        {
+            if (_document == null) return;
+            if (annotationOverlay.IsEditingText)
+            {
+                annotationOverlay.CommitTextEditing();
+            }
+            FlushPendingDeferredUndoSnapshot();
+            if (_undoHistory.TryUndo(out EditorStateSnapshot snap) && snap != null)
+            {
+                RestoreSnapshot(snap);
+            }
+        }
+
+        private void PerformRedo()
+        {
+            if (_document == null) return;
+            if (annotationOverlay.IsEditingText)
+            {
+                annotationOverlay.CommitTextEditing();
+            }
+            FlushPendingDeferredUndoSnapshot();
+            if (_undoHistory.TryRedo(out EditorStateSnapshot snap) && snap != null)
+            {
+                RestoreSnapshot(snap);
+            }
+        }
+
+        private void RestoreSnapshot(EditorStateSnapshot snap)
+        {
+            if (_document == null || snap == null) return;
+
+            _deferredUndoTimer?.Stop();
+            _deferredUndoActionName = null;
+            _eraserDidModifyDuringStroke = false;
+
+            if (cropControl.Visibility == Visibility.Visible)
+            {
+                cropControl.Cancel();
+                CropButtonPanel.Visibility = Visibility.Collapsed;
+            }
+
+            annotationOverlay.ResetAllState();
+            _editingAnnotationId = null;
+
+            _dryStrokeContainer.Clear();
+
+            // 1. 若图像像素快照发生变更（如撤销/还原裁剪），恢复无损浮点像素并同步画布布局尺寸
+            bool pixelsChanged = snap.Pixels != null && (
+                !ReferenceEquals(_document.WorkingLinearRgba, snap.Pixels.WorkingLinearRgba) ||
+                !ReferenceEquals(_document.OriginalSdrBaseLinearRgba, snap.Pixels.OriginalSdrBaseLinearRgba) ||
+                _document.PixelWidth != snap.Pixels.PixelWidth ||
+                _document.PixelHeight != snap.Pixels.PixelHeight);
+
+            if (pixelsChanged)
+            {
+                _document.UpdateWorkingPixels(
+                    snap.Pixels.WorkingLinearRgba,
+                    snap.Pixels.PixelWidth,
+                    snap.Pixels.PixelHeight,
+                    _renderer.Device);
+                _document.SetOriginalSdrBase(snap.Pixels.OriginalSdrBaseLinearRgba);
+                _currentPixelSnapshot = snap.Pixels;
+                InvalidateCachedSdrBase();
+                UpdateLayoutSizeFromDocument();
+            }
+
+            // 2. 恢复 Ink 干笔迹（若窗口 DPI / 尺寸曾发生变化，自动按比例缩放对齐）
+            double curW = _currentLogicalWidth > 0 ? _currentLogicalWidth : DisplayCanvasPanel.Width;
+            double curH = _currentLogicalHeight > 0 ? _currentLogicalHeight : DisplayCanvasPanel.Height;
+            if (snap.Strokes != null && snap.Strokes.Count > 0)
+            {
+                bool needScale = snap.InkLogicalWidth > 0 && snap.InkLogicalHeight > 0 &&
+                                 curW > 0 && curH > 0 &&
+                                 (Math.Abs(curW - snap.InkLogicalWidth) > 0.5 || Math.Abs(curH - snap.InkLogicalHeight) > 0.5);
+                var scaleMat = needScale
+                    ? Matrix3x2.CreateScale((float)(curW / snap.InkLogicalWidth), (float)(curH / snap.InkLogicalHeight))
+                    : Matrix3x2.Identity;
+
+                var restoredStrokes = new List<InkStroke>(snap.Strokes.Count);
+                for (int i = 0; i < snap.Strokes.Count; i++)
+                {
+                    var clone = snap.Strokes[i].Clone();
+                    if (needScale)
+                    {
+                        clone.PointTransform = Matrix3x2.Multiply(clone.PointTransform, scaleMat);
+                    }
+                    restoredStrokes.Add(clone);
+                }
+                _dryStrokeContainer.AddStrokes(restoredStrokes);
+            }
+            _dryStrokesVersion++;
+
+            // 3. 恢复矢量标注
+            _vectorAnnotations.Clear();
+            if (snap.Annotations != null && snap.Annotations.Count > 0)
+            {
+                for (int i = 0; i < snap.Annotations.Count; i++)
+                {
+                    _vectorAnnotations.Add(snap.Annotations[i].Clone(preserveId: true));
+                }
+            }
+
+            // 4. 恢复 Ultra HDR 独立 SDR 层调节参数
+            if (!EditorStateSnapshot.AreSdrLayerSettingsEqual(_document.SdrLayerSettings, snap.SdrLayerSettings))
+            {
+                _document.SdrLayerSettings = EditorStateSnapshot.CloneSdrLayerSettings(snap.SdrLayerSettings);
+                InvalidateCachedSdrBase();
+                SyncSdrLayerUiFromDocument();
+            }
+
+            _colorPickerLinearBuffer = null;
+            _renderer.InvalidateDryCache();
+            annotationOverlay.RefreshOverlayVisuals();
+            RebuildCompositedDisplayAndRender();
+            UpdateStatusText();
+            UpdateUndoRedoButtonStates();
         }
 
         #endregion
@@ -1851,6 +2143,21 @@ namespace MicroWinUI
             }
         }
 
+        private static bool IsShiftModifierDown()
+        {
+            if ((System.Windows.Forms.Control.ModifierKeys & System.Windows.Forms.Keys.Shift) == System.Windows.Forms.Keys.Shift)
+                return true;
+            try
+            {
+                var cw = Window.Current?.CoreWindow;
+                return cw != null && (cw.GetKeyState(VirtualKey.Shift) & CoreVirtualKeyStates.Down) == CoreVirtualKeyStates.Down;
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
         private static bool IsAltModifierDown()
         {
             if ((System.Windows.Forms.Control.ModifierKeys & System.Windows.Forms.Keys.Alt) == System.Windows.Forms.Keys.Alt)
@@ -1916,9 +2223,30 @@ namespace MicroWinUI
         {
             key = ShortcutKeyDeduplicator.NormalizeKey(key);
             bool ctrlDown = IsControlModifierDown();
+            bool shiftDown = IsShiftModifierDown();
 
-            // 使用 64 位单调时钟（Stopwatch）+ (key, ctrlDown) 维度防多层事件源重复触发
-            bool isDuplicate = _shortcutDeduplicator.IsDuplicate(key, ctrlDown);
+            // 使用 64 位单调时钟（Stopwatch）+ (key, ctrlDown, shiftDown) 维度防多层事件源重复触发
+            bool isDuplicate = _shortcutDeduplicator.IsDuplicate(key, ctrlDown, shiftDown);
+
+            // 全局撤销 / 还原快捷键（文字编辑态与输入框内不拦截，保留原生文本撤销）
+            if (_document != null && ctrlDown && !IsAltModifierDown() &&
+                !annotationOverlay.IsEditingText && !IsTextInputFocused() && !HasOpenPopup())
+            {
+                if (key == VirtualKey.Z && !shiftDown)
+                {
+                    if (isDuplicate) return true;
+                    _shortcutDeduplicator.RecordHandled(key, ctrlDown, shiftDown);
+                    PerformUndo();
+                    return true;
+                }
+                if ((key == VirtualKey.Z && shiftDown) || (key == VirtualKey.Y && !shiftDown))
+                {
+                    if (isDuplicate) return true;
+                    _shortcutDeduplicator.RecordHandled(key, ctrlDown, shiftDown);
+                    PerformRedo();
+                    return true;
+                }
+            }
 
             if (_isColorPickerMode && !HasOpenPopup())
             {
@@ -2463,6 +2791,10 @@ namespace MicroWinUI
             _renderer.InvalidateDryCache();
             _vectorAnnotations.Clear();
             _editingAnnotationId = null;
+            _eraserDidModifyDuringStroke = false;
+            _deferredUndoTimer?.Stop();
+            _deferredUndoActionName = null;
+            _currentPixelSnapshot = null;
             annotationOverlay.ResetAllState();
 
             _currentLogicalWidth = 0;
@@ -2480,6 +2812,8 @@ namespace MicroWinUI
             SaveButton.IsEnabled = true;
             MainInkToolbar.IsEnabled = true;
             SetExternalToolButtonsEnabled(true);
+            _undoHistory.Reset(CaptureCurrentSnapshot("打开图像"));
+            UpdateUndoRedoButtonStates();
             EnableHandMode();
         }
 
@@ -2633,6 +2967,11 @@ namespace MicroWinUI
             _renderer.ClearLiveHighlighterMask();
             _liveHighlighterPoints.Clear();
             _lastErasePoint = null;
+            if (_eraserDidModifyDuringStroke)
+            {
+                _eraserDidModifyDuringStroke = false;
+                PushUndoSnapshot("擦除");
+            }
             inkCanvas.InkPresenter.IsInputEnabled = false;
 
             SetCoreCursor(CoreCursorType.Arrow);
@@ -2730,8 +3069,10 @@ namespace MicroWinUI
 
                 annotationOverlay.ConfigureCanvas(newLogicalW, newLogicalH, _document.PixelWidth, _document.PixelHeight);
 
+                _currentPixelSnapshot = null;
                 RebuildCompositedDisplayAndRender();
                 UpdateStatusText();
+                PushUndoSnapshot("裁剪图像");
             }
             catch (Exception ex)
             {

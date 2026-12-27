@@ -232,3 +232,13 @@
    - 移除取色快捷键（`Tab` / `C` / `Ctrl+C`）对左下角 `ImageStatusText.Text` 的覆写，保持显示图像格式与色彩信息。
    - `ColorDetailWindow` 重写 `CreateParams` 添加 `WS_EX_NOACTIVATE | WS_EX_TOPMOST`，新增 `ShowNoActivate` / `EnsureTopMostNoActivate`（`SetWindowPos(..., SWP_NOACTIVATE)`）替换 `BringToFront()`，确保弹出与更新不抢占主窗口焦点。
    - `ColorPickerHitLayer` 捕获左键按下拖拽状态 `_isColorPickerDragging`，按住鼠标左键拖动时持续向颜色详细信息窗口实时推送最新像素颜色信息。
+
+## 十九次增强记录（全编辑器撤销 / 还原功能）
+1. **分层结构共享历史栈（[UndoHistoryManager.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/UndoHistoryManager.cs)）**：
+   - 新增 `ImagePixelSnapshot`（非裁剪操作间复用同一引用，零像素拷贝；裁剪后旧数组不可变，100% 无损恢复 HDR 与原 SDR 层）、`EditorStateSnapshot`（笔迹 `InkStroke.Clone()`、矢量深拷贝与 `UltraHdrSdrLayerSettings` 独立副本）及泛型 `UndoHistoryManager<TSnapshot>`（容量上限 50 步，超限自动淘汰最旧快照，提供 `HistoryChanged` 状态通知）。
+2. **工具栏按钮与快捷键（[MainPage.xaml](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml)、[MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)、[ColorSampler.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/ColorSampler.cs)）**：
+   - 在工具栏最左侧新增与右侧“打开”/“保存”一致的原生 `CommandBar`（`Margin="2,0,0,0"`、`IsDynamicOverflowEnabled="False"`、`DefaultLabelPosition="Collapsed"`、`OverflowButtonVisibility="Collapsed"`）+ `AppBarButton` 样式的 `UndoButton`（`&#xE7A7;`）与 `RedoButton`（`&#xE7A6;`），显式设置 `Width="44" MinWidth="0"` 覆盖默认 `68 DIP` 宽度以还原 `40 × 40` DIP 视觉尺寸与对称间距（主工具栏 `StackPanel` 设为 `Padding="0,0,2,0"`），后接垂直分割线（并移除冗余的 `SunValleyToolbarActionButtonStyle`），无法撤销/还原时自动禁用。
+   - 接入 `Ctrl+Z`（撤销一步）、`Ctrl+Shift+Z` / `Ctrl+Y`（还原一步），扩展 `ShortcutKeyDeduplicator` 支持 `shiftDown` 修饰键维度避免 `Ctrl+Z` 与 `Ctrl+Shift+Z` 误去重；文字编辑态与输入框内保留原生文本撤销不拦截。
+3. **全编辑入口接入（[AnnotationOverlayControl.xaml.cs](file:///e:/source/MicroWinUIScreenshots/AnnotationOverlayControl.xaml.cs)、[MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)）**：
+   - 覆盖干笔迹/荧光笔绘制、橡皮擦单次拖动合并、清除全部、裁剪、SDR 层调节（400ms 延迟合并滑块），以及矢量标注的创建、文字新建/编辑/删除、移动、8 把手缩放、圆角弧线拖动、箭头 3 把手调整、字号把手缩放、删除选中标注与参数面板样式修改。
+4. **新增 `18. UndoRedoHistoryTests` 自测（[Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs)）**：验证历史栈状态机与容量淘汰、非裁剪结构共享与裁剪 HDR/SDR 无损回退、以及 `Ctrl+Z` / `Ctrl+Shift+Z` 修饰键去重隔离。

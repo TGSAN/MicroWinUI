@@ -19,6 +19,7 @@ namespace MicroWinUI
     public sealed partial class AnnotationOverlayControl : UserControl
     {
         public event EventHandler AnnotationsChanged;
+        public event EventHandler<string> AnnotationEditCommitted;
         public event EventHandler<Guid?> EditingAnnotationChanged;
         public event EventHandler<VectorAnnotation> SelectionChanged;
 
@@ -56,6 +57,7 @@ namespace MicroWinUI
         private double _thumbAnchorX, _thumbAnchorY;
         private double _thumbStartActiveX, _thumbStartActiveY;
         private double _thumbTotalDeltaX, _thumbTotalDeltaY;
+        private double _thumbOrigX, _thumbOrigY, _thumbOrigW, _thumbOrigH;
         private bool _thumbMovesX, _thumbMovesY;
 
         // 椭圆 4 角外部弧线圆角控制器拖动状态
@@ -71,6 +73,10 @@ namespace MicroWinUI
         private double _arrowThumbOrigMidX, _arrowThumbOrigMidY;
         private bool _arrowThumbOrigHasCustomMid;
         private double _arrowThumbTotalDx, _arrowThumbTotalDy;
+
+        // 文字编辑提交对比快照（区分新建与修改，确保无改动不污染撤销栈）
+        private bool _editingTextIsNew = false;
+        private VectorAnnotation _editingTextBeforeSnapshot = null;
 
         // 文字右下角字号缩放把手状态
         private VectorAnnotation _resizingTextTarget;
@@ -257,7 +263,11 @@ namespace MicroWinUI
                 return;
 
             var item = _editingTextAnnotation;
+            bool wasNew = _editingTextIsNew;
+            var beforeSnap = _editingTextBeforeSnapshot;
             _editingTextAnnotation = null;
+            _editingTextIsNew = false;
+            _editingTextBeforeSnapshot = null;
             StopTextResizeFrameLoop();
             StopCaretBlink();
             _isInlineEditorFocused = false;
@@ -271,16 +281,29 @@ namespace MicroWinUI
             TextSelectionCanvas.Children.Clear();
             TextCaretVisual.Visibility = Visibility.Collapsed;
 
+            string committedAction = null;
             if (commitChanges)
             {
                 item.Text = InlineTextBox.Text ?? string.Empty;
                 if (string.IsNullOrWhiteSpace(item.Text))
                 {
                     _annotations?.Remove(item);
+                    if (!wasNew && beforeSnap != null && !string.IsNullOrWhiteSpace(beforeSnap.Text))
+                    {
+                        committedAction = "删除文字";
+                    }
                 }
                 else
                 {
                     UpdateTextBoundsFromContent(item);
+                    if (wasNew)
+                    {
+                        committedAction = "添加文字";
+                    }
+                    else if (!AreTextAnnotationsEqual(beforeSnap, item))
+                    {
+                        committedAction = "编辑文字";
+                    }
                 }
             }
 
@@ -304,6 +327,27 @@ namespace MicroWinUI
                 SelectionChanged?.Invoke(this, null);
             }
             AnnotationsChanged?.Invoke(this, EventArgs.Empty);
+            if (committedAction != null)
+            {
+                AnnotationEditCommitted?.Invoke(this, committedAction);
+            }
+        }
+
+        private static bool AreTextAnnotationsEqual(VectorAnnotation a, VectorAnnotation b)
+        {
+            if (ReferenceEquals(a, b)) return true;
+            if (a == null || b == null) return false;
+            return string.Equals(a.Text ?? string.Empty, b.Text ?? string.Empty, StringComparison.Ordinal) &&
+                   Math.Abs(a.X - b.X) < 0.05 &&
+                   Math.Abs(a.Y - b.Y) < 0.05 &&
+                   Math.Abs(a.FontSize - b.FontSize) < 0.05f &&
+                   string.Equals(a.FontFamily ?? string.Empty, b.FontFamily ?? string.Empty, StringComparison.Ordinal) &&
+                   a.StrokeColor == b.StrokeColor &&
+                   a.IsBold == b.IsBold &&
+                   a.IsItalic == b.IsItalic &&
+                   a.HasTextOutline == b.HasTextOutline &&
+                   Math.Abs(a.TextOutlineThickness - b.TextOutlineThickness) < 0.05f &&
+                   a.TextOutlineColor == b.TextOutlineColor;
         }
 
         public bool DeleteSelectedAnnotation()
@@ -322,6 +366,7 @@ namespace MicroWinUI
                 SelectionChanged?.Invoke(this, null);
                 RefreshOverlayVisuals();
                 AnnotationsChanged?.Invoke(this, EventArgs.Empty);
+                AnnotationEditCommitted?.Invoke(this, "删除标注");
             }
             return removed;
         }
@@ -835,7 +880,7 @@ namespace MicroWinUI
                 _selectedAnnotation = newText;
                 _hoveredTextAnnotation = newText;
                 SelectionChanged?.Invoke(this, newText);
-                BeginEditExistingText(newText);
+                BeginEditExistingText(newText, isNew: true);
                 e.Handled = true;
                 return;
             }
@@ -940,6 +985,25 @@ namespace MicroWinUI
         private void EndMoveAnnotation(Pointer pointer, Point? releaseUiPos = null)
         {
             if (!_isMoving) return;
+            var movedTarget = _movingTarget;
+            bool movedChanged = false;
+            if (movedTarget != null)
+            {
+                if (movedTarget.Kind == AnnotationKind.Arrow)
+                {
+                    movedChanged = Math.Abs(movedTarget.StartX - _moveOrigStartX) > 0.01 ||
+                                   Math.Abs(movedTarget.StartY - _moveOrigStartY) > 0.01 ||
+                                   Math.Abs(movedTarget.EndX - _moveOrigEndX) > 0.01 ||
+                                   Math.Abs(movedTarget.EndY - _moveOrigEndY) > 0.01;
+                }
+                else
+                {
+                    movedChanged = Math.Abs(movedTarget.X - _moveOrigX) > 0.01 ||
+                                   Math.Abs(movedTarget.Y - _moveOrigY) > 0.01;
+                }
+            }
+            bool shouldCommitMove = movedChanged && !ReferenceEquals(movedTarget, _editingTextAnnotation);
+
             _isMoving = false;
             _movingTarget = null;
             if (pointer != null)
@@ -974,12 +1038,14 @@ namespace MicroWinUI
                         SetCursor(hitText != null && zone == TextHitZone.BorderMove
                             ? CoreCursorType.SizeAll
                             : CoreCursorType.IBeam);
+                        if (shouldCommitMove) AnnotationEditCommitted?.Invoke(this, "移动标注");
                         return;
                     }
 
                     _hoveredTextAnnotation = null;
                     RefreshOverlayVisuals();
                     UpdateDefaultCursor();
+                    if (shouldCommitMove) AnnotationEditCommitted?.Invoke(this, "移动标注");
                     return;
                 }
                 else if (releaseUiPos.HasValue && _isPointerInsideCanvas)
@@ -1001,6 +1067,7 @@ namespace MicroWinUI
             {
                 UpdateDefaultCursor();
             }
+            if (shouldCommitMove) AnnotationEditCommitted?.Invoke(this, "移动标注");
         }
 
         private void RootGrid_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -1099,6 +1166,7 @@ namespace MicroWinUI
                 var created = _creatingAnnotation;
                 _creatingAnnotation = null;
 
+                bool committedCreate = false;
                 if (created != null)
                 {
                     bool valid = created.Kind == AnnotationKind.Arrow
@@ -1114,6 +1182,7 @@ namespace MicroWinUI
                         // 绘制完成后不自动锁定选中框：鼠标悬浮显示 Move 光标，点击后再出现控制框与把手
                         _selectedAnnotation = null;
                         SelectionChanged?.Invoke(this, null);
+                        committedCreate = true;
                     }
                 }
 
@@ -1121,6 +1190,10 @@ namespace MicroWinUI
                 AnnotationsChanged?.Invoke(this, EventArgs.Empty);
                 _isPointerInsideCanvas = IsPointInsideCanvas(e.GetCurrentPoint(RootGrid).Position);
                 UpdateDefaultCursor();
+                if (committedCreate)
+                {
+                    AnnotationEditCommitted?.Invoke(this, "创建图形");
+                }
                 e.Handled = true;
                 return;
             }
@@ -1221,6 +1294,10 @@ namespace MicroWinUI
             double top = _selectedAnnotation.Y;
             double right = left + _selectedAnnotation.Width;
             double bottom = top + _selectedAnnotation.Height;
+            _thumbOrigX = left;
+            _thumbOrigY = top;
+            _thumbOrigW = _selectedAnnotation.Width;
+            _thumbOrigH = _selectedAnnotation.Height;
 
             if (tag.Contains("L")) { _thumbAnchorX = right; _thumbStartActiveX = left; }
             else if (tag.Contains("R")) { _thumbAnchorX = left; _thumbStartActiveX = right; }
@@ -1270,8 +1347,17 @@ namespace MicroWinUI
         private void RectThumb_DragCompleted(object sender, DragCompletedEventArgs e)
         {
             _isPointerOverHandle = false;
+            bool changed = _selectedAnnotation != null &&
+                           (Math.Abs(_selectedAnnotation.X - _thumbOrigX) > 0.01 ||
+                            Math.Abs(_selectedAnnotation.Y - _thumbOrigY) > 0.01 ||
+                            Math.Abs(_selectedAnnotation.Width - _thumbOrigW) > 0.01 ||
+                            Math.Abs(_selectedAnnotation.Height - _thumbOrigH) > 0.01);
             RefreshOverlayVisuals();
             UpdateDefaultCursor();
+            if (changed)
+            {
+                AnnotationEditCommitted?.Invoke(this, "调整大小");
+            }
         }
 
         private void RectThumb_PointerEntered(object sender, PointerRoutedEventArgs e)
@@ -1352,9 +1438,16 @@ namespace MicroWinUI
             if (!_isDraggingCornerArc) return;
             _isDraggingCornerArc = false;
             _isPointerOverHandle = false;
+            bool changed = _selectedAnnotation != null &&
+                           _selectedAnnotation.Kind == AnnotationKind.Rectangle &&
+                           Math.Abs(_selectedAnnotation.CornerRadiusRatio - _cornerArcInitialRatio) > 1e-4f;
             ((FrameworkElement)sender).ReleasePointerCapture(e.Pointer);
             HideDragBadge();
             UpdateDefaultCursor();
+            if (changed)
+            {
+                AnnotationEditCommitted?.Invoke(this, "调整圆角");
+            }
             e.Handled = true;
         }
 
@@ -1363,8 +1456,15 @@ namespace MicroWinUI
             if (!_isDraggingCornerArc) return;
             _isDraggingCornerArc = false;
             _isPointerOverHandle = false;
+            bool changed = _selectedAnnotation != null &&
+                           _selectedAnnotation.Kind == AnnotationKind.Rectangle &&
+                           Math.Abs(_selectedAnnotation.CornerRadiusRatio - _cornerArcInitialRatio) > 1e-4f;
             HideDragBadge();
             UpdateDefaultCursor();
+            if (changed)
+            {
+                AnnotationEditCommitted?.Invoke(this, "调整圆角");
+            }
         }
 
         #endregion
@@ -1502,20 +1602,36 @@ namespace MicroWinUI
         private void ArrowThumb_DragCompleted(object sender, DragCompletedEventArgs e)
         {
             _isPointerOverHandle = false;
+            bool changed = _selectedAnnotation != null &&
+                           _selectedAnnotation.Kind == AnnotationKind.Arrow &&
+                           (Math.Abs(_selectedAnnotation.StartX - _arrowThumbOrigStartX) > 0.01 ||
+                            Math.Abs(_selectedAnnotation.StartY - _arrowThumbOrigStartY) > 0.01 ||
+                            Math.Abs(_selectedAnnotation.EndX - _arrowThumbOrigEndX) > 0.01 ||
+                            Math.Abs(_selectedAnnotation.EndY - _arrowThumbOrigEndY) > 0.01 ||
+                            _selectedAnnotation.HasCustomMidPoint != _arrowThumbOrigHasCustomMid ||
+                            (_selectedAnnotation.HasCustomMidPoint &&
+                             (Math.Abs(_selectedAnnotation.MidX - _arrowThumbOrigMidX) > 0.01 ||
+                              Math.Abs(_selectedAnnotation.MidY - _arrowThumbOrigMidY) > 0.01)));
             HideDragBadge();
             RefreshOverlayVisuals();
             UpdateDefaultCursor();
+            if (changed)
+            {
+                AnnotationEditCommitted?.Invoke(this, "调整箭头");
+            }
         }
 
         #endregion
 
         #region 文字内联编辑与右下角字号调整把手
 
-        private void BeginEditExistingText(VectorAnnotation item)
+        private void BeginEditExistingText(VectorAnnotation item, bool isNew = false)
         {
             if (item == null || item.Kind != AnnotationKind.Text) return;
 
             _editingTextAnnotation = item;
+            _editingTextIsNew = isNew;
+            _editingTextBeforeSnapshot = isNew ? null : item.Clone(preserveId: true);
             _selectedAnnotation = item;
             _hoveredTextAnnotation = item;
 
@@ -1919,6 +2035,9 @@ namespace MicroWinUI
             }
 
             var resizedTarget = _resizingTextTarget;
+            bool fontSizeChanged = resizedTarget != null &&
+                                   Math.Abs(resizedTarget.FontSize - _textResizeInitialFontSize) > 0.01f;
+            bool shouldCommitFontSize = fontSizeChanged && !ReferenceEquals(resizedTarget, _editingTextAnnotation);
             Point? releaseUiPos = _lastTextResizeUiPos;
             _isTextResizing = false;
             _resizingTextTarget = null;
@@ -1949,6 +2068,7 @@ namespace MicroWinUI
                         _hoveredTextAnnotation = resizedTarget;
                         RefreshOverlayVisuals();
                         SetCursor(CoreCursorType.SizeNorthwestSoutheast);
+                        if (shouldCommitFontSize) AnnotationEditCommitted?.Invoke(this, "调整字号");
                         return;
                     }
 
@@ -1958,12 +2078,14 @@ namespace MicroWinUI
                     SetCursor(hitText != null && zone == TextHitZone.BorderMove
                         ? CoreCursorType.SizeAll
                         : CoreCursorType.IBeam);
+                    if (shouldCommitFontSize) AnnotationEditCommitted?.Invoke(this, "调整字号");
                     return;
                 }
 
                 _hoveredTextAnnotation = null;
                 RefreshOverlayVisuals();
                 UpdateDefaultCursor();
+                if (shouldCommitFontSize) AnnotationEditCommitted?.Invoke(this, "调整字号");
                 return;
             }
 

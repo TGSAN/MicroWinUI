@@ -86,6 +86,7 @@ namespace MicroWinUI.SelfTest
             RunTest("15. VectorAnnotationsTests", TestVectorAnnotations);
             RunTest("16. ShortcutAndUiLogicTests", TestShortcutAndUiLogic);
             RunTest("17. PolishAndRegressionTests", TestPolishAndRegression);
+            RunTest("18. UndoRedoHistoryTests", TestUndoRedoHistory);
         }
 
         private static void RunTest(string name, Action action)
@@ -3205,6 +3206,118 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             }
 
             Console.WriteLine("  17A-17F 4K 局部脏区合成、编辑态描边、紧凑测量、标尺/量角器吸附、弯曲箭头与透明湿墨水全部通过。");
+        }
+
+        #endregion
+
+        #region 18. UndoRedoHistoryTests（撤销/还原历史栈、结构共享与裁剪无损回退、Shift 修饰键去重隔离）
+
+        private static void TestUndoRedoHistory()
+        {
+            // 18A. UndoHistoryManager 状态机与容量上限淘汰验证
+            int changedEvents = 0;
+            var history = new UndoHistoryManager<EditorStateSnapshot>(maxCapacity: 3);
+            history.HistoryChanged += (s, e) => changedEvents++;
+
+            var basePixels = new ImagePixelSnapshot(100, 80, new float[100 * 80 * 4], null);
+            var s0 = new EditorStateSnapshot(basePixels, 100, 80, null, null, null, "初始");
+            history.Reset(s0);
+            Assert(!history.CanUndo && !history.CanRedo, "18A 初始 Reset 后应不可撤销也不可还原");
+            Assert(history.UndoCount == 0 && history.RedoCount == 0, "18A 初始栈计数应为 0");
+
+            var s1 = new EditorStateSnapshot(basePixels, 100, 80, null, new[] { new VectorAnnotation { Kind = AnnotationKind.Rectangle, X = 1 } }, null, "步骤1");
+            var s2 = new EditorStateSnapshot(basePixels, 100, 80, null, new[] { new VectorAnnotation { Kind = AnnotationKind.Rectangle, X = 2 } }, null, "步骤2");
+            var s3 = new EditorStateSnapshot(basePixels, 100, 80, null, new[] { new VectorAnnotation { Kind = AnnotationKind.Rectangle, X = 3 } }, null, "步骤3");
+            var s4 = new EditorStateSnapshot(basePixels, 100, 80, null, new[] { new VectorAnnotation { Kind = AnnotationKind.Rectangle, X = 4 } }, null, "步骤4");
+
+            history.Push(s1);
+            history.Push(s2);
+            history.Push(s3);
+            history.Push(s4); // 容量为 3，最旧 s0 被淘汰
+            Assert(history.UndoCount == 3 && history.CanUndo && !history.CanRedo, "18A 超过容量后应保留最近 3 个可撤销快照");
+
+            Assert(history.TryUndo(out var u1) && u1.ActionName == "步骤3", "18A 第 1 次撤销应回到步骤3");
+            Assert(history.TryUndo(out var u2) && u2.ActionName == "步骤2", "18A 第 2 次撤销应回到步骤2");
+            Assert(history.TryUndo(out var u3) && u3.ActionName == "步骤1", "18A 第 3 次撤销应回到步骤1");
+            Assert(!history.CanUndo && !history.TryUndo(out _), "18A 到达栈底后应无法继续撤销");
+            Assert(history.RedoCount == 3 && history.CanRedo, "18A 撤销 3 次后应有 3 个可还原快照");
+
+            Assert(history.TryRedo(out var r1) && r1.ActionName == "步骤2", "18A 第 1 次还原应前进到步骤2");
+            var branch = new EditorStateSnapshot(basePixels, 100, 80, null, null, null, "新分支");
+            history.Push(branch);
+            Assert(!history.CanRedo && history.RedoCount == 0, "18A 撤销后执行新操作应清空还原栈");
+            Assert(changedEvents >= 8, $"18A HistoryChanged 应按状态变动触发，实际={changedEvents}");
+
+            // 18B. 结构共享与裁剪无损撤销/还原验证
+            const int W = 40, H = 30;
+            float[] origHdr = new float[W * H * 4];
+            float[] origSdr = new float[W * H * 4];
+            for (int y = 0; y < H; y++)
+            {
+                for (int x = 0; x < W; x++)
+                {
+                    int idx = (y * W + x) * 4;
+                    origHdr[idx] = x == 5 && y == 5 ? 12.5f : 0.5f;
+                    origHdr[idx + 1] = 0.25f;
+                    origHdr[idx + 2] = 0.75f;
+                    origHdr[idx + 3] = 1.0f;
+
+                    origSdr[idx] = x == 5 && y == 5 ? 0.9f : 0.2f;
+                    origSdr[idx + 1] = 0.3f;
+                    origSdr[idx + 2] = 0.4f;
+                    origSdr[idx + 3] = 1.0f;
+                }
+            }
+            var doc = new LoadedImageDocument(
+                ImageFileFormat.Jxr, W, H, origHdr,
+                new ImageColorInfo { Kind = ColorEncodingKind.ScRgbLinear, LuminanceReference = LuminanceReference.HdrAbsolute80Nits, IsHdr = true },
+                _device);
+            doc.SetOriginalSdrBase(origSdr);
+            try
+            {
+                var docHistory = new UndoHistoryManager<EditorStateSnapshot>(10);
+                var p0 = new ImagePixelSnapshot(doc.PixelWidth, doc.PixelHeight, doc.WorkingLinearRgba, doc.OriginalSdrBaseLinearRgba);
+                docHistory.Reset(new EditorStateSnapshot(p0, W, H, null, null, doc.SdrLayerSettings, "打开"));
+
+                // 非裁剪标注操作复用同一 ImagePixelSnapshot 引用（零像素拷贝）
+                var ann = new VectorAnnotation { Kind = AnnotationKind.Rectangle, X = 10, Y = 10, Width = 10, Height = 10 };
+                var snapAfterAnn = new EditorStateSnapshot(p0, W, H, null, new[] { ann }, doc.SdrLayerSettings, "画矩形");
+                docHistory.Push(snapAfterAnn);
+                Assert(ReferenceEquals(docHistory.Current.Pixels, p0), "18B 非裁剪操作应结构共享同一像素快照引用");
+
+                // 原图裁剪
+                ImageEditorPipeline.Crop(doc, new Rect(10, 5, 20, 15), _device);
+                var pCropped = new ImagePixelSnapshot(doc.PixelWidth, doc.PixelHeight, doc.WorkingLinearRgba, doc.OriginalSdrBaseLinearRgba);
+                docHistory.Push(new EditorStateSnapshot(pCropped, 20, 15, null, new[] { ann }, doc.SdrLayerSettings, "裁剪"));
+                Assert(doc.PixelWidth == 20 && doc.PixelHeight == 15, "18B 裁剪后尺寸应为 20x15");
+
+                // 撤销裁剪：应 100% 恢复原图 40x30、12.5 HDR 峰值像素与原 SDR 层
+                Assert(docHistory.TryUndo(out var undoCrop), "18B 应可撤销裁剪");
+                doc.UpdateWorkingPixels(undoCrop.Pixels.WorkingLinearRgba, undoCrop.Pixels.PixelWidth, undoCrop.Pixels.PixelHeight, _device);
+                doc.SetOriginalSdrBase(undoCrop.Pixels.OriginalSdrBaseLinearRgba);
+                Assert(doc.PixelWidth == 40 && doc.PixelHeight == 30, "18B 撤销裁剪后应恢复 40x30");
+                int peakIdx = (5 * 40 + 5) * 4;
+                AssertNear(doc.WorkingLinearRgba[peakIdx], 12.5, 1e-4, "18B 撤销裁剪后 HDR 12.5 峰值像素应无损恢复");
+                AssertNear(doc.OriginalSdrBaseLinearRgba[peakIdx], 0.9, 1e-4, "18B 撤销裁剪后原 SDR 层像素应无损恢复");
+
+                // 还原裁剪：应回到 20x15
+                Assert(docHistory.TryRedo(out var redoCrop), "18B 应可还原裁剪");
+                Assert(redoCrop.Pixels.PixelWidth == 20 && redoCrop.Pixels.PixelHeight == 15, "18B 还原裁剪后尺寸应为 20x15");
+            }
+            finally
+            {
+                doc.Dispose();
+            }
+
+            // 18C. ShortcutKeyDeduplicator 对 Ctrl+Z vs Ctrl+Shift+Z 修饰键隔离验证
+            long now = 1000;
+            var dedup = new ShortcutKeyDeduplicator(40, () => now);
+            dedup.RecordHandled(VirtualKey.Z, ctrlDown: true, shiftDown: false);
+            now += 10;
+            Assert(dedup.IsDuplicate(VirtualKey.Z, ctrlDown: true, shiftDown: false), "18C 窗口内相同 Ctrl+Z 应去重");
+            Assert(!dedup.IsDuplicate(VirtualKey.Z, ctrlDown: true, shiftDown: true), "18C 窗口内 Ctrl+Shift+Z 不应被 Ctrl+Z 误判重复");
+
+            Console.WriteLine("  18A-18C 撤销/还原历史栈、结构共享与裁剪无损回退及 Shift 修饰键去重隔离全部通过。");
         }
 
         #endregion

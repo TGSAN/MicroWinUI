@@ -662,6 +662,7 @@ namespace MicroWinUI.Rendering
         private readonly long _dedupeWindowMs;
         private VirtualKey _lastKey = VirtualKey.None;
         private bool _lastCtrlDown = false;
+        private bool _lastShiftDown = false;
         private long _lastHandledMs = long.MinValue / 4;
 
         public ShortcutKeyDeduplicator(long dedupeWindowMs = 40, Func<long> clockMs = null)
@@ -685,20 +686,21 @@ namespace MicroWinUI.Rendering
             return key;
         }
 
-        public bool IsDuplicate(VirtualKey key, bool ctrlDown)
+        public bool IsDuplicate(VirtualKey key, bool ctrlDown, bool shiftDown = false)
         {
             VirtualKey normalized = NormalizeKey(key);
-            if (_lastKey == VirtualKey.None || normalized != _lastKey || ctrlDown != _lastCtrlDown)
+            if (_lastKey == VirtualKey.None || normalized != _lastKey || ctrlDown != _lastCtrlDown || shiftDown != _lastShiftDown)
                 return false;
 
             long elapsed = _clockMs() - _lastHandledMs;
             return elapsed >= 0 && elapsed < _dedupeWindowMs;
         }
 
-        public void RecordHandled(VirtualKey key, bool ctrlDown)
+        public void RecordHandled(VirtualKey key, bool ctrlDown, bool shiftDown = false)
         {
             _lastKey = NormalizeKey(key);
             _lastCtrlDown = ctrlDown;
+            _lastShiftDown = shiftDown;
             _lastHandledMs = _clockMs();
         }
 
