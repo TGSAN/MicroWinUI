@@ -79,8 +79,10 @@ namespace MicroWinUI
         private bool _isCompositedRenderHooked = false;
         private bool _isVectorSettingsFlyoutOpen = false;
 
-        // 缓存的 SDR 层底图 GPU 纹理（仅在开启「预览 SDR 层」或参数变动时重建）
-        private CanvasBitmap _cachedSdrBaseGpuBitmap = null;
+        // 缓存的原 SDR 层 GPU 纹理（仅像素源变动时上传一次）与纯 GPU 调色结果脏标记
+        private CanvasBitmap _cachedOriginalSdrGpuBitmap = null;
+        private bool _isSdrPreviewDirty = true;
+        private CanvasBitmap _lastSdrPreviewBitmap = null;
 
         // 抓手与惯性滚动
         private bool _isHandMode = false;
@@ -333,8 +335,10 @@ namespace MicroWinUI
             ColorPickerPopup.IsOpen = false;
             colorPickerOverlay.DisposeResources();
 
-            _cachedSdrBaseGpuBitmap?.Dispose();
-            _cachedSdrBaseGpuBitmap = null;
+            _cachedOriginalSdrGpuBitmap?.Dispose();
+            _cachedOriginalSdrGpuBitmap = null;
+            _lastSdrPreviewBitmap = null;
+            _isSdrPreviewDirty = true;
             _renderer.DetachPanel(DisplayCanvasPanel);
             _document?.Dispose();
             _document = null;
@@ -1775,31 +1779,66 @@ namespace MicroWinUI
             return changed;
         }
 
-        private void InvalidateCachedSdrBase()
+        private void InvalidateCachedSdrBase(bool invalidateOriginalTexture = false)
         {
-            ColorPickerPopup.IsOpen = false;
-            colorPickerOverlay.DisposeResources();
+            _isSdrPreviewDirty = true;
+            _lastSdrPreviewBitmap = null;
+            _colorPickerLinearBuffer = null;
 
-            _cachedSdrBaseGpuBitmap?.Dispose();
-            _cachedSdrBaseGpuBitmap = null;
+            if (ColorPickerPopup.IsOpen)
+            {
+                ColorPickerPopup.IsOpen = false;
+            }
+
+            if (invalidateOriginalTexture)
+            {
+                _cachedOriginalSdrGpuBitmap?.Dispose();
+                _cachedOriginalSdrGpuBitmap = null;
+            }
         }
 
         private CanvasBitmap EnsureCachedSdrBaseGpuBitmap()
         {
-            if (_cachedSdrBaseGpuBitmap != null)
-                return _cachedSdrBaseGpuBitmap;
+            if (!_isSdrPreviewDirty && _lastSdrPreviewBitmap != null)
+                return _lastSdrPreviewBitmap;
 
-            float[] sdrBase = ImageEditorPipeline.BuildUltraHdrSdrBaseLinearRgba(_document, _document.SdrLayerSettings);
-            byte[] fp16 = ColorMath.PackLinearStraightToFp16Premul(sdrBase, _document.PixelWidth, _document.PixelHeight);
-            _cachedSdrBaseGpuBitmap = CanvasBitmap.CreateFromBytes(
-                _renderer.Device,
-                fp16,
-                _document.PixelWidth,
-                _document.PixelHeight,
-                Windows.Graphics.DirectX.DirectXPixelFormat.R16G16B16A16Float,
-                96.0f,
-                CanvasAlphaMode.Premultiplied);
-            return _cachedSdrBaseGpuBitmap;
+            var settings = _document.SdrLayerSettings ?? new UltraHdrSdrLayerSettings();
+            bool useOriginal = settings.UseOriginalSdrBase &&
+                               _document.OriginalSdrBaseLinearRgba != null &&
+                               _document.OriginalSdrBaseLinearRgba.Length == _document.PixelWidth * _document.PixelHeight * 4;
+
+            CanvasBitmap srcBmp;
+            if (useOriginal)
+            {
+                if (_cachedOriginalSdrGpuBitmap == null)
+                {
+                    byte[] fp16 = ColorMath.PackLinearStraightToFp16Premul(
+                        _document.OriginalSdrBaseLinearRgba,
+                        _document.PixelWidth,
+                        _document.PixelHeight);
+                    _cachedOriginalSdrGpuBitmap = CanvasBitmap.CreateFromBytes(
+                        _renderer.Device,
+                        fp16,
+                        _document.PixelWidth,
+                        _document.PixelHeight,
+                        Windows.Graphics.DirectX.DirectXPixelFormat.R16G16B16A16Float,
+                        96.0f,
+                        CanvasAlphaMode.Premultiplied);
+                }
+                srcBmp = _cachedOriginalSdrGpuBitmap;
+            }
+            else
+            {
+                srcBmp = _document.WorkingGpuBitmap;
+            }
+
+            _lastSdrPreviewBitmap = _renderer.RenderUltraHdrSdrBaseOnGpuCached(
+                srcBmp,
+                useOriginal,
+                _document.ColorInfo.LuminanceReference,
+                settings);
+            _isSdrPreviewDirty = false;
+            return _lastSdrPreviewBitmap;
         }
 
         private void RequestCompositedRenderFrame()
@@ -2125,7 +2164,7 @@ namespace MicroWinUI
                     _renderer.Device);
                 _document.SetOriginalSdrBase(snap.Pixels.OriginalSdrBaseLinearRgba);
                 _currentPixelSnapshot = snap.Pixels;
-                InvalidateCachedSdrBase();
+                InvalidateCachedSdrBase(invalidateOriginalTexture: true);
                 UpdateLayoutSizeFromDocument();
             }
 
@@ -2930,7 +2969,7 @@ namespace MicroWinUI
             _liveHighlighterRulerEdge = 0;
             _liveHighlighterProtractorLocked = false;
             _renderer.ClearLiveInkOverlay();
-            InvalidateCachedSdrBase();
+            InvalidateCachedSdrBase(invalidateOriginalTexture: true);
             _colorPickerLinearBuffer = null;
             _lastSampledPixel = null;
             _isColorPickerDragging = false;
@@ -3178,7 +3217,7 @@ namespace MicroWinUI
                     Math.Round(uiCropRect.Width * scaleX),
                     Math.Round(uiCropRect.Height * scaleY));
 
-                InvalidateCachedSdrBase();
+                InvalidateCachedSdrBase(invalidateOriginalTexture: true);
                 ImageEditorPipeline.Crop(_document, pixelRect, _renderer.Device);
 
                 double newLogicalW = _document.PixelWidth / scaleX;

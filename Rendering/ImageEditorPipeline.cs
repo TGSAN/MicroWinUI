@@ -3,6 +3,7 @@ using MicroWinUI.Imaging;
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Threading.Tasks;
 using Windows.Foundation;
 using Windows.Graphics.DirectX;
 using Windows.UI;
@@ -60,6 +61,42 @@ namespace MicroWinUI.Rendering
             }
         }
 
+        private const int SdrLutSize = 4096;
+        private static readonly float[] LinearToSrgbLut = BuildLinearToSrgbLut();
+        private static readonly float[] SrgbToLinearLut = BuildSrgbToLinearLut();
+
+        private static float[] BuildLinearToSrgbLut()
+        {
+            float[] lut = new float[SdrLutSize];
+            double invMax = 1.0 / (SdrLutSize - 1);
+            for (int i = 0; i < SdrLutSize; i++)
+            {
+                lut[i] = (float)ColorMath.LinearToSrgb(i * invMax);
+            }
+            return lut;
+        }
+
+        private static float[] BuildSrgbToLinearLut()
+        {
+            float[] lut = new float[SdrLutSize];
+            double invMax = 1.0 / (SdrLutSize - 1);
+            for (int i = 0; i < SdrLutSize; i++)
+            {
+                lut[i] = (float)ColorMath.SrgbToLinear(i * invMax);
+            }
+            return lut;
+        }
+
+        private static double SampleLut(float[] lut, double value01)
+        {
+            if (value01 <= 0.0) return lut[0];
+            if (value01 >= 1.0) return lut[SdrLutSize - 1];
+            double fIdx = value01 * (SdrLutSize - 1);
+            int idx = (int)fIdx;
+            double frac = fIdx - idx;
+            return lut[idx] + (lut[idx + 1] - lut[idx]) * frac;
+        }
+
         /// <summary>
         /// 根据文档与 UltraHdrSdrLayerSettings 生成独立 SDR Base 层（BT.709 线性光，Straight Alpha，范围 [0..1]）。
         /// 不会修改 doc.WorkingLinearRgba（HDR 层）。
@@ -69,85 +106,105 @@ namespace MicroWinUI.Rendering
             if (doc == null) throw new ArgumentNullException(nameof(doc));
             settings ??= new UltraHdrSdrLayerSettings();
 
-            int pixelCount = doc.PixelWidth * doc.PixelHeight;
+            int width = doc.PixelWidth;
+            int height = doc.PixelHeight;
+            int pixelCount = width * height;
             float[] dst = new float[pixelCount * 4];
 
             bool useOriginal = settings.UseOriginalSdrBase &&
                                doc.OriginalSdrBaseLinearRgba != null &&
                                doc.OriginalSdrBaseLinearRgba.Length == dst.Length;
 
-            if (useOriginal)
-            {
-                Buffer.BlockCopy(doc.OriginalSdrBaseLinearRgba, 0, dst, 0, dst.Length * sizeof(float));
-            }
-            else
-            {
-                double toRelative = doc.ColorInfo.LuminanceReference == LuminanceReference.HdrAbsolute80Nits
-                    ? ColorMath.ScRgbWhiteNits / ColorMath.DefaultSdrReferenceWhiteNits
-                    : 1.0;
-                double knee = settings.HighlightRollOffKnee;
-                float[] src = doc.WorkingLinearRgba;
-
-                for (int i = 0; i < dst.Length; i += 4)
-                {
-                    double r = Math.Max(0.0, src[i] * toRelative);
-                    double g = Math.Max(0.0, src[i + 1] * toRelative);
-                    double b = Math.Max(0.0, src[i + 2] * toRelative);
-                    ColorMath.ToneMapHighlightRollOff(r, g, b, knee, out double sr, out double sg, out double sb);
-                    dst[i] = (float)sr;
-                    dst[i + 1] = (float)sg;
-                    dst[i + 2] = (float)sb;
-                    dst[i + 3] = ColorMath.Clamp01(src[i + 3]);
-                }
-            }
-
-            // 应用独立的 SDR 显示效果调节（曝光 EV -> sRGB 感官对比度 -> BT.709 饱和度）
             bool hasExposure = Math.Abs(settings.ExposureEv) >= 1e-4f;
             bool hasContrast = Math.Abs(settings.Contrast - 1.0f) >= 1e-4f;
             bool hasSaturation = Math.Abs(settings.Saturation - 1.0f) >= 1e-4f;
 
-            if (hasExposure || hasContrast || hasSaturation)
+            if (useOriginal)
             {
-                double expGain = hasExposure ? Math.Pow(2.0, settings.ExposureEv) : 1.0;
-                double contrast = settings.Contrast;
-                double sat = settings.Saturation;
+                Buffer.BlockCopy(doc.OriginalSdrBaseLinearRgba, 0, dst, 0, dst.Length * sizeof(float));
+                if (!hasExposure && !hasContrast && !hasSaturation)
+                    return dst;
+            }
 
-                for (int i = 0; i < dst.Length; i += 4)
+            double toRelative = doc.ColorInfo.LuminanceReference == LuminanceReference.HdrAbsolute80Nits
+                ? ColorMath.ScRgbWhiteNits / ColorMath.DefaultSdrReferenceWhiteNits
+                : 1.0;
+            double knee = settings.HighlightRollOffKnee;
+            float[] src = doc.WorkingLinearRgba;
+            double expGain = hasExposure ? Math.Pow(2.0, settings.ExposureEv) : 1.0;
+            double contrast = settings.Contrast;
+            double sat = settings.Saturation;
+
+            void ProcessRow(int row)
+            {
+                int rowStart = row * width * 4;
+                int rowEnd = rowStart + width * 4;
+                for (int i = rowStart; i < rowEnd; i += 4)
                 {
-                    double r = Math.Max(0.0, dst[i] * expGain);
-                    double g = Math.Max(0.0, dst[i + 1] * expGain);
-                    double b = Math.Max(0.0, dst[i + 2] * expGain);
-
-                    if (hasContrast)
+                    double r, g, b;
+                    if (useOriginal)
                     {
-                        double sr = ColorMath.LinearToSrgb(Math.Min(1.0, r));
-                        double sg = ColorMath.LinearToSrgb(Math.Min(1.0, g));
-                        double sb = ColorMath.LinearToSrgb(Math.Min(1.0, b));
-                        sr = ColorMath.Clamp01((sr - 0.5) * contrast + 0.5);
-                        sg = ColorMath.Clamp01((sg - 0.5) * contrast + 0.5);
-                        sb = ColorMath.Clamp01((sb - 0.5) * contrast + 0.5);
-                        r = ColorMath.SrgbToLinear(sr);
-                        g = ColorMath.SrgbToLinear(sg);
-                        b = ColorMath.SrgbToLinear(sb);
+                        r = dst[i];
+                        g = dst[i + 1];
+                        b = dst[i + 2];
+                    }
+                    else
+                    {
+                        double r0 = Math.Max(0.0, src[i] * toRelative);
+                        double g0 = Math.Max(0.0, src[i + 1] * toRelative);
+                        double b0 = Math.Max(0.0, src[i + 2] * toRelative);
+                        ColorMath.ToneMapHighlightRollOff(r0, g0, b0, knee, out r, out g, out b);
+                        dst[i + 3] = ColorMath.Clamp01(src[i + 3]);
                     }
 
-                    if (hasSaturation)
+                    if (hasExposure || hasContrast || hasSaturation)
                     {
-                        double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
-                        r = Math.Max(0.0, lum + (r - lum) * sat);
-                        g = Math.Max(0.0, lum + (g - lum) * sat);
-                        b = Math.Max(0.0, lum + (b - lum) * sat);
-                    }
+                        r = Math.Max(0.0, r * expGain);
+                        g = Math.Max(0.0, g * expGain);
+                        b = Math.Max(0.0, b * expGain);
 
-                    // 超出 1.0 时柔和滚降防止硬截断偏色
-                    if (r > 1.0 || g > 1.0 || b > 1.0)
-                    {
-                        ColorMath.ToneMapHighlightRollOff(r, g, b, 0.90, out r, out g, out b);
+                        if (hasContrast)
+                        {
+                            double sr = SampleLut(LinearToSrgbLut, Math.Min(1.0, r));
+                            double sg = SampleLut(LinearToSrgbLut, Math.Min(1.0, g));
+                            double sb = SampleLut(LinearToSrgbLut, Math.Min(1.0, b));
+                            sr = ColorMath.Clamp01((sr - 0.5) * contrast + 0.5);
+                            sg = ColorMath.Clamp01((sg - 0.5) * contrast + 0.5);
+                            sb = ColorMath.Clamp01((sb - 0.5) * contrast + 0.5);
+                            r = SampleLut(SrgbToLinearLut, sr);
+                            g = SampleLut(SrgbToLinearLut, sg);
+                            b = SampleLut(SrgbToLinearLut, sb);
+                        }
+
+                        if (hasSaturation)
+                        {
+                            double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+                            r = Math.Max(0.0, lum + (r - lum) * sat);
+                            g = Math.Max(0.0, lum + (g - lum) * sat);
+                            b = Math.Max(0.0, lum + (b - lum) * sat);
+                        }
+
+                        if (r > 1.0 || g > 1.0 || b > 1.0)
+                        {
+                            ColorMath.ToneMapHighlightRollOff(r, g, b, 0.90, out r, out g, out b);
+                        }
                     }
 
                     dst[i] = (float)ColorMath.Clamp01(r);
                     dst[i + 1] = (float)ColorMath.Clamp01(g);
                     dst[i + 2] = (float)ColorMath.Clamp01(b);
+                }
+            }
+
+            if (pixelCount >= 65536)
+            {
+                Parallel.For(0, height, ProcessRow);
+            }
+            else
+            {
+                for (int row = 0; row < height; row++)
+                {
+                    ProcessRow(row);
                 }
             }
 

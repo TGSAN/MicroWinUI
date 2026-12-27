@@ -695,19 +695,37 @@ namespace MicroWinUI.Imaging
         {
             int pixelCount = width * height;
             byte[] bytes = new byte[pixelCount * 8];
-            for (int p = 0; p < pixelCount; p++)
+
+            void PackRow(int row)
             {
-                int si = p * 4;
-                int di = p * 8;
-                float a = Clamp01(linearStraightRgba[si + 3]);
-                ushort hr = FloatToHalf(linearStraightRgba[si] * a);
-                ushort hg = FloatToHalf(linearStraightRgba[si + 1] * a);
-                ushort hb = FloatToHalf(linearStraightRgba[si + 2] * a);
-                ushort ha = FloatToHalf(a);
-                bytes[di] = (byte)(hr & 0xFF); bytes[di + 1] = (byte)(hr >> 8);
-                bytes[di + 2] = (byte)(hg & 0xFF); bytes[di + 3] = (byte)(hg >> 8);
-                bytes[di + 4] = (byte)(hb & 0xFF); bytes[di + 5] = (byte)(hb >> 8);
-                bytes[di + 6] = (byte)(ha & 0xFF); bytes[di + 7] = (byte)(ha >> 8);
+                int rowStart = row * width;
+                int rowEnd = rowStart + width;
+                for (int p = rowStart; p < rowEnd; p++)
+                {
+                    int si = p * 4;
+                    int di = p * 8;
+                    float a = Clamp01(linearStraightRgba[si + 3]);
+                    ushort hr = FloatToHalf(linearStraightRgba[si] * a);
+                    ushort hg = FloatToHalf(linearStraightRgba[si + 1] * a);
+                    ushort hb = FloatToHalf(linearStraightRgba[si + 2] * a);
+                    ushort ha = FloatToHalf(a);
+                    bytes[di] = (byte)(hr & 0xFF); bytes[di + 1] = (byte)(hr >> 8);
+                    bytes[di + 2] = (byte)(hg & 0xFF); bytes[di + 3] = (byte)(hg >> 8);
+                    bytes[di + 4] = (byte)(hb & 0xFF); bytes[di + 5] = (byte)(hb >> 8);
+                    bytes[di + 6] = (byte)(ha & 0xFF); bytes[di + 7] = (byte)(ha >> 8);
+                }
+            }
+
+            if (pixelCount >= 131072)
+            {
+                System.Threading.Tasks.Parallel.For(0, height, PackRow);
+            }
+            else
+            {
+                for (int row = 0; row < height; row++)
+                {
+                    PackRow(row);
+                }
             }
             return bytes;
         }

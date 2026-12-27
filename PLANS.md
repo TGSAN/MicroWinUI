@@ -257,3 +257,11 @@
 1. **新增纯数学与键位识别辅助类（[ZoomHelper.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/ZoomHelper.cs)）**：支持主键盘 `=`/`+`（`0xBB`）、小键盘 `+`（`Add`）、主键盘 `-`（`0xBD`）、小键盘 `-`（`Subtract`）、主键盘/小键盘 `0`；提供等比步进（`1.2x`）、`100%` 附近/跨过自动吸附、边界 `[0.1f, 5.0f]` 夹紧及视口中心内容锚点偏移计算。
 2. **接入平滑缩放与连续按键累加（[MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)）**：在 `HotkeyMessageFilter.MapVirtualKey` 与 `HandleShortcutKey` 中接入 `Ctrl + +`（兼容 `Ctrl + =` / `Ctrl + Shift + =`）、`Ctrl + -`、`Ctrl + 0`，调用 `MainScrollViewer.ChangeView(..., disableAnimation: false)` 呈现与鼠标滚轮一致的原生平滑缩放动画，并维持连续快按目标累加不丢步（文字编辑态、输入框及弹窗打开时不拦截）。
 3. **扩充 `16G` 自测（[Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs)）**：覆盖键位识别、步进/吸附/夹紧/重置与视口中心锚点保持验证；补充修复 `ScrollViewer.ZoomFactor` 在 `1.0f` 附近浮点误差（如 `0.99999994f` / `1.0000001f`）误触发跨界吸附死区导致 `Ctrl+0` 后首次 `Ctrl++` / `Ctrl+-` 失效的问题。
+
+## 二十二次性能优化记录（SDR 层调参纯 GPU 零分配实时管线 + CPU 多核 LUT 加速）
+1. **根因**：此前拖动 SDR 层滑块时，每帧在 UI 线程调用单线程 CPU `BuildUltraHdrSdrBaseLinearRgba` + `PackLinearStraightToFp16Premul` 并反复销毁/重建整幅 `CanvasBitmap`（4K 下单帧分配超 200 MB 并伴随 66 MB 纹理上传），同时在 `InvalidateCachedSdrBase` 中错误销毁了取色放大镜 SwapChain 资源，导致严重卡顿。
+2. **优化**：
+   - **[Win2DImageRenderer.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/Win2DImageRenderer.cs)**：新增纯 GPU 零分配 SDR 层调色管线（`RenderUltraHdrSdrBaseOnGpu` / `RenderUltraHdrSdrBaseOnGpuCached`），合并 HDR 高光滚降 + 曝光 EV + sRGB 对比度为单张 2048 项 LUT，配合 BT.709 饱和度矩阵与静态 `SoftRollOff090Lut` 柔和滚降，复用 `_sdrBaseRt` 并在重绘时自动失效干墨水静态底图缓存。
+   - **[MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)**：分离 `_cachedOriginalSdrGpuBitmap`（仅像素源变动时上传一次）与调色脏标记 `_isSdrPreviewDirty`；`InvalidateCachedSdrBase(bool invalidateOriginalTexture = false)` 仅在像素源变动时释放原 SDR 纹理，不再在调参期间销毁取色器资源。
+   - **[ImageEditorPipeline.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/ImageEditorPipeline.cs)** & **[ColorMath.cs](file:///e:/source/MicroWinUIScreenshots/Imaging/ColorMath.cs)**：为 CPU 保存/取色路径引入 4096 项 sRGB/线性插值 LUT 与 `Parallel.For` 按行多核并行。
+3. **新增 `11E` 专项测试（[Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs)）**：验证 HDR 源与原 SDR 源纯 GPU 调色 vs CPU 精度（误差 `0.00008` / `0.00037`，并在对比度模式下保留纯白 `1.0` 不发灰）、复用 `_sdrBaseRt` 时干笔迹叠加缓存正确刷新，以及 4K (`3840×2160`) 连续 30 帧平均耗时 **`2.17 ms/帧`**。

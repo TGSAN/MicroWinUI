@@ -1537,6 +1537,145 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                 CheckPixel(re, 16, 16, 12.5f, 2.5f, 0.5f, 0.05f, "11D JXL 默认无损 HDR PQ");
             }
             Console.WriteLine("  11D. 全格式 100% 质量保存 (HDR JXR / SDR JXR / JXL 默认无损) 验证全部通过");
+
+            // 11E. 纯 GPU SDR 层实时调色精度、复用防脏缓存与 4K 流畅度基准
+            const int gW = 64, gH = 64;
+            float[] gHdr = new float[gW * gH * 4];
+            float[] gSdr = new float[gW * gH * 4];
+            for (int y = 0; y < gH; y++)
+            {
+                for (int x = 0; x < gW; x++)
+                {
+                    int idx = (y * gW + x) * 4;
+                    if (y < 32 && x < 32)
+                    {
+                        gHdr[idx] = 12.5f; gHdr[idx + 1] = 12.5f; gHdr[idx + 2] = 12.5f; gHdr[idx + 3] = 1.0f;
+                        gSdr[idx] = 0.8f; gSdr[idx + 1] = 0.8f; gSdr[idx + 2] = 0.8f; gSdr[idx + 3] = 1.0f;
+                    }
+                    else if (y < 32)
+                    {
+                        gHdr[idx] = 0.5f; gHdr[idx + 1] = 0.2f; gHdr[idx + 2] = 0.05f; gHdr[idx + 3] = 1.0f;
+                        gSdr[idx] = 0.5f; gSdr[idx + 1] = 0.2f; gSdr[idx + 2] = 0.05f; gSdr[idx + 3] = 1.0f;
+                    }
+                    else
+                    {
+                        gHdr[idx] = 0.6f; gHdr[idx + 1] = 0.3f; gHdr[idx + 2] = 0.1f; gHdr[idx + 3] = 0.5f;
+                        gSdr[idx] = 0.6f; gSdr[idx + 1] = 0.3f; gSdr[idx + 2] = 0.1f; gSdr[idx + 3] = 0.5f;
+                    }
+                }
+            }
+
+            var gradeSettings = new UltraHdrSdrLayerSettings
+            {
+                UseOriginalSdrBase = false,
+                ExposureEv = 0.5f,
+                Contrast = 1.25f,
+                Saturation = 1.3f,
+                HighlightRollOffKnee = 0.75f
+            };
+            var gradeInfo = new ImageColorInfo
+            {
+                Kind = ColorEncodingKind.ScRgbLinear,
+                LuminanceReference = LuminanceReference.HdrAbsolute80Nits,
+                IsHdr = true,
+                EstimatedMaxLuminanceNits = 1000.0f
+            };
+
+            using (var gDoc = new LoadedImageDocument(ImageFileFormat.Jxr, gW, gH, gHdr, gradeInfo, _device))
+            using (var gOutRt = new CanvasRenderTarget(_device, gW, gH, 96f, DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied))
+            {
+                gDoc.SetOriginalSdrBase(gSdr);
+
+                // (1) HDR 源 -> 纯 GPU SDR 调色 vs CPU 路径
+                Win2DImageRenderer.RenderUltraHdrSdrBaseOnGpu(_device, gDoc.WorkingGpuBitmap, false, gradeInfo.LuminanceReference, gradeSettings, gOutRt);
+                float[] gpuHdrSdr = ColorMath.UnpackFp16PremulToLinearStraight(gOutRt.GetPixelBytes(), gW, gH);
+                float[] cpuHdrSdr = ImageEditorPipeline.BuildUltraHdrSdrBaseLinearRgba(gDoc, gradeSettings);
+                double maxErrHdr = 0.0;
+                foreach (var pt in new[] { (10, 10), (40, 10), (10, 40) })
+                {
+                    int off = (pt.Item2 * gW + pt.Item1) * 4;
+                    for (int c = 0; c < 4; c++)
+                    {
+                        double d = Math.Abs(gpuHdrSdr[off + c] - cpuHdrSdr[off + c]);
+                        if (d > maxErrHdr) maxErrHdr = d;
+                    }
+                }
+                Assert(maxErrHdr < 0.005, $"11E HDR 源纯 GPU SDR 调色与 CPU 误差过大: {maxErrHdr:F5}");
+
+                // (2) 原 SDR 源 -> 纯 GPU SDR 调色 vs CPU 路径
+                var origSettings = new UltraHdrSdrLayerSettings
+                {
+                    UseOriginalSdrBase = true,
+                    ExposureEv = -0.35f,
+                    Contrast = 1.2f,
+                    Saturation = 0.6f,
+                    HighlightRollOffKnee = 0.85f
+                };
+                byte[] origSdrFp16 = ColorMath.PackLinearStraightToFp16Premul(gSdr, gW, gH);
+                using (var origSdrBmp = CanvasBitmap.CreateFromBytes(_device, origSdrFp16, gW, gH, DirectXPixelFormat.R16G16B16A16Float, 96f, CanvasAlphaMode.Premultiplied))
+                {
+                    Win2DImageRenderer.RenderUltraHdrSdrBaseOnGpu(_device, origSdrBmp, true, gradeInfo.LuminanceReference, origSettings, gOutRt);
+                    float[] gpuOrig = ColorMath.UnpackFp16PremulToLinearStraight(gOutRt.GetPixelBytes(), gW, gH);
+                    float[] cpuOrig = ImageEditorPipeline.BuildUltraHdrSdrBaseLinearRgba(gDoc, origSettings);
+                    double maxErrOrig = 0.0;
+                    foreach (var pt in new[] { (10, 10), (40, 10), (10, 40) })
+                    {
+                        int off = (pt.Item2 * gW + pt.Item1) * 4;
+                        for (int c = 0; c < 4; c++)
+                        {
+                            double d = Math.Abs(gpuOrig[off + c] - cpuOrig[off + c]);
+                            if (d > maxErrOrig) maxErrOrig = d;
+                        }
+                    }
+                    Assert(maxErrOrig < 0.005, $"11E 原 SDR 源纯 GPU 调色与 CPU 误差过大: {maxErrOrig:F5}");
+                    Console.WriteLine($"  11E. 纯 GPU SDR 调色误差: HDR源={maxErrHdr:F5}, 原SDR源={maxErrOrig:F5}");
+                }
+
+                // (3) 复用 _sdrBaseRt 时 CompositeDryInkOnGpuCached 必须刷新底图，不返回旧缓存
+                using (var renderer = new Win2DImageRenderer(_device))
+                {
+                    var strokeAttrs = new InkDrawingAttributes { Color = Colors.Red, Size = new Windows.Foundation.Size(4, 4) };
+                    var sb = new InkStrokeBuilder();
+                    sb.SetDefaultDrawingAttributes(strokeAttrs);
+                    var st = sb.CreateStrokeFromInkPoints(new[] { new InkPoint(new Point(4, 4), 0.5f), new InkPoint(new Point(12, 4), 0.5f) }, System.Numerics.Matrix3x2.Identity);
+
+                    var s1 = new UltraHdrSdrLayerSettings { UseOriginalSdrBase = false, ExposureEv = 0.0f, Contrast = 1.0f, Saturation = 1.0f, HighlightRollOffKnee = 0.85f };
+                    var base1 = renderer.RenderUltraHdrSdrBaseOnGpuCached(gDoc.WorkingGpuBitmap, false, gradeInfo.LuminanceReference, s1);
+                    var comp1 = renderer.CompositeDryInkOnGpuCached(base1, new[] { st }, gW, gH, 1.0f, strokesVersion: 1);
+                    float[] px1 = ColorMath.UnpackFp16PremulToLinearStraight(((CanvasRenderTarget)comp1).GetPixelBytes(), gW, gH);
+
+                    var s2 = new UltraHdrSdrLayerSettings { UseOriginalSdrBase = false, ExposureEv = -1.5f, Contrast = 1.0f, Saturation = 1.0f, HighlightRollOffKnee = 0.85f };
+                    var base2 = renderer.RenderUltraHdrSdrBaseOnGpuCached(gDoc.WorkingGpuBitmap, false, gradeInfo.LuminanceReference, s2);
+                    var comp2 = renderer.CompositeDryInkOnGpuCached(base2, new[] { st }, gW, gH, 1.0f, strokesVersion: 1);
+                    float[] px2 = ColorMath.UnpackFp16PremulToLinearStraight(((CanvasRenderTarget)comp2).GetPixelBytes(), gW, gH);
+
+                    int checkIdx = (20 * gW + 20) * 4;
+                    Assert(px2[checkIdx] < px1[checkIdx] * 0.5f, $"11E 复用 _sdrBaseRt 调暗曝光后叠加缓存必须刷新: before={px1[checkIdx]:F3}, after={px2[checkIdx]:F3}");
+                }
+            }
+
+            // (4) 4K (3840x2160) 纯 GPU SDR 层调参 30 帧平均耗时基准
+            const int sdr4kW = 3840, sdr4kH = 2160;
+            using (var src4k = new CanvasRenderTarget(_device, sdr4kW, sdr4kH, 96f, DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied))
+            using (var renderer4k = new Win2DImageRenderer(_device))
+            {
+                using (var ds = src4k.CreateDrawingSession()) ds.Clear(Colors.Gray);
+                var benchS = new UltraHdrSdrLayerSettings { UseOriginalSdrBase = false, ExposureEv = 0.35f, Contrast = 1.2f, Saturation = 1.25f, HighlightRollOffKnee = 0.80f };
+                var warmup = renderer4k.RenderUltraHdrSdrBaseOnGpuCached(src4k, false, LuminanceReference.HdrAbsolute80Nits, benchS);
+                ((CanvasRenderTarget)warmup).GetPixelBytes(0, 0, 1, 1);
+
+                var sw = Stopwatch.StartNew();
+                for (int f = 0; f < 30; f++)
+                {
+                    benchS.ExposureEv = -0.5f + f * 0.04f;
+                    renderer4k.RenderUltraHdrSdrBaseOnGpuCached(src4k, false, LuminanceReference.HdrAbsolute80Nits, benchS);
+                }
+                ((CanvasRenderTarget)renderer4k.CachedSdrBaseBitmap).GetPixelBytes(0, 0, 1, 1);
+                sw.Stop();
+                double avgMs = sw.Elapsed.TotalMilliseconds / 30.0;
+                Console.WriteLine($"  11E. 4K (3840x2160) 纯 GPU SDR 层实时调参 30 帧平均耗时: {avgMs:F2} ms/帧");
+                Assert(avgMs < 12.0, $"11E 4K 纯 GPU SDR 层调参耗时过高: {avgMs:F2} ms/帧");
+            }
         }
 
         private static async Task<(byte R, byte G, byte B)> DecodePrimaryJpegSampleAsync(byte[] jpegBytes, int x, int y)

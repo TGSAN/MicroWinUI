@@ -18,7 +18,11 @@ namespace MicroWinUI.Rendering
     /// </summary>
     public sealed class Win2DImageRenderer : IDisposable
     {
+        private const float SdrRollOffInputMax = 64.0f;
+        private const float SoftRollOffInputMax = 8.0f;
+
         private static readonly float[] SrgbToLinearLut = BuildSrgbToLinearLut(1.0f);
+        private static readonly float[] SoftRollOff090Lut = BuildGammaRollOffLut(1024, SoftRollOffInputMax, 0.90);
 
         private readonly CanvasDevice _device;
         private CanvasSwapChain _swapChain;
@@ -39,6 +43,13 @@ namespace MicroWinUI.Rendering
         private int _liveMaskH;
         private LiveInkOverlayMode _liveOverlayMode = LiveInkOverlayMode.None;
         private float _liveOverlayWhiteGain = 1.0f;
+
+        // 纯 GPU 复用 SDR 层调色目标纹理（消除滑块拖动时 CPU 重算与 66MB 纹理重建）
+        private CanvasRenderTarget _sdrBaseRt;
+        private int _sdrBaseW;
+        private int _sdrBaseH;
+
+        public CanvasBitmap CachedSdrBaseBitmap => _sdrBaseRt;
 
         // 可复用的干墨水/矢量标注 GPU 合成缓冲（静态底图缓存 + 矢量局部脏区合成，消除拖拽缩放时全图重绘）
         private CanvasRenderTarget _dryOutputRt;
@@ -78,6 +89,345 @@ namespace MicroWinUI.Rendering
                 lut[i] = (float)(ColorMath.SrgbToLinear(i / 255.0) * gain);
             }
             return lut;
+        }
+
+        private static double ScalarRollOff(double x, double knee)
+        {
+            if (x <= 0.0) return 0.0;
+            if (x <= knee) return x;
+            double headroom = 1.0 - knee;
+            double excess = x - knee;
+            return knee + headroom * (excess / (excess + headroom));
+        }
+
+        private static float[] BuildGammaRollOffLut(int size, double maxInput, double knee)
+        {
+            float[] lut = new float[size];
+            double invMaxIdx = 1.0 / (size - 1);
+            for (int i = 0; i < size; i++)
+            {
+                double y = i * invMaxIdx;
+                double y2 = y * y;
+                double x = maxInput * y2 * y2;
+                lut[i] = (float)ScalarRollOff(x, knee);
+            }
+            return lut;
+        }
+
+        private static float[] BuildPreSaturationSdrLut(
+            int size,
+            double maxInput,
+            bool applyHighlightRollOff,
+            double knee,
+            double expGain,
+            bool hasContrast,
+            double contrast)
+        {
+            float[] lut = new float[size];
+            double invMaxIdx = 1.0 / (size - 1);
+            for (int i = 0; i < size; i++)
+            {
+                double y = i * invMaxIdx;
+                double y2 = y * y;
+                double x = maxInput * y2 * y2;
+                double v = applyHighlightRollOff ? ScalarRollOff(x, knee) : x;
+                v *= expGain;
+                if (hasContrast)
+                {
+                    double s = ColorMath.LinearToSrgb(Math.Min(1.0, v));
+                    s = ColorMath.Clamp01((s - 0.5) * contrast + 0.5);
+                    v = ColorMath.SrgbToLinear(s);
+                }
+                lut[i] = (float)v;
+            }
+            return lut;
+        }
+
+        /// <summary>
+        /// 纯 GPU 渲染 Ultra HDR / HDR 独立 SDR 基础层（零 CPU 回读/上传，4K 实测约 1.8 ms/帧）。
+        /// 精确对齐 CPU ImageEditorPipeline.BuildUltraHdrSdrBaseLinearRgba 的曝光 EV、sRGB 对比度、BT.709 饱和度与高光滚降。
+        /// </summary>
+        public static void RenderUltraHdrSdrBaseOnGpu(
+            CanvasDevice device,
+            CanvasBitmap sourceBitmap,
+            bool isOriginalSdrSource,
+            LuminanceReference lumRef,
+            UltraHdrSdrLayerSettings settings,
+            CanvasRenderTarget targetRt)
+        {
+            if (device == null) throw new ArgumentNullException(nameof(device));
+            if (sourceBitmap == null) throw new ArgumentNullException(nameof(sourceBitmap));
+            if (targetRt == null) throw new ArgumentNullException(nameof(targetRt));
+
+            settings ??= new UltraHdrSdrLayerSettings();
+            bool hasExposure = Math.Abs(settings.ExposureEv) >= 1e-4f;
+            bool hasContrast = Math.Abs(settings.Contrast - 1.0f) >= 1e-4f;
+            bool hasSaturation = Math.Abs(settings.Saturation - 1.0f) >= 1e-4f;
+
+            var disposables = new List<IDisposable>();
+            try
+            {
+                ICanvasImage current = sourceBitmap;
+
+                // 1. 预饱和阶段：合并 HDR 高光滚降 + 曝光 EV + sRGB 感官对比度为单张 2048 项 LUT
+                double expGain = hasExposure ? Math.Pow(2.0, settings.ExposureEv) : 1.0;
+                if (!isOriginalSdrSource)
+                {
+                    float toRel = lumRef == LuminanceReference.HdrAbsolute80Nits
+                        ? (float)(ColorMath.ScRgbWhiteNits / ColorMath.DefaultSdrReferenceWhiteNits)
+                        : 1.0f;
+                    float scale = toRel / SdrRollOffInputMax;
+                    float[] preSatLut = BuildPreSaturationSdrLut(
+                        2048,
+                        SdrRollOffInputMax,
+                        applyHighlightRollOff: true,
+                        settings.HighlightRollOffKnee,
+                        expGain,
+                        hasContrast,
+                        settings.Contrast);
+
+                    var scaleEff = new ColorMatrixEffect
+                    {
+                        Source = current,
+                        ColorMatrix = new Matrix5x4
+                        {
+                            M11 = scale,
+                            M22 = scale,
+                            M33 = scale,
+                            M44 = 1.0f
+                        },
+                        ClampOutput = true,
+                        AlphaMode = CanvasAlphaMode.Premultiplied,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    var gammaEff = new GammaTransferEffect
+                    {
+                        Source = scaleEff,
+                        RedExponent = 0.25f,
+                        GreenExponent = 0.25f,
+                        BlueExponent = 0.25f,
+                        AlphaDisable = true,
+                        ClampOutput = true,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    var lutEff = new TableTransferEffect
+                    {
+                        Source = gammaEff,
+                        RedTable = preSatLut,
+                        GreenTable = preSatLut,
+                        BlueTable = preSatLut,
+                        AlphaDisable = true,
+                        ClampOutput = false,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    disposables.Add(scaleEff);
+                    disposables.Add(gammaEff);
+                    disposables.Add(lutEff);
+                    current = lutEff;
+                }
+                else if (hasExposure || hasContrast)
+                {
+                    float[] preSatLut = BuildPreSaturationSdrLut(
+                        2048,
+                        1.0,
+                        applyHighlightRollOff: false,
+                        settings.HighlightRollOffKnee,
+                        expGain,
+                        hasContrast,
+                        settings.Contrast);
+
+                    var clampEff = new ColorMatrixEffect
+                    {
+                        Source = current,
+                        ColorMatrix = new Matrix5x4
+                        {
+                            M11 = 1.0f,
+                            M22 = 1.0f,
+                            M33 = 1.0f,
+                            M44 = 1.0f
+                        },
+                        ClampOutput = true,
+                        AlphaMode = CanvasAlphaMode.Premultiplied,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    var gammaEff = new GammaTransferEffect
+                    {
+                        Source = clampEff,
+                        RedExponent = 0.25f,
+                        GreenExponent = 0.25f,
+                        BlueExponent = 0.25f,
+                        AlphaDisable = true,
+                        ClampOutput = true,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    var lutEff = new TableTransferEffect
+                    {
+                        Source = gammaEff,
+                        RedTable = preSatLut,
+                        GreenTable = preSatLut,
+                        BlueTable = preSatLut,
+                        AlphaDisable = true,
+                        ClampOutput = false,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    disposables.Add(clampEff);
+                    disposables.Add(gammaEff);
+                    disposables.Add(lutEff);
+                    current = lutEff;
+                }
+
+                // 2. BT.709 饱和度矩阵（仅在需要时挂载）
+                if (hasSaturation)
+                {
+                    float sat = settings.Saturation;
+                    float invS = 1.0f - sat;
+                    float rW = 0.2126f * invS;
+                    float gW = 0.7152f * invS;
+                    float bW = 0.0722f * invS;
+
+                    var satEff = new ColorMatrixEffect
+                    {
+                        Source = current,
+                        ColorMatrix = new Matrix5x4
+                        {
+                            M11 = rW + sat, M12 = rW,       M13 = rW,
+                            M21 = gW,       M22 = gW + sat, M23 = gW,
+                            M31 = bW,       M32 = bW,       M33 = bW + sat,
+                            M44 = 1.0f
+                        },
+                        ClampOutput = false,
+                        AlphaMode = CanvasAlphaMode.Straight,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    disposables.Add(satEff);
+                    current = satEff;
+                }
+
+                // 3. 结尾柔和滚降与 [0, 1] 钳位（严格对齐 CPU：纯白 1.0 在对比度模式下保持 1.0 不发灰）
+                if (!hasContrast && (hasExposure || hasSaturation))
+                {
+                    float invSoftMax = 1.0f / SoftRollOffInputMax;
+                    var scaleOut = new ColorMatrixEffect
+                    {
+                        Source = current,
+                        ColorMatrix = new Matrix5x4
+                        {
+                            M11 = invSoftMax,
+                            M22 = invSoftMax,
+                            M33 = invSoftMax,
+                            M44 = 1.0f
+                        },
+                        ClampOutput = true,
+                        AlphaMode = CanvasAlphaMode.Premultiplied,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    var gammaOut = new GammaTransferEffect
+                    {
+                        Source = scaleOut,
+                        RedExponent = 0.25f,
+                        GreenExponent = 0.25f,
+                        BlueExponent = 0.25f,
+                        AlphaDisable = true,
+                        ClampOutput = true,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    var softLutEff = new TableTransferEffect
+                    {
+                        Source = gammaOut,
+                        RedTable = SoftRollOff090Lut,
+                        GreenTable = SoftRollOff090Lut,
+                        BlueTable = SoftRollOff090Lut,
+                        AlphaDisable = true,
+                        ClampOutput = true,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    disposables.Add(scaleOut);
+                    disposables.Add(gammaOut);
+                    disposables.Add(softLutEff);
+                    current = softLutEff;
+                }
+                else if (hasContrast && hasSaturation)
+                {
+                    var clampOut = new ColorMatrixEffect
+                    {
+                        Source = current,
+                        ColorMatrix = new Matrix5x4
+                        {
+                            M11 = 1.0f,
+                            M22 = 1.0f,
+                            M33 = 1.0f,
+                            M44 = 1.0f
+                        },
+                        ClampOutput = true,
+                        AlphaMode = CanvasAlphaMode.Premultiplied,
+                        BufferPrecision = CanvasBufferPrecision.Precision16Float
+                    };
+                    disposables.Add(clampOut);
+                    current = clampOut;
+                }
+
+                using (var ds = targetRt.CreateDrawingSession())
+                {
+                    ds.Clear(Colors.Transparent);
+                    ds.DrawImage(current);
+                }
+            }
+            finally
+            {
+                for (int i = disposables.Count - 1; i >= 0; i--)
+                {
+                    disposables[i].Dispose();
+                }
+            }
+        }
+
+        /// <summary>
+        /// 复用渲染器内部显存纹理执行纯 GPU SDR 层调色。
+        /// 保留原 SDR 层且未调节曝光/对比度/饱和度时直接返回 sourceBitmap（零 GPU Pass）。
+        /// </summary>
+        public CanvasBitmap RenderUltraHdrSdrBaseOnGpuCached(
+            CanvasBitmap sourceBitmap,
+            bool isOriginalSdrSource,
+            LuminanceReference lumRef,
+            UltraHdrSdrLayerSettings settings)
+        {
+            if (_disposed || sourceBitmap == null) return sourceBitmap;
+
+            settings ??= new UltraHdrSdrLayerSettings();
+            bool hasExposure = Math.Abs(settings.ExposureEv) >= 1e-4f;
+            bool hasContrast = Math.Abs(settings.Contrast - 1.0f) >= 1e-4f;
+            bool hasSaturation = Math.Abs(settings.Saturation - 1.0f) >= 1e-4f;
+
+            if (isOriginalSdrSource && !hasExposure && !hasContrast && !hasSaturation)
+            {
+                return sourceBitmap;
+            }
+
+            int width = (int)sourceBitmap.SizeInPixels.Width;
+            int height = (int)sourceBitmap.SizeInPixels.Height;
+
+            if (_sdrBaseRt == null || _sdrBaseW != width || _sdrBaseH != height)
+            {
+                _sdrBaseRt?.Dispose();
+                _sdrBaseRt = new CanvasRenderTarget(
+                    _device, width, height, 96.0f,
+                    DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied);
+                _sdrBaseW = width;
+                _sdrBaseH = height;
+            }
+
+            RenderUltraHdrSdrBaseOnGpu(_device, sourceBitmap, isOriginalSdrSource, lumRef, settings, _sdrBaseRt);
+
+            // 复用同一 _sdrBaseRt 引用时必须使干墨水静态底图缓存失效，避免返回旧画面
+            if (ReferenceEquals(_cachedStaticBaseSource, _sdrBaseRt))
+            {
+                _cachedStaticBaseSource = null;
+                _dryOutputInitialized = false;
+                _lastVectorDirtyRect = null;
+                _dryStaticBaseStamp++;
+            }
+
+            return _sdrBaseRt;
         }
 
         /// <summary>
@@ -944,6 +1294,10 @@ namespace MicroWinUI.Rendering
             _swapChain?.Dispose();
             _swapChain = null;
             DisposeDryCacheTargets();
+            _sdrBaseRt?.Dispose();
+            _sdrBaseRt = null;
+            _sdrBaseW = 0;
+            _sdrBaseH = 0;
             _liveMaskRt?.Dispose();
             _liveMaskRt = null;
             _liveMaskW = 0;
@@ -1318,6 +1672,10 @@ namespace MicroWinUI.Rendering
             if (_disposed) return;
             _disposed = true;
             DisposeDryCacheTargets();
+            _sdrBaseRt?.Dispose();
+            _sdrBaseRt = null;
+            _sdrBaseW = 0;
+            _sdrBaseH = 0;
             _liveMaskRt?.Dispose();
             _liveMaskRt = null;
             _swapChain?.Dispose();
