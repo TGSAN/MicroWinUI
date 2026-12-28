@@ -33,6 +33,7 @@ namespace MicroWinUI.Settings
         private readonly HotkeyCaptureMessageFilter _captureFilter;
 
         private bool _isLoaded;
+        private bool _isUpdatingConfigUi;
         private bool _isCaptureFilterAttached;
         private bool _isDialogOpen;
         private HotkeyAction _editingAction;
@@ -75,6 +76,7 @@ namespace MicroWinUI.Settings
             {
                 if (_isLoaded) ApplyNavigationPaneChrome();
             });
+            RefreshConfigToggles();
             RefreshHotkeyCards();
         }
 
@@ -101,8 +103,33 @@ namespace MicroWinUI.Settings
         {
             _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
             {
-                if (_isLoaded) RefreshHotkeyCards();
+                if (_isLoaded)
+                {
+                    RefreshConfigToggles();
+                    RefreshHotkeyCards();
+                }
             });
+        }
+
+        private void RefreshConfigToggles()
+        {
+            if (ClipboardUltraHdrJpgToggle == null) return;
+            _isUpdatingConfigUi = true;
+            try
+            {
+                var settings = _store.GetSettingsSnapshot();
+                ClipboardUltraHdrJpgToggle.IsOn = settings.ClipboardIncludeUltraHdrJpeg;
+            }
+            finally
+            {
+                _isUpdatingConfigUi = false;
+            }
+        }
+
+        private void ClipboardUltraHdrJpgToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_isUpdatingConfigUi || !_isLoaded) return;
+            _store.UpdateClipboardIncludeUltraHdrJpeg(ClipboardUltraHdrJpgToggle.IsOn);
         }
 
         private void HotkeyManager_RegistrationStatusesChanged(object sender, EventArgs e)

@@ -1,3 +1,4 @@
+using MicroWinUI.Pin;
 using MicroWinUI.Rendering;
 using MicroWinUI.Screenshot;
 using MicroWinUI.Settings;
@@ -26,6 +27,7 @@ namespace MicroWinUI.Tray
         private readonly Icon _trayIcon;
         private readonly TrayContextMenuWindow _menuWindow;
         private readonly GlobalHotkeyManager _hotkeyManager;
+        private readonly PinWindowManager _pinManager;
         private readonly Timer _screenshotDelayTimer;
         private readonly Timer _deferredActionTimer;
         private Action _pendingDeferredAction;
@@ -43,8 +45,35 @@ namespace MicroWinUI.Tray
         {
             _trayIcon = CreateModernTrayIcon();
 
+            _pinManager = new PinWindowManager(_trayIcon);
+            _pinManager.OpenInEditorRequested += (s, doc) =>
+            {
+                try
+                {
+                    OpenOrActivateEditor(null);
+                    if (_editorPage != null)
+                    {
+                        _editorPage.LoadSessionFromScreenshot(
+                            doc,
+                            Array.Empty<InkStroke>(),
+                            Array.Empty<long>(),
+                            Array.Empty<VectorAnnotation>());
+                    }
+                    else
+                    {
+                        doc?.Dispose();
+                    }
+                }
+                catch (Exception ex)
+                {
+                    doc?.Dispose();
+                    Program.LogExceptionOnly("PinOpenInEditor", ex);
+                }
+            };
+
             _menuWindow = new TrayContextMenuWindow(IsRunningAsAdministrator());
             _menuWindow.ScreenshotRequested += (s, e) => ScheduleScreenshotStart();
+            _menuWindow.PinRequested += (s, e) => ScheduleDeferredAction(() => { _ = PinFromClipboardSafeAsync(); });
             _menuWindow.OpenEditorRequested += (s, e) => ScheduleDeferredAction(() => OpenOrActivateEditor(null));
             _menuWindow.SettingsRequested += (s, e) => ScheduleDeferredAction(OpenOrActivateSettings);
             _menuWindow.RestartAsAdminRequested += (s, e) => ScheduleDeferredAction(RestartAsAdministrator);
@@ -52,10 +81,7 @@ namespace MicroWinUI.Tray
 
             _hotkeyManager = new GlobalHotkeyManager();
             _hotkeyManager.ScreenshotHotkeyPressed += (s, e) => ScheduleScreenshotStart();
-            _hotkeyManager.PinHotkeyPressed += (s, e) =>
-            {
-                System.Diagnostics.Debug.WriteLine("触发贴图全局快捷键（功能即将支持）");
-            };
+            _hotkeyManager.PinHotkeyPressed += (s, e) => { _ = PinFromClipboardSafeAsync(); };
             AppSettingsStore.Instance.SettingsChanged += OnAppSettingsChanged;
             _hotkeyManager.ApplySettings(AppSettingsStore.Instance.GetSettingsSnapshot());
 
@@ -217,6 +243,26 @@ namespace MicroWinUI.Tray
             }
         }
 
+        private async Task PinFromClipboardSafeAsync()
+        {
+            if (_isExiting) return;
+            try
+            {
+                bool pinned = await _pinManager.PinFromClipboardAsync();
+                if (!pinned)
+                {
+                    System.Diagnostics.Debug.WriteLine("剪贴板中未检测到可贴图的图像、色号或文本。");
+                }
+            }
+            catch (Exception ex)
+            {
+                string logPath = Program.LogExceptionOnly("PinFromClipboardSafeAsync", ex);
+                string msg = $"从剪贴板创建贴图失败:\n{ex.Message}";
+                if (!string.IsNullOrEmpty(logPath)) msg += $"\n\n详细日志已写入:\n{logPath}";
+                MessageBox.Show(msg, "贴图错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
         private async Task StartScreenshotSessionAsync()
         {
             if (_isExiting) return;
@@ -250,6 +296,21 @@ namespace MicroWinUI.Tray
                         string msg = $"从截图转到编辑器失败:\n{ex.Message}";
                         if (!string.IsNullOrEmpty(logPath)) msg += $"\n\n详细日志已写入:\n{logPath}";
                         MessageBox.Show(msg, "编辑器错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
+                };
+                _screenshotSession.PinToScreenRequested += (s, payload) =>
+                {
+                    try
+                    {
+                        _pinManager.PinImageDocument(payload.Doc, payload.ScreenBounds);
+                    }
+                    catch (Exception ex)
+                    {
+                        payload.Doc?.Dispose();
+                        string logPath = Program.LogExceptionOnly("PinToScreenRequested", ex);
+                        string msg = $"创建屏幕贴图失败:\n{ex.Message}";
+                        if (!string.IsNullOrEmpty(logPath)) msg += $"\n\n详细日志已写入:\n{logPath}";
+                        MessageBox.Show(msg, "贴图错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
                     }
                 };
                 _screenshotSession.SessionEnded += (s, e) =>
@@ -355,6 +416,7 @@ namespace MicroWinUI.Tray
 
             AppSettingsStore.Instance.SettingsChanged -= OnAppSettingsChanged;
             _hotkeyManager?.Dispose();
+            _pinManager?.Dispose();
 
             var editorWindow = _editorWindow;
             _editorWindow = null;

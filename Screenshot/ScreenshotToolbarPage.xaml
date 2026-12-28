@@ -211,7 +211,10 @@
 
             <Border Width="1" Height="20" Margin="4,0" VerticalAlignment="Center" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
 
-            <!-- 在编辑器中打开 / 保存 / 取消 / 完成 -->
+            <!-- 贴图到屏幕 / 在编辑器中打开 / 保存 / 取消 / 完成 -->
+            <Button x:Name="PinButton" Style="{StaticResource SunValleyToolbarActionButtonStyle}" Click="PinButton_Click" ToolTipService.ToolTip="贴图到屏幕">
+                <FontIcon Glyph="&#xE718;" FontSize="15"/>
+            </Button>
             <Button x:Name="OpenInEditorButton" Style="{StaticResource SunValleyToolbarActionButtonStyle}" Click="OpenInEditorButton_Click" ToolTipService.ToolTip="在编辑器中打开">
                 <FontIcon Glyph="&#xE70F;" FontSize="15"/>
             </Button>

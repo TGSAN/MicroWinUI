@@ -124,7 +124,7 @@
                                     <FontIcon Grid.Column="0" Glyph="&#xE718;" FontSize="20" VerticalAlignment="Center"/>
                                     <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                                         <TextBlock Text="贴图快捷键" FontSize="14" FontWeight="Medium"/>
-                                        <TextBlock Text="将剪贴板内容固定置顶显示（仿 Snipaste 贴图，即将支持）" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        <TextBlock Text="将剪贴板中的图像（含 Ultra HDR）、色号或文本固定置顶显示（仿 Snipaste 贴图）" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                     </StackPanel>
                                     <Button x:Name="PinHotkeyButton"
                                             Grid.Column="2"
@@ -176,6 +176,35 @@
                                        FontSize="13"
                                        TextWrapping="Wrap"
                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
+                            <TextBlock Text="剪贴板" FontSize="14" FontWeight="SemiBold"/>
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="16,14">
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <FontIcon Grid.Column="0" Glyph="&#xE8C8;" FontSize="18" VerticalAlignment="Center"/>
+                                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="附带纯内存 Ultra HDR JPG" FontSize="14" FontWeight="Medium"/>
+                                        <TextBlock Text="复制 HDR 图像时，除标准 Bitmap 与 Ultra HDR PNG 外，同时写入纯内存 Ultra HDR JPEG（JFIF / image/jpeg）。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="ClipboardUltraHdrJpgToggle"
+                                                  Grid.Column="2"
+                                                  MinWidth="0"
+                                                  OnContent="开"
+                                                  OffContent="关"
+                                                  VerticalAlignment="Center"
+                                                  Toggled="ClipboardUltraHdrJpgToggle_Toggled"/>
+                                </Grid>
+                            </Border>
                         </StackPanel>
 
                         <StackPanel Spacing="8">

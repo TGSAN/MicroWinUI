@@ -92,6 +92,7 @@ namespace MicroWinUI.SelfTest
             RunTest("19. LayerZOrderTests", TestLayerZOrder);
             RunTest("20. CrossScreenScreenshotTests", TestCrossScreenScreenshot);
             RunTest("21. SettingsAndToolStatusTests", TestSettingsAndToolStatus);
+            await RunTestAsync("22. ClipboardAndPinTests", TestClipboardAndPinAsync);
         }
 
         private static void RunTest(string name, Action action)
@@ -4666,6 +4667,102 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             Assert(recovered.GetSettingsSnapshot().ScreenshotHotkey.EqualsBinding(HotkeyBinding.CreateDefaultScreenshot()), "21F 损坏 JSON 应回退默认值不崩溃");
 
             Console.WriteLine("  21A-21F settings.json 结构、7 工具参数记忆、无填充/无描边、三种重置、快捷键冲突检测与损坏容错全部通过。");
+        }
+
+        #endregion
+
+        #region 22. ClipboardAndPinTests
+
+        private static async Task TestClipboardAndPinAsync()
+        {
+            // 22A. ColorCodeParser 全格式色号识别与非色号拦截
+            Assert(ColorCodeParser.TryParse("#F00", out var c1) && c1.SdrColor.R == 255 && c1.SdrColor.G == 0 && c1.SdrColor.B == 0 && !c1.IsHdrColor, "22A #RGB 解析");
+            Assert(ColorCodeParser.TryParse("#0078D4", out var c2) && c2.SdrColor.R == 0 && c2.SdrColor.G == 120 && c2.SdrColor.B == 212 && c2.HexText == "#0078D4", "22A #RRGGBB 解析");
+            Assert(ColorCodeParser.TryParse("#80FF0000", out var c3) && c3.SdrColor.A == 128 && c3.SdrColor.R == 255, "22A #AARRGGBB 解析");
+            Assert(ColorCodeParser.TryParse("0x34C759", out var c4) && c4.SdrColor.R == 52 && c4.SdrColor.G == 199 && c4.SdrColor.B == 89, "22A 0xRRGGBB 解析");
+            Assert(ColorCodeParser.TryParse("rgb(255, 128, 0)", out var c5) && c5.SdrColor.R == 255 && c5.SdrColor.G == 128 && c5.SdrColor.B == 0, "22A rgb() 解析");
+            Assert(ColorCodeParser.TryParse("rgba(10, 20, 30, 0.5)", out var c6) && c6.SdrColor.R == 10 && Math.Abs(c6.Alpha - 0.5f) < 0.01f, "22A rgba() 解析");
+            Assert(ColorCodeParser.TryParse("hsl(0, 100%, 50%)", out var c7) && c7.SdrColor.R == 255 && c7.SdrColor.G == 0 && c7.SdrColor.B == 0, "22A hsl() 解析");
+            Assert(ColorCodeParser.TryParse("hsv(120, 100%, 100%)", out var c8) && c8.SdrColor.R == 0 && c8.SdrColor.G == 255 && c8.SdrColor.B == 0, "22A hsv() 解析");
+            Assert(ColorCodeParser.TryParse("255, 204, 0", out var c9) && c9.SdrColor.R == 255 && c9.SdrColor.G == 204 && c9.SdrColor.B == 0, "22A 整数三元组解析");
+            Assert(ColorCodeParser.TryParse("5.0, 2.5, 0.5", out var cHdr) && cHdr.IsHdrColor && Math.Abs(cHdr.LinearR - 5.0f) < 1e-4f, "22A HDR scRGB 浮点解析");
+            Assert(!ColorCodeParser.TryParse("hello world", out _), "22A 普通文本不应误判为色号");
+            Assert(!ColorCodeParser.TryParse("#0078D4\nsecond line", out _), "22A 多行文本不应误判为色号");
+            Assert(!ColorCodeParser.TryParse("1, 2, 300", out _), "22A 超范围 RGB 整数不应解析");
+
+            // 22B. 纯内存多格式剪贴板载荷（Ultra HDR PNG 必带 + Ultra HDR JPEG 可选）
+            const int w = 32, h = 16;
+            float[] hdrPixels = new float[w * h * 4];
+            for (int y = 0; y < h; y++)
+            {
+                for (int x = 0; x < w; x++)
+                {
+                    int idx = (y * w + x) * 4;
+                    bool bright = x >= w / 2;
+                    hdrPixels[idx] = bright ? 5.0f : 0.5f;   // 400 nits vs 40 nits
+                    hdrPixels[idx + 1] = bright ? 5.0f : 0.5f;
+                    hdrPixels[idx + 2] = bright ? 5.0f : 0.5f;
+                    hdrPixels[idx + 3] = 1.0f;
+                }
+            }
+            var hdrInfo = new ImageColorInfo
+            {
+                Kind = ColorEncodingKind.ScRgbLinear,
+                LuminanceReference = LuminanceReference.HdrAbsolute80Nits,
+                IsHdr = true
+            };
+            using (var hdrDoc = new LoadedImageDocument(ImageFileFormat.Jxr, w, h, hdrPixels, hdrInfo, _device))
+            {
+                var disp = DisplayColorState.CreateSimulatedHdr();
+
+                // 默认不附带 JPEG
+                var pNoJpg = await ClipboardImagePayloadBuilder.BuildAsync(
+                    hdrDoc, Array.Empty<InkStroke>(), Array.Empty<long>(), Array.Empty<VectorAnnotation>(),
+                    w, h, disp, _device, includeUltraHdrJpeg: false);
+                Assert(pNoJpg.IsHdr && pNoJpg.SdrBgraPixels.Length == w * h * 4, "22B SDR 兜底 BGRA 尺寸正确");
+                Assert(pNoJpg.PngBytes != null && pNoJpg.PngBytes.Length > 100, "22B 应生成纯内存 Ultra HDR PNG");
+                Assert(pNoJpg.JpegBytes == null, "22B 关闭开关时不应生成 Ultra HDR JPEG");
+
+                using (var decPng = await ImageCodecService.LoadFromBytesAsync(pNoJpg.PngBytes, _device, "clip.png"))
+                {
+                    Assert(decPng.OriginalFormat == ImageFileFormat.UltraHdrPng && decPng.ColorInfo.IsHdr,
+                        $"22B Ultra HDR PNG 解码格式与 HDR 标志异常: {decPng.OriginalFormat}, IsHdr={decPng.ColorInfo.IsHdr}");
+                    int rightIdx = ((h / 2) * w + (w - 4)) * 4;
+                    float expectedPng = decPng.ColorInfo.LuminanceReference == LuminanceReference.HdrAbsolute80Nits ? 5.0f : (400.0f / 203.0f);
+                    AssertNear(decPng.WorkingLinearRgba[rightIdx], expectedPng, 0.15,
+                        $"22B Ultra HDR PNG 应还原 400 nits 高光 (ref={decPng.ColorInfo.LuminanceReference})");
+                }
+
+                // 开启附带 Ultra HDR JPEG
+                var pWithJpg = await ClipboardImagePayloadBuilder.BuildAsync(
+                    hdrDoc, Array.Empty<InkStroke>(), Array.Empty<long>(), Array.Empty<VectorAnnotation>(),
+                    w, h, disp, _device, includeUltraHdrJpeg: true);
+                Assert(pWithJpg.PngBytes != null && pWithJpg.PngBytes.Length > 100, "22B 开启 JPEG 时仍应包含 Ultra HDR PNG");
+                Assert(pWithJpg.JpegBytes != null && pWithJpg.JpegBytes.Length > 100, "22B 开启 JPEG 时应包含纯内存 Ultra HDR JPEG");
+
+                using (var decJpg = await ImageCodecService.LoadFromBytesAsync(pWithJpg.JpegBytes, _device, "clip.jpg"))
+                {
+                    Assert(decJpg.OriginalFormat == ImageFileFormat.UltraHdrJpeg && decJpg.ColorInfo.IsHdr,
+                        $"22B Ultra HDR JPEG 解码格式与 HDR 标志异常: {decJpg.OriginalFormat}, IsHdr={decJpg.ColorInfo.IsHdr}");
+                    int rightIdx = ((h / 2) * w + (w - 4)) * 4;
+                    float expectedJpg = decJpg.ColorInfo.LuminanceReference == LuminanceReference.HdrAbsolute80Nits ? 5.0f : (400.0f / 203.0f);
+                    AssertNear(decJpg.WorkingLinearRgba[rightIdx], expectedJpg, 0.2,
+                        $"22B Ultra HDR JPEG 应还原 400 nits 高光 (ref={decJpg.ColorInfo.LuminanceReference})");
+                }
+            }
+
+            // 22C. settings.json 的 clipboardIncludeUltraHdrJpeg 默认/开关/重置往返
+            string path = Path.Combine(_tempDir, "settings_clip_jpg.json");
+            var store = new AppSettingsStore(path);
+            Assert(!store.GetSettingsSnapshot().ClipboardIncludeUltraHdrJpeg, "22C 默认应关闭附带 Ultra HDR JPG");
+            store.UpdateClipboardIncludeUltraHdrJpeg(true);
+            Assert(new AppSettingsStore(path).GetSettingsSnapshot().ClipboardIncludeUltraHdrJpeg, "22C 开启后应持久化为 true");
+            string json = File.ReadAllText(path, Encoding.UTF8);
+            Assert(json.Contains("\"clipboardIncludeUltraHdrJpeg\": true"), "22C settings.json 应含 clipboardIncludeUltraHdrJpeg 字段");
+            store.ResetSettingsOnly();
+            Assert(!store.GetSettingsSnapshot().ClipboardIncludeUltraHdrJpeg, "22C 重置设置项后应恢复 false");
+
+            Console.WriteLine("  22A-22C 色号识别、纯内存多格式 Ultra HDR PNG/JPEG 剪贴板载荷与开关持久化全部通过。");
         }
 
         #endregion

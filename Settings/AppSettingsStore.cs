@@ -136,6 +136,24 @@ namespace MicroWinUI.Settings
             SettingsChanged?.Invoke(this, EventArgs.Empty);
         }
 
+        public void UpdateClipboardIncludeUltraHdrJpeg(bool enabled)
+        {
+            bool changed = false;
+            lock (_syncLock)
+            {
+                if (_document.Settings.ClipboardIncludeUltraHdrJpeg != enabled)
+                {
+                    _document.Settings.ClipboardIncludeUltraHdrJpeg = enabled;
+                    SaveToDiskNoLock();
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                SettingsChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
         public void ResetSettingsOnly()
         {
             lock (_syncLock)

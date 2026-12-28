@@ -1,5 +1,6 @@
 using Microsoft.Graphics.Canvas;
 using MicroWinUI.Rendering;
+using MicroWinUI.Settings;
 using System;
 using System.Collections.Generic;
 using System.Drawing;
@@ -127,9 +128,11 @@ namespace MicroWinUI.Imaging
         }
 
         /// <summary>
-        /// 将合成后的 32-bit 浮点线性图像按 HDR/SDR 目标语义精确写入系统剪贴板（同时写入标准 Bitmap 与带 Alpha 的 PNG 格式）。
+        /// 将合成后的图像以纯内存多格式写入系统剪贴板：
+        /// - 始终写入 8-bit SDR Bitmap（兜底兼容）与 "PNG"（HDR 图为 Ultra HDR PNG，SDR 图为带 Alpha PNG）；
+        /// - 开启设置或指定 override 时，对 HDR 图像额外写入纯内存 Ultra HDR JPEG（"JFIF" 与 "image/jpeg"）。
         /// </summary>
-        public static bool CopyDocumentToClipboard(
+        public static async Task<bool> CopyDocumentToClipboardAsync(
             LoadedImageDocument document,
             IReadOnlyList<InkStroke> strokes,
             IReadOnlyList<long> strokeZOrders,
@@ -137,50 +140,36 @@ namespace MicroWinUI.Imaging
             double inkLogicalWidth,
             double inkLogicalHeight,
             DisplayColorState displayState,
-            CanvasDevice device)
+            CanvasDevice device,
+            bool? includeUltraHdrJpegOverride = null)
         {
             if (document == null) return false;
 
-            float[] sdrLinear;
-            if (document.ColorInfo.IsHdr)
-            {
-                sdrLinear = ImageEditorPipeline.CompositeUltraHdrSdrLayerRgba(
-                    document,
-                    strokes,
-                    inkLogicalWidth,
-                    inkLogicalHeight,
-                    device,
-                    annotations,
-                    displayState,
-                    strokeZOrders);
-            }
-            else
-            {
-                sdrLinear = ImageEditorPipeline.CompositeInkToLinearRgba(
-                    document,
-                    strokes,
-                    inkLogicalWidth,
-                    inkLogicalHeight,
-                    displayState,
-                    device,
-                    annotations,
-                    strokeZOrders);
-            }
+            bool includeJpeg = includeUltraHdrJpegOverride ??
+                               AppSettingsStore.Instance.GetSettingsSnapshot().ClipboardIncludeUltraHdrJpeg;
 
-            int w = document.PixelWidth;
-            int h = document.PixelHeight;
-            byte[] bgra = new byte[w * h * 4];
-            for (int i = 0; i < w * h * 4; i += 4)
-            {
-                byte r = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(ColorMath.LinearToSrgb(ColorMath.Clamp01(sdrLinear[i])) * 255.0)));
-                byte g = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(ColorMath.LinearToSrgb(ColorMath.Clamp01(sdrLinear[i + 1])) * 255.0)));
-                byte b = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(ColorMath.LinearToSrgb(ColorMath.Clamp01(sdrLinear[i + 2])) * 255.0)));
-                byte a = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(ColorMath.Clamp01(sdrLinear[i + 3]) * 255.0)));
-                bgra[i] = b;
-                bgra[i + 1] = g;
-                bgra[i + 2] = r;
-                bgra[i + 3] = a;
-            }
+            var payloads = await ClipboardImagePayloadBuilder.BuildAsync(
+                document,
+                strokes,
+                strokeZOrders,
+                annotations,
+                inkLogicalWidth,
+                inkLogicalHeight,
+                displayState,
+                device,
+                includeUltraHdrJpeg: includeJpeg);
+
+            return SetClipboardFromPayloads(payloads);
+        }
+
+        public static bool SetClipboardFromPayloads(ClipboardImagePayloads payloads)
+        {
+            if (payloads == null || payloads.SdrBgraPixels == null || payloads.Width <= 0 || payloads.Height <= 0)
+                return false;
+
+            int w = payloads.Width;
+            int h = payloads.Height;
+            byte[] bgra = payloads.SdrBgraPixels;
 
             using (var bmp = new Bitmap(w, h, PixelFormat.Format32bppArgb))
             {
@@ -205,18 +194,44 @@ namespace MicroWinUI.Imaging
                     bmp.UnlockBits(data);
                 }
 
-                using (var pngStream = new MemoryStream())
+                MemoryStream pngStream = null;
+                MemoryStream jfifStream = null;
+                MemoryStream jpegMimeStream = null;
+                try
                 {
-                    bmp.Save(pngStream, ImageFormat.Png);
-                    pngStream.Position = 0;
+                    if (payloads.PngBytes != null && payloads.PngBytes.Length > 0)
+                    {
+                        pngStream = new MemoryStream(payloads.PngBytes, writable: false);
+                    }
+                    else
+                    {
+                        pngStream = new MemoryStream();
+                        bmp.Save(pngStream, ImageFormat.Png);
+                        pngStream.Position = 0;
+                    }
+
+                    if (payloads.JpegBytes != null && payloads.JpegBytes.Length > 0)
+                    {
+                        jfifStream = new MemoryStream(payloads.JpegBytes, writable: false);
+                        jpegMimeStream = new MemoryStream(payloads.JpegBytes, writable: false);
+                    }
 
                     for (int attempt = 0; attempt < 3; attempt++)
                     {
                         try
                         {
+                            pngStream.Position = 0;
+                            if (jfifStream != null) jfifStream.Position = 0;
+                            if (jpegMimeStream != null) jpegMimeStream.Position = 0;
+
                             var dataObj = new DataObject();
                             dataObj.SetImage(bmp);
                             dataObj.SetData("PNG", false, pngStream);
+                            if (jfifStream != null)
+                            {
+                                dataObj.SetData("JFIF", false, jfifStream);
+                                dataObj.SetData("image/jpeg", false, jpegMimeStream);
+                            }
                             Clipboard.SetDataObject(dataObj, true);
                             return true;
                         }
@@ -226,9 +241,46 @@ namespace MicroWinUI.Imaging
                         }
                     }
                 }
+                finally
+                {
+                    pngStream?.Dispose();
+                    jfifStream?.Dispose();
+                    jpegMimeStream?.Dispose();
+                }
             }
 
             return false;
+        }
+
+        /// <summary>
+        /// 兼容同步调用入口（仅写 8-bit SDR Bitmap + 标准 PNG；推荐优先使用 CopyDocumentToClipboardAsync）。
+        /// </summary>
+        public static bool CopyDocumentToClipboard(
+            LoadedImageDocument document,
+            IReadOnlyList<InkStroke> strokes,
+            IReadOnlyList<long> strokeZOrders,
+            IReadOnlyList<VectorAnnotation> annotations,
+            double inkLogicalWidth,
+            double inkLogicalHeight,
+            DisplayColorState displayState,
+            CanvasDevice device)
+        {
+            if (document == null) return false;
+
+            float[] sdrLinear = document.ColorInfo.IsHdr
+                ? ImageEditorPipeline.CompositeUltraHdrSdrLayerRgba(
+                    document, strokes, inkLogicalWidth, inkLogicalHeight, device, annotations, displayState, strokeZOrders)
+                : ImageEditorPipeline.CompositeInkToLinearRgba(
+                    document, strokes, inkLogicalWidth, inkLogicalHeight, displayState, device, annotations, strokeZOrders);
+
+            var payloads = new ClipboardImagePayloads
+            {
+                Width = document.PixelWidth,
+                Height = document.PixelHeight,
+                IsHdr = document.ColorInfo.IsHdr,
+                SdrBgraPixels = ClipboardImagePayloadBuilder.ConvertLinearToSdrBgra(sdrLinear, document.PixelWidth, document.PixelHeight)
+            };
+            return SetClipboardFromPayloads(payloads);
         }
     }
 }

@@ -17,6 +17,7 @@ namespace MicroWinUI.Tray
     public sealed class TrayContextMenuWindow : IslandWindow
     {
         public event EventHandler ScreenshotRequested;
+        public event EventHandler PinRequested;
         public event EventHandler OpenEditorRequested;
         public event EventHandler SettingsRequested;
         public event EventHandler RestartAsAdminRequested;
@@ -28,6 +29,7 @@ namespace MicroWinUI.Tray
         private readonly Grid _anchorGrid;
         private readonly MenuFlyout _menuFlyout;
         private readonly MenuFlyoutItem _screenshotItem;
+        private readonly MenuFlyoutItem _pinItem;
         private HashSet<IntPtr> _preMenuVisibleHwnds;
         private Screen _lastTargetScreen;
 
@@ -75,6 +77,13 @@ namespace MicroWinUI.Tray
             };
             _screenshotItem.Click += (s, e) => ScreenshotRequested?.Invoke(this, EventArgs.Empty);
 
+            _pinItem = new MenuFlyoutItem
+            {
+                Text = "贴图",
+                Icon = new FontIcon { Glyph = "\uE718" }
+            };
+            _pinItem.Click += (s, e) => PinRequested?.Invoke(this, EventArgs.Empty);
+
             var editorItem = new MenuFlyoutItem
             {
                 Text = "编辑工具",
@@ -97,6 +106,7 @@ namespace MicroWinUI.Tray
             settingsItem.Click += (s, e) => SettingsRequested?.Invoke(this, EventArgs.Empty);
 
             _menuFlyout.Items.Add(_screenshotItem);
+            _menuFlyout.Items.Add(_pinItem);
             _menuFlyout.Items.Add(editorItem);
             _menuFlyout.Items.Add(new MenuFlyoutSeparator());
             _menuFlyout.Items.Add(settingsItem);
@@ -229,10 +239,12 @@ namespace MicroWinUI.Tray
             {
                 var settings = AppSettingsStore.Instance.GetSettingsSnapshot();
                 _screenshotItem.KeyboardAcceleratorTextOverride = settings?.ScreenshotHotkey?.ToMenuAcceleratorText() ?? string.Empty;
+                _pinItem.KeyboardAcceleratorTextOverride = settings?.PinHotkey?.ToMenuAcceleratorText() ?? string.Empty;
             }
             catch
             {
                 _screenshotItem.KeyboardAcceleratorTextOverride = string.Empty;
+                _pinItem.KeyboardAcceleratorTextOverride = string.Empty;
             }
         }
 

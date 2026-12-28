@@ -41,6 +41,7 @@ namespace MicroWinUI.Screenshot
         public event EventHandler EraseAllRequested;
         public event EventHandler UndoRequested;
         public event EventHandler RedoRequested;
+        public event EventHandler PinRequested;
         public event EventHandler OpenInEditorRequested;
         public event EventHandler SaveRequested;
         public event EventHandler CancelRequested;
@@ -1185,6 +1186,7 @@ namespace MicroWinUI.Screenshot
 
         private void UndoButton_Click(object sender, RoutedEventArgs e) => UndoRequested?.Invoke(this, EventArgs.Empty);
         private void RedoButton_Click(object sender, RoutedEventArgs e) => RedoRequested?.Invoke(this, EventArgs.Empty);
+        private void PinButton_Click(object sender, RoutedEventArgs e) => PinRequested?.Invoke(this, EventArgs.Empty);
         private void OpenInEditorButton_Click(object sender, RoutedEventArgs e) => OpenInEditorRequested?.Invoke(this, EventArgs.Empty);
         private void SaveButton_Click(object sender, RoutedEventArgs e) => SaveRequested?.Invoke(this, EventArgs.Empty);
         private void CancelButton_Click(object sender, RoutedEventArgs e) => CancelRequested?.Invoke(this, EventArgs.Empty);

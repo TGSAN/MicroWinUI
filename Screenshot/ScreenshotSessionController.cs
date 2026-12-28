@@ -27,6 +27,7 @@ namespace MicroWinUI.Screenshot
     {
         public event EventHandler SessionEnded;
         public event EventHandler<(LoadedImageDocument Doc, List<InkStroke> Strokes, List<long> ZOrders, List<VectorAnnotation> Annotations)> OpenInEditorRequested;
+        public event EventHandler<(LoadedImageDocument Doc, System.Drawing.Rectangle ScreenBounds)> PinToScreenRequested;
 
         private enum DragMode
         {
@@ -114,8 +115,12 @@ namespace MicroWinUI.Screenshot
         private bool _isRenderHooked = false;
         private bool _renderDirty = false;
         private bool _isEnding = false;
+        private bool _isCompletingCopy = false;
         private bool _isSavingDialogOpen = false;
         private bool _isDisposed = false;
+        private bool _hasLastSelectInsidePress = false;
+        private long _lastSelectInsidePressTick = 0;
+        private Point _lastSelectInsidePressVirtualPx;
 
         public bool IsActive => !_isDisposed && !_isEnding && _captured != null;
 
@@ -196,10 +201,11 @@ namespace MicroWinUI.Screenshot
             };
             tp.UndoRequested += (s, e) => PerformUndo();
             tp.RedoRequested += (s, e) => PerformRedo();
+            tp.PinRequested += (s, e) => CompletePinToScreen();
             tp.OpenInEditorRequested += (s, e) => CompleteOpenInEditor();
             tp.SaveRequested += async (s, e) => await CompleteSaveAsync();
             tp.CancelRequested += (s, e) => DeferEndSession();
-            tp.CompleteRequested += (s, e) => CompleteCopyToClipboard();
+            tp.CompleteRequested += (s, e) => { _ = CompleteCopyToClipboardAsync(); };
             tp.TextConfigPanelClosed += (s, e) =>
             {
                 if (_editingTextAnnotation != null)
@@ -318,6 +324,7 @@ namespace MicroWinUI.Screenshot
 
             _activeTool = newTool;
             _dragMode = DragMode.None;
+            _hasLastSelectInsidePress = false;
 
             if (newTool != ScreenshotToolMode.Select &&
                 newTool != ScreenshotToolMode.Rectangle &&
@@ -655,6 +662,7 @@ namespace MicroWinUI.Screenshot
             _selectionVirtualPx = new Rect(0, 0, 0, 0);
             _hasPendingSnapClick = false;
             _isDraggingNewSelection = false;
+            _hasLastSelectInsidePress = false;
             _activeSnapGuides = null;
             _activeTool = ScreenshotToolMode.Select;
             _selectedAnnotation = null;
@@ -963,10 +971,28 @@ namespace MicroWinUI.Screenshot
                 }
                 if (_selectionVirtualPx.Contains(vPt))
                 {
+                    long nowTick = Stopwatch.GetTimestamp();
+                    double dpi = srcWin.Monitor.DpiScale > 0 ? srcWin.Monitor.DpiScale : 1.0;
+                    if (_hasLastSelectInsidePress)
+                    {
+                        double elapsedMs = (nowTick - _lastSelectInsidePressTick) * 1000.0 / Stopwatch.Frequency;
+                        if (elapsedMs <= SystemInformation.DoubleClickTime &&
+                            Dist(vPt, _lastSelectInsidePressVirtualPx) <= 8.0 * dpi)
+                        {
+                            _hasLastSelectInsidePress = false;
+                            _ = CompleteCopyToClipboardAsync();
+                            return;
+                        }
+                    }
+
+                    _hasLastSelectInsidePress = true;
+                    _lastSelectInsidePressTick = nowTick;
+                    _lastSelectInsidePressVirtualPx = vPt;
                     _dragMode = DragMode.MovingSelection;
                     _dragOrigSelection = _selectionVirtualPx;
                     return;
                 }
+                _hasLastSelectInsidePress = false;
                 _dragMode = DragMode.SelectingRegion;
                 _isDraggingNewSelection = false;
                 _activeSnapGuides = null;
@@ -1271,6 +1297,11 @@ namespace MicroWinUI.Screenshot
                 {
                     double dx = vPt.X - _dragStartVirtualPx.X;
                     double dy = vPt.Y - _dragStartVirtualPx.Y;
+                    double dpi = _captured.Topology.FindMonitorAtVirtualPixel(vPt.X, vPt.Y)?.DpiScale ?? 1.0;
+                    if (dx * dx + dy * dy > (6.0 * dpi) * (6.0 * dpi))
+                    {
+                        _hasLastSelectInsidePress = false;
+                    }
                     double nx = Math.Max(0, Math.Min(_captured.PixelWidth - _dragOrigSelection.Width, _dragOrigSelection.X + dx));
                     double ny = Math.Max(0, Math.Min(_captured.PixelHeight - _dragOrigSelection.Height, _dragOrigSelection.Y + dy));
                     _activeSnapGuides = null;
@@ -1972,7 +2003,7 @@ namespace MicroWinUI.Screenshot
 
             if (key == VirtualKey.Enter && _hasSelection && !ctrlDown)
             {
-                CompleteCopyToClipboard();
+                _ = CompleteCopyToClipboardAsync();
                 return true;
             }
 
@@ -2050,15 +2081,95 @@ namespace MicroWinUI.Screenshot
                 out annotations);
         }
 
-        private void CompleteCopyToClipboard()
+        private async Task CompleteCopyToClipboardAsync()
         {
-            if (_isEnding || !_hasSelection || _captured == null) return;
-            using (var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out var disp))
+            if (_isEnding || _isCompletingCopy || !_hasSelection || _captured == null) return;
+            _isCompletingCopy = true;
+
+            try { _toolbarWindow?.Hide(); } catch { }
+            try { _selectionBadgeWindow?.Hide(); } catch { }
+            try { _colorPickerPopup?.Hide(); } catch { }
+            try { _colorDetailWindow?.Hide(); } catch { }
+
+            try
             {
-                ImageSaveHelper.CopyDocumentToClipboard(
-                    subDoc, strokes, zOrders, anns, subDoc.PixelWidth, subDoc.PixelHeight, disp, _device);
+                using (var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out var disp))
+                {
+                    await ImageSaveHelper.CopyDocumentToClipboardAsync(
+                        subDoc, strokes, zOrders, anns, subDoc.PixelWidth, subDoc.PixelHeight, disp, _device);
+                }
+            }
+            catch (Exception ex)
+            {
+                string logPath = Program.LogExceptionOnly("CompleteCopyToClipboardAsync", ex);
+                string msg = $"复制截图到剪贴板失败:\n{ex.Message}";
+                if (!string.IsNullOrEmpty(logPath)) msg += $"\n\n详细日志已写入:\n{logPath}";
+                MessageBox.Show(msg, "复制错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                _isCompletingCopy = false;
             }
             DeferEndSession();
+        }
+
+        private void CompletePinToScreen()
+        {
+            if (_isEnding || _isCompletingCopy || !_hasSelection || _captured == null) return;
+
+            LoadedImageDocument bakedDoc = null;
+            System.Drawing.Rectangle screenBounds;
+            try
+            {
+                int sx = _captured.Topology.VirtualLeft + (int)Math.Round(_selectionVirtualPx.Left);
+                int sy = _captured.Topology.VirtualTop + (int)Math.Round(_selectionVirtualPx.Top);
+                int sw = Math.Max(1, (int)Math.Round(_selectionVirtualPx.Width));
+                int sh = Math.Max(1, (int)Math.Round(_selectionVirtualPx.Height));
+                screenBounds = new System.Drawing.Rectangle(sx, sy, sw, sh);
+
+                using (var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out var disp))
+                {
+                    float[] hdrOrMain = ImageEditorPipeline.CompositeInkToLinearRgba(
+                        subDoc, strokes, subDoc.PixelWidth, subDoc.PixelHeight, disp, _device, anns, zOrders);
+
+                    float[] sdrBase = null;
+                    if (subDoc.ColorInfo.IsHdr)
+                    {
+                        sdrBase = ImageEditorPipeline.CompositeUltraHdrSdrLayerRgba(
+                            subDoc, strokes, subDoc.PixelWidth, subDoc.PixelHeight, _device, anns, disp, zOrders);
+                    }
+
+                    bakedDoc = new LoadedImageDocument(
+                        subDoc.OriginalFormat,
+                        subDoc.PixelWidth,
+                        subDoc.PixelHeight,
+                        hdrOrMain,
+                        subDoc.ColorInfo,
+                        _device)
+                    {
+                        DpiX = subDoc.DpiX,
+                        DpiY = subDoc.DpiY,
+                        ExifBytes = subDoc.ExifBytes,
+                        HasAlpha = subDoc.HasAlpha
+                    };
+                    if (sdrBase != null)
+                    {
+                        bakedDoc.SetOriginalSdrBase(sdrBase);
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                bakedDoc?.Dispose();
+                string logPath = Program.LogExceptionOnly("CompletePinToScreen", ex);
+                string msg = $"创建贴图失败:\n{ex.Message}";
+                if (!string.IsNullOrEmpty(logPath)) msg += $"\n\n详细日志已写入:\n{logPath}";
+                MessageBox.Show(msg, "贴图错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                return;
+            }
+
+            var handler = PinToScreenRequested;
+            DeferEndSession(() => handler?.Invoke(this, (bakedDoc, screenBounds)));
         }
 
         private async Task CompleteSaveAsync()

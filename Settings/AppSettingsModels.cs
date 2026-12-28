@@ -509,16 +509,21 @@ namespace MicroWinUI.Settings
         [DataMember(Name = "pinHotkey", Order = 2)]
         public HotkeyBinding PinHotkey { get; set; } = HotkeyBinding.CreateDefaultPin();
 
+        [DataMember(Name = "clipboardIncludeUltraHdrJpeg", Order = 3)]
+        public bool ClipboardIncludeUltraHdrJpeg { get; set; } = false;
+
         public static AppUserSettings CreateDefault() => new AppUserSettings
         {
             ScreenshotHotkey = HotkeyBinding.CreateDefaultScreenshot(),
-            PinHotkey = HotkeyBinding.CreateDefaultPin()
+            PinHotkey = HotkeyBinding.CreateDefaultPin(),
+            ClipboardIncludeUltraHdrJpeg = false
         };
 
         public AppUserSettings Clone() => new AppUserSettings
         {
             ScreenshotHotkey = (ScreenshotHotkey ?? HotkeyBinding.CreateDefaultScreenshot()).Clone(),
-            PinHotkey = (PinHotkey ?? HotkeyBinding.CreateDefaultPin()).Clone()
+            PinHotkey = (PinHotkey ?? HotkeyBinding.CreateDefaultPin()).Clone(),
+            ClipboardIncludeUltraHdrJpeg = ClipboardIncludeUltraHdrJpeg
         };
 
         public void EnsureDefaults()
