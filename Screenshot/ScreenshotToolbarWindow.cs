@@ -324,6 +324,7 @@ namespace MicroWinUI.Screenshot
         {
             if (disposing)
             {
+                _page?.Cleanup();
                 Content = null;
             }
             base.Dispose(disposing);

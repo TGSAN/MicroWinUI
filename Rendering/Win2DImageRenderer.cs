@@ -24,6 +24,9 @@ namespace MicroWinUI.Rendering
         private static readonly float[] SrgbToLinearLut = BuildSrgbToLinearLut(1.0f);
         private static readonly float[] SoftRollOff090Lut = BuildGammaRollOffLut(1024, SoftRollOffInputMax, 0.90);
 
+        private static bool _sharedDeviceCreated;
+        private static bool _sharedDeviceForceSoftware;
+
         /// <summary>
         /// 获取共享 Win2D 设备；在无硬件 D3D11 加速的 Windows 10/虚拟机环境下自动回退至 WARP 软件渲染器。
         /// </summary>
@@ -31,12 +34,32 @@ namespace MicroWinUI.Rendering
         {
             try
             {
-                return CanvasDevice.GetSharedDevice(false);
+                var dev = CanvasDevice.GetSharedDevice(false);
+                _sharedDeviceCreated = true;
+                _sharedDeviceForceSoftware = false;
+                return dev;
             }
             catch
             {
-                return CanvasDevice.GetSharedDevice(true);
+                var dev = CanvasDevice.GetSharedDevice(true);
+                _sharedDeviceCreated = true;
+                _sharedDeviceForceSoftware = true;
+                return dev;
             }
+        }
+
+        /// <summary>
+        /// 仅在共享 Win2D 设备已创建时调用 DXGI Trim() 归还空闲显存/着色器缓存，不会反向触发设备初始化。
+        /// </summary>
+        public static void TrimSharedDeviceIfCreated()
+        {
+            if (!_sharedDeviceCreated)
+                return;
+            try
+            {
+                CanvasDevice.GetSharedDevice(_sharedDeviceForceSoftware).Trim();
+            }
+            catch { }
         }
 
         private readonly CanvasDevice _device;
@@ -96,7 +119,15 @@ namespace MicroWinUI.Rendering
 
         public Win2DImageRenderer(CanvasDevice device = null)
         {
-            _device = device ?? CanvasDevice.GetSharedDevice();
+            if (device != null)
+            {
+                _device = device;
+            }
+            else
+            {
+                _device = CanvasDevice.GetSharedDevice();
+                _sharedDeviceCreated = true;
+            }
         }
 
         private static float[] BuildSrgbToLinearLut(float gain)

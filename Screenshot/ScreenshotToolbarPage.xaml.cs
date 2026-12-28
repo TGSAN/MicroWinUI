@@ -149,14 +149,19 @@ namespace MicroWinUI.Screenshot
 
         private void ScreenshotToolbarPage_Unloaded(object sender, RoutedEventArgs e)
         {
+            Cleanup();
+        }
+
+        public void Cleanup()
+        {
             _inkToolbarReadyForPersist = false;
             if (_isOutsideClickFilterAttached)
             {
                 _isOutsideClickFilterAttached = false;
                 try { System.Windows.Forms.Application.RemoveMessageFilter(_customColorOutsideClickFilter); } catch { }
             }
-            _roundedAcrylic.Dispose();
-            _flyoutDragGuard.Dispose();
+            _roundedAcrylic?.Dispose();
+            _flyoutDragGuard?.Dispose();
         }
 
         private sealed class CustomColorOutsideClickFilter : System.Windows.Forms.IMessageFilter

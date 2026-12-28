@@ -152,6 +152,16 @@ namespace MicroWinUICore
                     uiSettings.ColorValuesChanged -= UiSettings_ColorValuesChanged;
                 }
                 catch { }
+                try
+                {
+                    xamlHost.HandleCreated -= XamlHost_HandleCreated;
+                    xamlHost.SizeChanged -= XamlHost_SizeChanged;
+                    if (!xamlHost.IsDisposed)
+                    {
+                        xamlHost.Child = null;
+                    }
+                }
+                catch { }
             }
             base.Dispose(disposing);
         }

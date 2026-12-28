@@ -272,6 +272,7 @@ namespace MicroWinUI.Screenshot
 
             RenderAllScreensNow(syncVBlank: true);
             UpdateColorPickerAt(GetVirtualCursorPx(), Cursor.Position, showDetail: false, showClickForDetailHint: false);
+            _captured?.ReleaseFullGpuBitmapIfLinearCached();
         }
 
         private EditorStateSnapshot CaptureCurrentSnapshot(string actionName)
@@ -2574,6 +2575,16 @@ namespace MicroWinUI.Screenshot
 
             _captured?.Dispose();
             _captured = null;
+
+            _session.ClearAllContent();
+            _session.UndoHistory.Clear();
+            _selectedAnnotation = null;
+            _hoveredTextAnnotation = null;
+            _editingTextAnnotation = null;
+            _dragTargetVector = null;
+            _lastSampledPixel = null;
+            _liveInkPoints.Clear();
+            _liveInkAttrs = null;
 
             try
             {

@@ -94,6 +94,7 @@ namespace MicroWinUI.SelfTest
             RunTest("20. CrossScreenScreenshotTests", TestCrossScreenScreenshot);
             RunTest("21. SettingsAndToolStatusTests", TestSettingsAndToolStatus);
             await RunTestAsync("22. ClipboardAndPinTests", TestClipboardAndPinAsync);
+            RunTest("23. MemoryOptimizationTests", TestMemoryOptimization);
         }
 
         private static void RunTest(string name, Action action)
@@ -4901,6 +4902,58 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                     "22D 仅含空白与对象占位符 \\uFFFC 的伴随文本应被过滤");
             }
             Console.WriteLine("  22D 复合剪贴板图片伴随文本载荷与占位符过滤全部通过。");
+        }
+
+        #endregion
+
+        #region 23. MemoryOptimizationTests
+
+        private static void TestMemoryOptimization()
+        {
+            // 23A. LoadedImageDocument.Dispose() 释放 GPU 纹理并置空托管大数组引用
+            var info = new ImageColorInfo
+            {
+                Kind = ColorEncodingKind.ScRgbLinear,
+                LuminanceReference = LuminanceReference.HdrAbsolute80Nits,
+                IsHdr = true
+            };
+            var doc = new LoadedImageDocument(ImageFileFormat.Jxr, 16, 16, new float[16 * 16 * 4], info, _device);
+            doc.SetOriginalSdrBase(new float[16 * 16 * 4]);
+            doc.Dispose();
+            Assert(doc.WorkingGpuBitmap == null && doc.WorkingLinearRgba == null && doc.OriginalSdrBaseLinearRgba == null,
+                "23A Dispose 后应清空 WorkingGpuBitmap / WorkingLinearRgba / OriginalSdrBaseLinearRgba");
+
+            // 23B. CapturedVirtualDesktop.EnsureFullLinearDocument() 不再创建冗余全屏 GPU 纹理，且 ReleaseFullGpuBitmapIfLinearCached 可安全释放原图显存
+            using (var fullRt = new CanvasRenderTarget(_device, 64, 64, 96f, DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied))
+            {
+                using (var ds = fullRt.CreateDrawingSession()) ds.Clear(Colors.CornflowerBlue);
+                using (var captured = new CapturedVirtualDesktop(_device, fullRt, DisplayMonitorTopology.CaptureCurrent()))
+                {
+                    var fullDoc = captured.EnsureFullLinearDocument();
+                    Assert(fullDoc != null && fullDoc.WorkingLinearRgba != null && fullDoc.WorkingGpuBitmap == null,
+                        "23B EnsureFullLinearDocument 不应创建冗余全屏 WorkingGpuBitmap");
+                    captured.ReleaseFullGpuBitmapIfLinearCached();
+                    Assert(captured.FullVirtualFp16Bitmap == null && fullDoc.WorkingLinearRgba != null,
+                        "23B ReleaseFullGpuBitmapIfLinearCached 应释放全屏 FP16 纹理并保留线性数组");
+                }
+            }
+
+            // 23C. IdleMemoryTrimmer LOH 压缩与托管堆回收有效性验证
+            void AllocateAndDropLoh()
+            {
+                var blob = new byte[120 * 1024 * 1024];
+                blob[0] = 42;
+                blob[blob.Length - 1] = 7;
+            }
+            AllocateAndDropLoh();
+            long beforeBytes = GC.GetTotalMemory(forceFullCollection: false);
+            IdleMemoryTrimmer.TrimForIdle(trimGpuDevice: true, compactLoh: true, trimWorkingSet: true);
+            long afterBytes = GC.GetTotalMemory(forceFullCollection: false);
+            long freedMb = (beforeBytes - afterBytes) / (1024 * 1024);
+            Console.WriteLine($"  23C. LOH 回收测试: before={beforeBytes / (1024 * 1024)} MB, after={afterBytes / (1024 * 1024)} MB, freed={freedMb} MB");
+            Assert(freedMb >= 80, $"23C IdleMemoryTrimmer 应回收至少 80 MB LOH 垃圾，实际 {freedMb} MB");
+
+            Console.WriteLine("  23A-23C 文档释放置空、全屏重复 GPU 纹理消除与空闲 LOH/工作集回收全部通过。");
         }
 
         #endregion

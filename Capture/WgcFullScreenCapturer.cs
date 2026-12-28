@@ -75,7 +75,7 @@ namespace MicroWinUI.Capture
         }
 
         /// <summary>
-        /// 懒加载全虚拟桌面 32-bit 浮点线性光文档（仅在取色/保存/剪贴板/导入编辑器时从 GPU 回读一次）
+        /// 懒加载全虚拟桌面 32-bit 浮点线性光文档（仅用于 CPU 取色与子区域切割，不创建冗余全屏 GPU 纹理）
         /// </summary>
         public LoadedImageDocument EnsureFullLinearDocument()
         {
@@ -95,8 +95,20 @@ namespace MicroWinUI.Capture
                     LuminanceReference = LuminanceReference.HdrAbsolute80Nits,
                     IsHdr = true
                 },
-                Device);
+                device: null);
             return _lazyFullDocument;
+        }
+
+        /// <summary>
+        /// 在所有屏幕切片与 CPU 线性文档均已就绪后，释放不再需要的全屏 FP16 GPU 纹理以降低显存与内存峰值
+        /// </summary>
+        public void ReleaseFullGpuBitmapIfLinearCached()
+        {
+            if (_lazyFullDocument != null && FullVirtualFp16Bitmap != null)
+            {
+                FullVirtualFp16Bitmap.Dispose();
+                FullVirtualFp16Bitmap = null;
+            }
         }
 
         public void Dispose()

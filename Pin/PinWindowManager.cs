@@ -16,6 +16,7 @@ namespace MicroWinUI.Pin
     public sealed class PinWindowManager : IDisposable
     {
         public event EventHandler<LoadedImageDocument> OpenInEditorRequested;
+        public event EventHandler AllWindowsClosed;
 
         private readonly List<PinWindow> _windows = new List<PinWindow>();
         private readonly Icon _appIcon;
@@ -71,6 +72,10 @@ namespace MicroWinUI.Pin
             {
                 _windows.Remove(win);
                 if (!win.IsDisposed) win.Dispose();
+                if (_windows.Count == 0)
+                {
+                    AllWindowsClosed?.Invoke(this, EventArgs.Empty);
+                }
             };
 
             _windows.Add(win);
@@ -93,6 +98,10 @@ namespace MicroWinUI.Pin
                     }
                 }
                 catch { }
+            }
+            if (snapshot.Count > 0)
+            {
+                AllWindowsClosed?.Invoke(this, EventArgs.Empty);
             }
         }
 

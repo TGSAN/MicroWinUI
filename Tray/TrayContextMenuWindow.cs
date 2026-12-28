@@ -22,6 +22,7 @@ namespace MicroWinUI.Tray
         public event EventHandler SettingsRequested;
         public event EventHandler RestartAsAdminRequested;
         public event EventHandler ExitRequested;
+        public event EventHandler MenuClosed;
 
         private const int WS_EX_TOOLWINDOW = 0x00000080;
         private const int WS_EX_TOPMOST = 0x00000008;
@@ -141,6 +142,7 @@ namespace MicroWinUI.Tray
                 {
                     Hide();
                 }
+                MenuClosed?.Invoke(this, EventArgs.Empty);
             };
 
             Content = _anchorGrid;

@@ -785,6 +785,9 @@ namespace MicroWinUI.Imaging
             _ownsPreviewGpuBitmap = true;
             WorkingGpuBitmap?.Dispose();
             WorkingGpuBitmap = null;
+            WorkingLinearRgba = null;
+            OriginalSdrBaseLinearRgba = null;
+            ExifBytes = null;
         }
     }
 }

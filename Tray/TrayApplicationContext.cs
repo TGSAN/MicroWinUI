@@ -25,13 +25,14 @@ namespace MicroWinUI.Tray
     {
         private readonly NotifyIcon _notifyIcon;
         private readonly Icon _trayIcon;
-        private readonly TrayContextMenuWindow _menuWindow;
         private readonly GlobalHotkeyManager _hotkeyManager;
         private readonly PinWindowManager _pinManager;
         private readonly Timer _screenshotDelayTimer;
         private readonly Timer _deferredActionTimer;
+        private readonly Timer _idleTrimTimer;
         private Action _pendingDeferredAction;
 
+        private TrayContextMenuWindow _menuWindow;
         private IslandWindow _editorWindow;
         private MainPage _editorPage;
         private SettingsWindow _settingsWindow;
@@ -71,13 +72,7 @@ namespace MicroWinUI.Tray
                 }
             };
 
-            _menuWindow = new TrayContextMenuWindow(IsRunningAsAdministrator());
-            _menuWindow.ScreenshotRequested += (s, e) => ScheduleScreenshotStart();
-            _menuWindow.PinRequested += (s, e) => ScheduleDeferredAction(() => { _ = PinFromClipboardSafeAsync(); });
-            _menuWindow.OpenEditorRequested += (s, e) => ScheduleDeferredAction(() => OpenOrActivateEditor(null));
-            _menuWindow.SettingsRequested += (s, e) => ScheduleDeferredAction(OpenOrActivateSettings);
-            _menuWindow.RestartAsAdminRequested += (s, e) => ScheduleDeferredAction(RestartAsAdministrator);
-            _menuWindow.ExitRequested += (s, e) => ScheduleDeferredAction(ExitApplication);
+            _pinManager.AllWindowsClosed += (s, e) => ScheduleIdleMemoryTrim();
 
             _hotkeyManager = new GlobalHotkeyManager();
             _hotkeyManager.ScreenshotHotkeyPressed += (s, e) => ScheduleScreenshotStart();
@@ -101,6 +96,13 @@ namespace MicroWinUI.Tray
                 await StartScreenshotSessionAsync();
             };
 
+            _idleTrimTimer = new Timer { Interval = 1500 };
+            _idleTrimTimer.Tick += (s, e) =>
+            {
+                _idleTrimTimer.Stop();
+                PerformIdleMemoryTrimIfIdle();
+            };
+
             _notifyIcon = new NotifyIcon
             {
                 Icon = _trayIcon,
@@ -114,13 +116,77 @@ namespace MicroWinUI.Tray
             {
                 OpenOrActivateEditor(initialImagePath);
             }
+            else
+            {
+                ScheduleIdleMemoryTrim();
+            }
+        }
+
+        private TrayContextMenuWindow EnsureMenuWindow()
+        {
+            if (_menuWindow != null && !_menuWindow.IsDisposed)
+                return _menuWindow;
+
+            _menuWindow = new TrayContextMenuWindow(IsRunningAsAdministrator());
+            _menuWindow.ScreenshotRequested += (s, e) => ScheduleScreenshotStart();
+            _menuWindow.PinRequested += (s, e) => ScheduleDeferredAction(() => { _ = PinFromClipboardSafeAsync(); });
+            _menuWindow.OpenEditorRequested += (s, e) => ScheduleDeferredAction(() => OpenOrActivateEditor(null));
+            _menuWindow.SettingsRequested += (s, e) => ScheduleDeferredAction(OpenOrActivateSettings);
+            _menuWindow.RestartAsAdminRequested += (s, e) => ScheduleDeferredAction(RestartAsAdministrator);
+            _menuWindow.ExitRequested += (s, e) => ScheduleDeferredAction(ExitApplication);
+            _menuWindow.MenuClosed += (s, e) => ScheduleIdleMemoryTrim();
+            return _menuWindow;
+        }
+
+        private bool IsCompletelyIdle()
+        {
+            return !_isExiting &&
+                   !_screenshotDelayTimer.Enabled &&
+                   !_deferredActionTimer.Enabled &&
+                   (_screenshotSession == null || !_screenshotSession.IsActive) &&
+                   (_editorWindow == null || _editorWindow.IsDisposed) &&
+                   (_settingsWindow == null || _settingsWindow.IsDisposed) &&
+                   (_pinManager == null || _pinManager.ActiveCount == 0) &&
+                   (_menuWindow == null || _menuWindow.IsDisposed || !_menuWindow.Visible);
+        }
+
+        private void ScheduleIdleMemoryTrim()
+        {
+            if (_isExiting) return;
+            _idleTrimTimer.Stop();
+            _idleTrimTimer.Start();
+        }
+
+        private void PerformIdleMemoryTrimIfIdle()
+        {
+            if (!IsCompletelyIdle())
+                return;
+
+            // 纯待机时释放隐藏的托盘右键菜单 XAML Island 窗体（下次右键按需秒建）
+            if (_menuWindow != null && !_menuWindow.IsDisposed && !_menuWindow.Visible)
+            {
+                var menuToDispose = _menuWindow;
+                _menuWindow = null;
+                try
+                {
+                    menuToDispose.Close();
+                    if (!menuToDispose.IsDisposed)
+                    {
+                        menuToDispose.Dispose();
+                    }
+                }
+                catch { }
+            }
+
+            IdleMemoryTrimmer.TrimForIdle();
         }
 
         private void NotifyIcon_MouseUp(object sender, MouseEventArgs e)
         {
             if (e.Button == MouseButtons.Right)
             {
-                _menuWindow.ShowAtCursor(Cursor.Position);
+                _idleTrimTimer.Stop();
+                EnsureMenuWindow().ShowAtCursor(Cursor.Position);
             }
         }
 
@@ -167,7 +233,13 @@ namespace MicroWinUI.Tray
                 _settingsWindow = new SettingsWindow(_hotkeyManager, _trayIcon);
                 _settingsWindow.FormClosed += (s, e) =>
                 {
+                    var closedWin = _settingsWindow;
                     _settingsWindow = null;
+                    if (closedWin != null && !closedWin.IsDisposed)
+                    {
+                        try { closedWin.Dispose(); } catch { }
+                    }
+                    ScheduleIdleMemoryTrim();
                 };
                 _settingsWindow.Show();
                 _settingsWindow.Activate();
@@ -316,6 +388,7 @@ namespace MicroWinUI.Tray
                 _screenshotSession.SessionEnded += (s, e) =>
                 {
                     _screenshotSession = null;
+                    ScheduleIdleMemoryTrim();
                 };
 
                 var excludedHwnds = new List<IntPtr>();
@@ -369,8 +442,15 @@ namespace MicroWinUI.Tray
                 _editorWindow.ShowIcon = true;
                 _editorWindow.FormClosed += (s, e) =>
                 {
+                    var closedWin = _editorWindow;
                     _editorPage = null;
                     _editorWindow = null;
+                    if (closedWin != null && !closedWin.IsDisposed)
+                    {
+                        try { closedWin.Content = null; } catch { }
+                        try { closedWin.Dispose(); } catch { }
+                    }
+                    ScheduleIdleMemoryTrim();
                 };
                 _editorWindow.Show();
                 _editorWindow.Activate();
@@ -398,6 +478,9 @@ namespace MicroWinUI.Tray
 
             _screenshotDelayTimer.Stop();
             _screenshotDelayTimer.Dispose();
+
+            _idleTrimTimer.Stop();
+            _idleTrimTimer.Dispose();
 
             var screenshotSession = _screenshotSession;
             _screenshotSession = null;
