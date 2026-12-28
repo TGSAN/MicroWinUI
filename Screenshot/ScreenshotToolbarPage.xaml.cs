@@ -49,6 +49,7 @@ namespace MicroWinUI.Screenshot
         public event EventHandler DragGripEnded;
         public event EventHandler ContentSizeChanged;
         public event EventHandler TextConfigPanelClosed;
+        public event EventHandler PointerHovered;
 
         private ToolSettingsModel _settings;
         private Func<AnnotationKind, VectorAnnotation> _getSelectedAnnotation;
@@ -674,6 +675,7 @@ namespace MicroWinUI.Screenshot
 
         private void ToolbarRootBorder_KeepArrowCursor(object sender, PointerRoutedEventArgs e)
         {
+            PointerHovered?.Invoke(this, EventArgs.Empty);
             if (!_isDraggingGrip && !_isPointerOverGrip)
             {
                 SetCursor(CoreCursorType.Arrow);

@@ -147,6 +147,7 @@ namespace MicroWinUI.Screenshot
                     _toolbarWindow.PositionNearSelection(_selectionVirtualPx);
                 }
             };
+            _selectionBadgeWindow.PointerHovered += (s, e) => HideColorPickerPopupOnly();
 
             // 创建独立悬浮工具栏（选定选区后弹出）
             _toolbarWindow = new ScreenshotToolbarWindow(_captured.Topology, _toolSettings, GetSelectedAnnotationOfKind)
@@ -154,6 +155,7 @@ namespace MicroWinUI.Screenshot
                 GetAvoidScreenBounds = () => _selectionBadgeWindow?.CurrentScreenBounds
             };
             var tp = _toolbarWindow.ToolbarPage;
+            tp.PointerHovered += (s, e) => HideColorPickerPopupOnly();
             tp.ToolChanged += (s, tool) => SwitchTool(tool);
             tp.ActiveAnnotationStyleEdited += (s, ann) =>
             {
@@ -397,6 +399,66 @@ namespace MicroWinUI.Screenshot
             return true;
         }
 
+        public void HideColorPickerPopupOnly()
+        {
+            if (_colorPickerPopup != null && !_colorPickerPopup.IsDisposed && _colorPickerPopup.Visible)
+            {
+                _colorPickerPopup.Hide();
+            }
+        }
+
+        private bool IsPointOverAnyFloatingUi(System.Drawing.Point screenPt)
+        {
+            if (_toolbarWindow != null && !_toolbarWindow.IsDisposed)
+            {
+                if (_toolbarWindow.ToolbarPage.IsFlyoutOpen) return true;
+                if (_toolbarWindow.Visible && _toolbarWindow.Bounds.Contains(screenPt)) return true;
+            }
+            if (_selectionBadgeWindow != null && !_selectionBadgeWindow.IsDisposed && _selectionBadgeWindow.Visible &&
+                _selectionBadgeWindow.Bounds.Contains(screenPt))
+            {
+                return true;
+            }
+            if (_colorDetailWindow != null && !_colorDetailWindow.IsDisposed && _colorDetailWindow.Visible &&
+                _colorDetailWindow.Bounds.Contains(screenPt))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        public void OnScreenPointerExited(ScreenshotScreenWindow srcWin)
+        {
+            if (_isDisposed || _isEnding || _activeTool != ScreenshotToolMode.ColorPicker)
+                return;
+
+            var screenPt = Cursor.Position;
+            if (IsPointOverAnyFloatingUi(screenPt))
+            {
+                HideColorPickerPopupOnly();
+                return;
+            }
+
+            // 仅当指针离开全部屏幕覆盖窗时才隐藏，跨屏直接划过保持无缝不闪烁
+            bool overAnyScreen = false;
+            for (int i = 0; i < _screenWindows.Count; i++)
+            {
+                var sw = _screenWindows[i];
+                if (sw == null || sw.IsDisposed || !sw.Visible) continue;
+                var m = sw.Monitor;
+                if (screenPt.X >= m.Left && screenPt.X < m.Left + m.Width &&
+                    screenPt.Y >= m.Top && screenPt.Y < m.Top + m.Height)
+                {
+                    overAnyScreen = true;
+                    break;
+                }
+            }
+            if (!overAnyScreen)
+            {
+                HideColorPickerPopupOnly();
+            }
+        }
+
         private void HideColorPickerUi()
         {
             _lastSampledPixel = null;
@@ -520,11 +582,12 @@ namespace MicroWinUI.Screenshot
 
             if (_dragMode == DragMode.None)
             {
-                if ((_toolbarWindow != null && !_toolbarWindow.IsDisposed && _toolbarWindow.Visible &&
-                     _toolbarWindow.Bounds.Contains(screenPt)) ||
-                    (_selectionBadgeWindow != null && !_selectionBadgeWindow.IsDisposed && _selectionBadgeWindow.Visible &&
-                     _selectionBadgeWindow.Bounds.Contains(screenPt)))
+                if (IsPointOverAnyFloatingUi(screenPt))
                 {
+                    if (_activeTool == ScreenshotToolMode.ColorPicker)
+                    {
+                        HideColorPickerPopupOnly();
+                    }
                     return;
                 }
 
@@ -566,7 +629,7 @@ namespace MicroWinUI.Screenshot
                     win.SetCursorType(CoreCursorType.SizeAll);
                     return;
                 }
-                win.SetCursorType(CoreCursorType.Arrow);
+                win.SetCursorType(CoreCursorType.Cross);
                 return;
             }
 

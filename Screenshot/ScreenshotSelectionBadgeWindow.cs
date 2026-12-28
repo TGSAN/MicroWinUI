@@ -21,6 +21,7 @@ namespace MicroWinUI.Screenshot
     {
         public event EventHandler<bool> PreviewSdrLayerChanged;
         public event EventHandler BoundsUpdated;
+        public event EventHandler PointerHovered;
 
         public Rectangle? CurrentScreenBounds => (!IsDisposed && Visible && IsHandleCreated) ? Bounds : (Rectangle?)null;
 
@@ -145,7 +146,11 @@ namespace MicroWinUI.Screenshot
                 }
             };
 
-            var keepArrow = new PointerEventHandler((s, e) => ResetCursorToArrow());
+            var keepArrow = new PointerEventHandler((s, e) =>
+            {
+                PointerHovered?.Invoke(this, EventArgs.Empty);
+                ResetCursorToArrow();
+            });
             _rootBorder.AddHandler(UIElement.PointerEnteredEvent, keepArrow, true);
             _rootBorder.AddHandler(UIElement.PointerMovedEvent, keepArrow, true);
 

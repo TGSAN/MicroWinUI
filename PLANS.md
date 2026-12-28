@@ -399,3 +399,7 @@
       - 在 [MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs) 增加 `_isPageLoaded` 与 `_pendingScreenshotSession` 队列，未 `Loaded` 时暂存会话，待 `MainPage_Loaded` 完成初始化后再安全执行 `ApplyScreenshotSessionCore`（`Unloaded` 时释放未消费资源）；
       - 在 [ScreenshotSessionController.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotSessionController.cs) 新增 `DeferEndSession(Action afterDisposed)`（立即隐藏浮窗并置 `_isEnding = true`，经单次 `Timer(1ms)` 在下一消息循环脱离 XAML `Click` 调用栈后安全 `Dispose()` 并打开编辑器）；
       - 在 [TrayApplicationContext.cs](file:///e:/source/MicroWinUIScreenshots/Tray/TrayApplicationContext.cs) 为 `OpenInEditorRequested` 补全 `try/catch`、资源释放与异常日志弹窗。
+26. **修复截图模式取色器悬停在工具栏/分辨率栏/详情窗上时悬浮放大镜残留不消失**：
+    - 在 [ScreenshotToolbarPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotToolbarPage.xaml.cs) 与 [ScreenshotSelectionBadgeWindow.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotSelectionBadgeWindow.cs) 新增 `PointerHovered` 事件；
+    - 在 [ScreenshotScreenWindow.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotScreenWindow.cs) 的 `RootGrid_PointerExited` 通知控制器 `OnScreenPointerExited`；
+    - 在 [ScreenshotSessionController.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotSessionController.cs) 新增 `HideColorPickerPopupOnly()`（仅隐藏放大镜浮窗，保留固定的颜色详情窗）与 `IsPointOverAnyFloatingUi(...)`；悬停在工具栏/分辨率栏/详情窗或离开全部屏幕时自动隐藏取色放大镜，多屏间直接划过保持无缝零闪烁，移回画布立即恢复显示并继续跟随。

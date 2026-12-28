@@ -911,6 +911,7 @@ namespace MicroWinUI.Screenshot
 
         private void RootGrid_PointerExited(object sender, PointerRoutedEventArgs e)
         {
+            _controller.OnScreenPointerExited(this);
             if (!_isPointerCaptured && !_isRightButtonCaptured)
             {
                 SetCursorType(CoreCursorType.Arrow);
