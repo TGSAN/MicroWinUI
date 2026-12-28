@@ -4425,7 +4425,94 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             }
             Console.WriteLine("  20H. SDR 屏 BGRA8 -> 线性 FP16 (80 nits 白点/零过曝/Alpha=0 兼容) 验证通过。");
 
-            Console.WriteLine("  20A-20H 共享会话、异形双屏切片、切割导出、实机拓扑、共享交互几何、文字增量无残影、防重叠避让与 SDR 80 nits 捕获全部通过。");
+            // 20I. 窗口检测吸附与边缘磁吸（Z-Order 候选、客户区、遮挡过滤、SnapPoint/SnapMoveRect/SnapResizeRect + 实机枚举）
+            var snapTopo = new DisplayMonitorTopology
+            {
+                VirtualLeft = 0,
+                VirtualTop = 0,
+                VirtualWidth = 3840,
+                VirtualHeight = 1080
+            };
+            snapTopo.Monitors.Add(new MonitorSliceInfo
+            {
+                DeviceName = "MON1",
+                IsPrimary = true,
+                Left = 0, Top = 0, Width = 1920, Height = 1080,
+                SliceOffsetX = 0, SliceOffsetY = 0, DpiX = 96
+            });
+            snapTopo.Monitors.Add(new MonitorSliceInfo
+            {
+                DeviceName = "MON2",
+                IsPrimary = false,
+                Left = 1920, Top = 0, Width = 1920, Height = 1080,
+                SliceOffsetX = 1920, SliceOffsetY = 0, DpiX = 96
+            });
+
+            var topWinRect = new Rect(200, 150, 800, 600);
+            var topClientRect = new Rect(200, 190, 800, 560);
+            var occludedRect = new Rect(300, 250, 200, 200); // 完全被 topWinRect 遮挡
+            var backWinRect = new Rect(100, 100, 1200, 800); // 仅部分被遮挡
+            var synthSnap = WindowSnapSnapshot.CreateFromSynthetic(
+                snapTopo,
+                new[] { topWinRect, occludedRect, backWinRect },
+                new Rect?[] { topClientRect, null, null });
+
+            Assert(!synthSnap.Windows[0].IsOccluded, "20I 顶层窗口不应标记为遮挡");
+            Assert(synthSnap.Windows[1].IsOccluded, "20I 被顶层完全覆盖的窗口应标记为遮挡");
+            Assert(!synthSnap.Windows[2].IsOccluded, "20I 仅部分被覆盖的窗口不应标记为遮挡");
+
+            var cands = synthSnap.CollectCandidateRectsAt(new Point(350, 300));
+            Assert(cands.Count == 5, $"20I 同点候选数应为 5（顶层框/顶层客户区/遮挡框/底层框/显示器），实际 {cands.Count}");
+            Assert(cands[0] == topWinRect && cands[1] == topClientRect && cands[2] == occludedRect && cands[3] == backWinRect && cands[4] == snapTopo.Monitors[0].VirtualPixelRect,
+                "20I 候选顺序应严格按 Z-Order: 顶层外框 -> 顶层客户区 -> 下层窗口 -> 当前显示器");
+
+            // 确认被遮挡窗口的边 (x=300) 不产生幽灵磁吸
+            var noGhost = synthSnap.SnapPoint(new Point(304, 500), new Point(50, 50), 8.0, out var noGhostGuides);
+            AssertNear(noGhost.X, 304, 0.01, "20I 被遮挡窗口边不应产生幽灵磁吸");
+            Assert(noGhostGuides == null || noGhostGuides.Count == 0, "20I 被遮挡窗口边不应产生辅助线");
+
+            // SnapPoint 容差内吸附顶层窗口左/下边，容差外不吸附
+            var snappedPt = synthSnap.SnapPoint(new Point(196, 755), new Point(50, 50), 8.0, out var ptGuides);
+            AssertNear(snappedPt.X, 200, 0.01, "20I SnapPoint 应吸附 x=200");
+            AssertNear(snappedPt.Y, 750, 0.01, "20I SnapPoint 应吸附 y=750");
+            Assert(ptGuides != null && ptGuides.Count == 2, "20I SnapPoint 双轴命中应返回 2 条辅助线");
+
+            var unsnappedPt = synthSnap.SnapPoint(new Point(185, 735), new Point(50, 50), 8.0, out var unGuides);
+            AssertNear(unsnappedPt.X, 185, 0.01, "20I 超容差 X 不应吸附");
+            AssertNear(unsnappedPt.Y, 735, 0.01, "20I 超容差 Y 不应吸附");
+            Assert(unGuides == null || unGuides.Count == 0, "20I 超容差不应返回辅助线");
+
+            // SnapMoveRect 保持宽高不变并吸附最近边缘
+            var moved = synthSnap.SnapMoveRect(new Rect(1005, 145, 300, 200), 8.0, out var moveGuides);
+            AssertNear(moved.Left, 1000, 0.01, "20I SnapMoveRect 左边应吸附到 topWinRect 右边 1000");
+            AssertNear(moved.Top, 150, 0.01, "20I SnapMoveRect 顶边应吸附到 topWinRect 顶边 150");
+            AssertNear(moved.Width, 300, 0.01, "20I SnapMoveRect 应保持宽度不变");
+            AssertNear(moved.Height, 200, 0.01, "20I SnapMoveRect 应保持高度不变");
+            Assert(moveGuides != null && moveGuides.Count == 2, "20I SnapMoveRect 双轴命中应返回 2 条辅助线");
+
+            // SnapResizeRect 仅吸附被拖拽的边，固定边不变
+            var origSel = new Rect(400, 300, 300, 200);
+            var resized = synthSnap.SnapResizeRect(origSel, new Point(995, 745), 4 | 8, 8.0, out var resizeGuides);
+            AssertNear(resized.Left, 400, 0.01, "20I SnapResizeRect 固定左边不得变化");
+            AssertNear(resized.Top, 300, 0.01, "20I SnapResizeRect 固定顶边不得变化");
+            AssertNear(resized.Right, 1000, 0.01, "20I SnapResizeRect 拖拽右边应吸附到 1000");
+            AssertNear(resized.Bottom, 750, 0.01, "20I SnapResizeRect 拖拽底边应吸附到 750");
+            Assert(resizeGuides != null && resizeGuides.Count == 2, "20I SnapResizeRect 应返回 2 条辅助线");
+
+            // 实机桌面窗口快照验证（零异常、边界合法）
+            var liveTopo = DisplayMonitorTopology.CaptureCurrent();
+            var liveSnap = WindowSnapSnapshot.CaptureCurrentDesktop(liveTopo);
+            Assert(liveSnap != null && liveSnap.Windows != null, "20I 实机窗口检测快照不应为 null");
+            for (int i = 0; i < liveSnap.Windows.Count; i++)
+            {
+                var r = liveSnap.Windows[i].VirtualPixelRect;
+                Assert(r.Width >= 12 && r.Height >= 12, $"20I 实机窗口尺寸应 >= 12: {r}");
+                Assert(r.Left >= -0.5 && r.Top >= -0.5 && r.Right <= liveTopo.VirtualWidth + 0.5 && r.Bottom <= liveTopo.VirtualHeight + 0.5,
+                    $"20I 实机窗口矩形应裁剪在虚拟桌面内: {r}, virt=({liveTopo.VirtualWidth}x{liveTopo.VirtualHeight})");
+            }
+            Console.WriteLine($"  20I. 窗口检测吸附与边缘磁吸验证通过（实机检测到 {liveSnap.Windows.Count} 个可见窗口）。");
+
+            Console.WriteLine("  20A-20I 共享会话、异形双屏切片、切割导出、实机拓扑、共享交互几何、文字增量无残影、防重叠避让、SDR 80 nits 捕获与窗口检测吸附全部通过。");
         }
 
         #endregion

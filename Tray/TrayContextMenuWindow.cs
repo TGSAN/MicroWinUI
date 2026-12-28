@@ -17,6 +17,7 @@ namespace MicroWinUI.Tray
     {
         public event EventHandler ScreenshotRequested;
         public event EventHandler OpenEditorRequested;
+        public event EventHandler RestartAsAdminRequested;
         public event EventHandler ExitRequested;
 
         private const int WS_EX_TOOLWINDOW = 0x00000080;
@@ -40,7 +41,7 @@ namespace MicroWinUI.Tray
             }
         }
 
-        public TrayContextMenuWindow()
+        public TrayContextMenuWindow(bool isAdministrator = false)
         {
             ManageCoreWindowPosition = false;
             FormBorderStyle = FormBorderStyle.None;
@@ -88,6 +89,17 @@ namespace MicroWinUI.Tray
             _menuFlyout.Items.Add(screenshotItem);
             _menuFlyout.Items.Add(editorItem);
             _menuFlyout.Items.Add(new MenuFlyoutSeparator());
+            if (!isAdministrator)
+            {
+                var restartAdminItem = new MenuFlyoutItem
+                {
+                    Text = "以管理员身份重启",
+                    Icon = new FontIcon { Glyph = "\uEA18" }
+                };
+                restartAdminItem.Click += (s, e) => RestartAsAdminRequested?.Invoke(this, EventArgs.Empty);
+                _menuFlyout.Items.Add(restartAdminItem);
+                _menuFlyout.Items.Add(new MenuFlyoutSeparator());
+            }
             _menuFlyout.Items.Add(exitItem);
             _menuFlyout.Opening += (s, e) =>
             {

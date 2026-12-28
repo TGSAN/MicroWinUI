@@ -29,8 +29,10 @@ namespace MicroWinUI.Screenshot
     {
         public bool HasSelection { get; set; }
         public Rect SelectionVirtualPx { get; set; }
-        public Rect HoverMonitorVirtualPx { get; set; }
-        public bool HasHoverMonitor { get; set; }
+        public bool HasHoverSnapTarget { get; set; }
+        public Rect HoverSnapRectVirtualPx { get; set; }
+        public Rect HoverSnapTargetRectVirtualPx { get; set; }
+        public IReadOnlyList<SnapGuideLine> ActiveSnapGuides { get; set; }
         public bool PreviewSdrLayer { get; set; }
 
         public VectorAnnotation SelectedAnnotation { get; set; }
@@ -178,6 +180,7 @@ namespace MicroWinUI.Screenshot
             _rootGrid.PointerReleased += RootGrid_PointerReleased;
             _rootGrid.PointerCanceled += RootGrid_PointerCanceled;
             _rootGrid.PointerCaptureLost += RootGrid_PointerCaptureLost;
+            _rootGrid.PointerWheelChanged += RootGrid_PointerWheelChanged;
             _rootGrid.RightTapped += (s, e) => e.Handled = true;
             _rootGrid.SizeChanged += (s, e) => _controller.RequestRenderAllScreens();
 
@@ -597,22 +600,109 @@ namespace MicroWinUI.Screenshot
             }
             else
             {
-                // 尚未拉出选区：整屏轻暗罩，鼠标悬停屏幕高亮边框
-                bool isHoveredMon = state.HasHoverMonitor &&
-                                    Math.Abs(state.HoverMonitorVirtualPx.X - offset.X) < 1.0 &&
-                                    Math.Abs(state.HoverMonitorVirtualPx.Y - offset.Y) < 1.0;
-                if (!isHoveredMon)
+                // 尚未拉出选区：按检测到的窗口/客户区/整屏高亮挖空轮廓并显示尺寸角标
+                if (state.HasHoverSnapTarget && state.HoverSnapRectVirtualPx.Width > 0 && state.HoverSnapRectVirtualPx.Height > 0)
                 {
-                    ds.FillRectangle(monRect, dimColor);
+                    var localHover = new Rect(
+                        state.HoverSnapRectVirtualPx.X - offset.X,
+                        state.HoverSnapRectVirtualPx.Y - offset.Y,
+                        state.HoverSnapRectVirtualPx.Width,
+                        state.HoverSnapRectVirtualPx.Height);
+
+                    var clippedHover = IntersectRect(monRect, localHover);
+                    if (clippedHover.Width <= 0 || clippedHover.Height <= 0)
+                    {
+                        ds.FillRectangle(monRect, dimColor);
+                    }
+                    else
+                    {
+                        if (clippedHover.Top > 0)
+                            ds.FillRectangle(new Rect(0, 0, monW, clippedHover.Top), dimColor);
+                        if (clippedHover.Bottom < monH)
+                            ds.FillRectangle(new Rect(0, clippedHover.Bottom, monW, monH - clippedHover.Bottom), dimColor);
+                        if (clippedHover.Left > 0)
+                            ds.FillRectangle(new Rect(0, clippedHover.Top, clippedHover.Left, clippedHover.Height), dimColor);
+                        if (clippedHover.Right < monW)
+                            ds.FillRectangle(new Rect(clippedHover.Right, clippedHover.Top, monW - clippedHover.Right, clippedHover.Height), dimColor);
+
+                        Color accentSrgb = Color.FromArgb(255, 0, 120, 212);
+                        float borderW = (float)Math.Max(1.5, 2.5 * dpiScale);
+                        double halfW = borderW * 0.5;
+                        var drawRect = new Rect(
+                            localHover.X + halfW,
+                            localHover.Y + halfW,
+                            Math.Max(1.0, localHover.Width - borderW),
+                            Math.Max(1.0, localHover.Height - borderW));
+                        using (var borderBrush = isFp16
+                            ? Microsoft.Graphics.Canvas.Brushes.CanvasSolidColorBrush.CreateHdr(ds, ToOverlayVector4(accentSrgb, uiWhiteScale))
+                            : new Microsoft.Graphics.Canvas.Brushes.CanvasSolidColorBrush(ds, accentSrgb))
+                        {
+                            ds.DrawRectangle(drawRect, borderBrush, borderW);
+                        }
+
+                        var badgeSizeRect = (state.HoverSnapTargetRectVirtualPx.Width > 0 && state.HoverSnapTargetRectVirtualPx.Height > 0)
+                            ? state.HoverSnapTargetRectVirtualPx
+                            : state.HoverSnapRectVirtualPx;
+                        bool isTopLeftOwner =
+                            state.HoverSnapRectVirtualPx.Left >= offset.X && state.HoverSnapRectVirtualPx.Left < offset.X + monW &&
+                            state.HoverSnapRectVirtualPx.Top >= offset.Y && state.HoverSnapRectVirtualPx.Top < offset.Y + monH;
+                        if (isTopLeftOwner)
+                        {
+                            DrawHoverSizeBadgeOverlay(ds, badgeSizeRect, localHover, monW, monH, dpiScale, isFp16, uiWhiteScale);
+                        }
+                        else
+                        {
+                            bool topLeftOnAnyScreen =
+                                Math.Abs(clippedHover.Left - localHover.Left) < 1.0 &&
+                                Math.Abs(clippedHover.Top - localHover.Top) < 1.0;
+                            if (topLeftOnAnyScreen)
+                            {
+                                DrawHoverSizeBadgeOverlay(ds, badgeSizeRect, clippedHover, monW, monH, dpiScale, isFp16, uiWhiteScale);
+                            }
+                        }
+                    }
                 }
                 else
                 {
-                    Color accentSrgb = Color.FromArgb(255, 0, 120, 212);
-                    using (var borderBrush = isFp16
-                        ? Microsoft.Graphics.Canvas.Brushes.CanvasSolidColorBrush.CreateHdr(ds, ToOverlayVector4(accentSrgb, uiWhiteScale))
-                        : new Microsoft.Graphics.Canvas.Brushes.CanvasSolidColorBrush(ds, accentSrgb))
+                    ds.FillRectangle(monRect, dimColor);
+                }
+            }
+
+            // 1.5 边缘磁吸对齐辅助线（跨屏无缝平移）
+            if (state.ActiveSnapGuides != null && state.ActiveSnapGuides.Count > 0)
+            {
+                Color guideSrgb = Color.FromArgb(235, 0, 210, 255);
+                float guideW = (float)Math.Max(1.2, 1.5 * dpiScale);
+                using (var guideBrush = isFp16
+                    ? Microsoft.Graphics.Canvas.Brushes.CanvasSolidColorBrush.CreateHdr(ds, ToOverlayVector4(guideSrgb, uiWhiteScale))
+                    : new Microsoft.Graphics.Canvas.Brushes.CanvasSolidColorBrush(ds, guideSrgb))
+                using (var guideDash = new CanvasStrokeStyle { CustomDashStyle = new[] { 5.0f, 3.0f } })
+                {
+                    for (int i = 0; i < state.ActiveSnapGuides.Count; i++)
                     {
-                        ds.DrawRectangle(new Rect(1, 1, monW - 2, monH - 2), borderBrush, strokeW * 1.5f);
+                        var g = state.ActiveSnapGuides[i];
+                        if (g.IsVertical)
+                        {
+                            float x = (float)(g.Position - offset.X);
+                            if (x < -guideW || x > monW + guideW) continue;
+                            float y1 = (float)Math.Max(0, g.Start - offset.Y);
+                            float y2 = (float)Math.Min(monH, g.End - offset.Y);
+                            if (y2 > y1)
+                            {
+                                ds.DrawLine(new Vector2(x, y1), new Vector2(x, y2), guideBrush, guideW, guideDash);
+                            }
+                        }
+                        else
+                        {
+                            float y = (float)(g.Position - offset.Y);
+                            if (y < -guideW || y > monH + guideW) continue;
+                            float x1 = (float)Math.Max(0, g.Start - offset.X);
+                            float x2 = (float)Math.Min(monW, g.End - offset.X);
+                            if (x2 > x1)
+                            {
+                                ds.DrawLine(new Vector2(x1, y), new Vector2(x2, y), guideBrush, guideW, guideDash);
+                            }
+                        }
                     }
                 }
             }
@@ -842,6 +932,47 @@ namespace MicroWinUI.Screenshot
             }
         }
 
+        private static void DrawHoverSizeBadgeOverlay(
+            CanvasDrawingSession ds,
+            Rect virtualRect,
+            Rect localRect,
+            double monW,
+            double monH,
+            double dpiScale,
+            bool isFp16,
+            float uiWhiteScale)
+        {
+            string text = $"{(int)Math.Round(virtualRect.Width)} × {(int)Math.Round(virtualRect.Height)}";
+            float fontSize = (float)Math.Max(11.0, 11.5 * dpiScale);
+            using (var tf = new CanvasTextFormat { FontFamily = "Consolas", FontSize = fontSize })
+            using (var layout = new CanvasTextLayout(ds, text, tf, 220, 40))
+            using (var whiteBrush = isFp16
+                ? Microsoft.Graphics.Canvas.Brushes.CanvasSolidColorBrush.CreateHdr(ds, ToOverlayVector4(Colors.White, uiWhiteScale))
+                : new Microsoft.Graphics.Canvas.Brushes.CanvasSolidColorBrush(ds, Colors.White))
+            {
+                float padX = (float)(7.0 * dpiScale);
+                float padY = (float)(3.0 * dpiScale);
+                float bw = (float)layout.LayoutBoundsIncludingTrailingWhitespace.Width + padX * 2.0f;
+                float bh = (float)Math.Max(18.0 * dpiScale, layout.LayoutBoundsIncludingTrailingWhitespace.Height + padY * 2.0f);
+                float gap = (float)(6.0 * dpiScale);
+
+                double bx = localRect.Left;
+                double by = localRect.Top - bh - gap;
+                if (by < 4.0)
+                {
+                    by = localRect.Top + gap;
+                    bx = localRect.Left + gap;
+                }
+                bx = Math.Max(4.0, Math.Min(monW - bw - 4.0, bx));
+                by = Math.Max(4.0, Math.Min(monH - bh - 4.0, by));
+
+                Color badgeBg = Color.FromArgb(204, 24, 24, 24);
+                float rad = (float)(5.0 * dpiScale);
+                ds.FillRoundedRectangle((float)bx, (float)by, bw, bh, rad, rad, badgeBg);
+                ds.DrawTextLayout(layout, (float)bx + padX, (float)by + padY, whiteBrush);
+            }
+        }
+
         private static void DrawDragBadgeOverlay(
             CanvasDrawingSession ds,
             string badgeText,
@@ -991,6 +1122,13 @@ namespace MicroWinUI.Screenshot
             _isPointerCaptured = false;
             try { _rootGrid.ReleasePointerCapture(e.Pointer); } catch { }
             _controller.OnScreenPointerReleased(this);
+            e.Handled = true;
+        }
+
+        private void RootGrid_PointerWheelChanged(object sender, PointerRoutedEventArgs e)
+        {
+            var pt = e.GetCurrentPoint(_rootGrid);
+            _controller.OnScreenPointerWheel(this, pt.Properties.MouseWheelDelta);
             e.Handled = true;
         }
 

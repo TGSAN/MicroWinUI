@@ -401,6 +401,16 @@ namespace MicroWinUI.Screenshot
             }
         }
 
+        public void ResetForPreSelection()
+        {
+            _hasSelection = false;
+            SetPreviewSdrLayer(false);
+            if (!IsDisposed && Visible)
+            {
+                Hide();
+            }
+        }
+
         public void EnsureTopMostNoActivate()
         {
             if (IsDisposed || !IsHandleCreated || !Visible) return;

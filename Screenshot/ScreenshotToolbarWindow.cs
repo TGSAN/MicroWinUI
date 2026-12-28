@@ -260,6 +260,19 @@ namespace MicroWinUI.Screenshot
             }
         }
 
+        public void ResetForPreSelection()
+        {
+            _isDragging = false;
+            _hasUserMoved = false;
+            _hasSelectionRect = false;
+            _page?.DismissAllOpenFlyouts();
+            _page?.SetActiveToolSilent(ScreenshotToolMode.Select);
+            if (!IsDisposed && Visible)
+            {
+                Hide();
+            }
+        }
+
         public void EnsureTopMostNoActivate()
         {
             if (IsDisposed || !IsHandleCreated) return;

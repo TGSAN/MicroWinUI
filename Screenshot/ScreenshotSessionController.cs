@@ -5,6 +5,7 @@ using MicroWinUI.Rendering;
 using MicroWinUICore;
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Numerics;
 using System.Threading.Tasks;
 using System.Windows.Forms;
@@ -60,8 +61,19 @@ namespace MicroWinUI.Screenshot
         private ScreenshotToolMode _activeTool = ScreenshotToolMode.Select;
         private bool _hasSelection = false;
         private Rect _selectionVirtualPx = new Rect(0, 0, 0, 0);
-        private bool _hasHoverMonitor = false;
-        private Rect _hoverMonitorVirtualPx = new Rect(0, 0, 0, 0);
+        private WindowSnapSnapshot _windowSnapshot;
+        private bool _hasHoverSnapTarget = false;
+        private Rect _hoverSnapRectVirtualPx = new Rect(0, 0, 0, 0);
+        private Rect _hoverSnapDisplayRectVirtualPx = new Rect(0, 0, 0, 0);
+        private bool _isHoverSnapAnimating = false;
+        private long _hoverSnapLastTick = 0;
+        private const double HoverSnapAnimTauSeconds = 0.035;
+        private Rect _lastHoverPrimaryRect = new Rect(0, 0, 0, 0);
+        private int _hoverCandidateIndex = 0;
+        private bool _hasPendingSnapClick = false;
+        private bool _isDraggingNewSelection = false;
+        private Rect _pendingSnapRectVirtualPx = new Rect(0, 0, 0, 0);
+        private List<SnapGuideLine> _activeSnapGuides = null;
 
         private VectorAnnotation _selectedAnnotation = null;
         private VectorAnnotation _hoveredTextAnnotation = null;
@@ -112,12 +124,13 @@ namespace MicroWinUI.Screenshot
             _session.UndoHistory.HistoryChanged += (s, e) => UpdateUndoRedoButtons();
         }
 
-        public async Task StartAsync()
+        public async Task StartAsync(IReadOnlyCollection<IntPtr> excludedHwnds = null)
         {
             if (_isDisposed) return;
 
             _captured = await WgcFullScreenCapturer.CaptureAllMonitorsAsync(_device);
             var topo = _captured.Topology;
+            _windowSnapshot = WindowSnapSnapshot.CaptureCurrentDesktop(topo, excludedHwnds);
 
             // 全部屏幕同时创建全屏切片覆盖窗
             for (int i = 0; i < topo.Monitors.Count; i++)
@@ -224,8 +237,6 @@ namespace MicroWinUI.Screenshot
             var initMon = topo.FindMonitorAtScreenPoint(initCursor.X, initCursor.Y);
             if (initMon != null)
             {
-                _hasHoverMonitor = true;
-                _hoverMonitorVirtualPx = initMon.VirtualPixelRect;
                 for (int i = 0; i < _screenWindows.Count; i++)
                 {
                     if (_screenWindows[i].Monitor.HMonitor == initMon.HMonitor)
@@ -235,6 +246,7 @@ namespace MicroWinUI.Screenshot
                     }
                 }
             }
+            UpdateHoverSnapTarget(GetVirtualCursorPx(), resetIndexIfPrimaryChanged: true, animate: false);
 
             RenderAllScreensNow(syncVBlank: true);
         }
@@ -493,31 +505,84 @@ namespace MicroWinUI.Screenshot
             }
         }
 
+        private void StepHoverSnapAnimation()
+        {
+            if (!_isHoverSnapAnimating)
+                return;
+
+            if (_hasSelection || !_hasHoverSnapTarget)
+            {
+                _isHoverSnapAnimating = false;
+                return;
+            }
+
+            long now = Stopwatch.GetTimestamp();
+            double dt = (now - _hoverSnapLastTick) / (double)Stopwatch.Frequency;
+            _hoverSnapLastTick = now;
+            if (dt < 0.001) dt = 0.001;
+            else if (dt > 0.05) dt = 0.05;
+
+            double alpha = 1.0 - Math.Exp(-dt / HoverSnapAnimTauSeconds);
+            var cur = _hoverSnapDisplayRectVirtualPx;
+            var tgt = _hoverSnapRectVirtualPx;
+
+            double nl = cur.Left + (tgt.Left - cur.Left) * alpha;
+            double nt = cur.Top + (tgt.Top - cur.Top) * alpha;
+            double nr = cur.Right + (tgt.Right - cur.Right) * alpha;
+            double nb = cur.Bottom + (tgt.Bottom - cur.Bottom) * alpha;
+
+            double maxDiff = Math.Max(
+                Math.Max(Math.Abs(tgt.Left - nl), Math.Abs(tgt.Right - nr)),
+                Math.Max(Math.Abs(tgt.Top - nt), Math.Abs(tgt.Bottom - nb)));
+
+            if (maxDiff < 0.5)
+            {
+                _hoverSnapDisplayRectVirtualPx = tgt;
+                _isHoverSnapAnimating = false;
+            }
+            else
+            {
+                _hoverSnapDisplayRectVirtualPx = new Rect(nl, nt, Math.Max(1.0, nr - nl), Math.Max(1.0, nb - nt));
+            }
+            _renderDirty = true;
+        }
+
         private void OnRenderFrame(object sender, object e)
         {
+            StepHoverSnapAnimation();
             if (!_renderDirty)
             {
                 StopRenderHook();
                 return;
             }
-            StopRenderHook();
+            _renderDirty = false;
             if (_hasPendingTextResize && _dragMode == DragMode.ResizingTextFont)
             {
                 ApplyPendingTextResize();
             }
             RenderAllScreensNow(syncVBlank: false);
+            if (!_isHoverSnapAnimating && !_renderDirty)
+            {
+                StopRenderHook();
+            }
         }
 
         private void RenderAllScreensNow(bool syncVBlank)
         {
             if (_isDisposed || _isEnding || _captured == null) return;
 
+            var displayHoverRect = (_hoverSnapDisplayRectVirtualPx.Width > 0 && _hoverSnapDisplayRectVirtualPx.Height > 0)
+                ? _hoverSnapDisplayRectVirtualPx
+                : _hoverSnapRectVirtualPx;
+
             var state = new ScreenshotOverlayRenderState
             {
                 HasSelection = _hasSelection,
                 SelectionVirtualPx = _selectionVirtualPx,
-                HasHoverMonitor = _hasHoverMonitor,
-                HoverMonitorVirtualPx = _hoverMonitorVirtualPx,
+                HasHoverSnapTarget = _hasHoverSnapTarget,
+                HoverSnapRectVirtualPx = displayHoverRect,
+                HoverSnapTargetRectVirtualPx = _hoverSnapRectVirtualPx,
+                ActiveSnapGuides = _activeSnapGuides,
                 PreviewSdrLayer = _previewSdrLayer,
                 SelectedAnnotation = _selectedAnnotation,
                 HoveredTextAnnotation = _hoveredTextAnnotation,
@@ -548,12 +613,167 @@ namespace MicroWinUI.Screenshot
 
         public void OnScreenRightClicked()
         {
+            if (_isDisposed || _isEnding) return;
+
             if (_editingTextAnnotation != null)
             {
                 CommitTextEditingIfActive();
                 return;
             }
+
+            if (_hasSelection)
+            {
+                ResetToPreSelection();
+                return;
+            }
+
             EndSession();
+        }
+
+        private void ResetToPreSelection()
+        {
+            if (_isDisposed || _isEnding || _captured == null) return;
+
+            _dragMode = DragMode.None;
+            _dragTargetVector = null;
+            _dragBadgeText = null;
+            _hasPendingTextResize = false;
+            _cornerArcIndex = -1;
+            _ignoreNextImeLostFocus = false;
+
+            _liveInkPoints.Clear();
+            for (int i = 0; i < _screenWindows.Count; i++)
+            {
+                var sw = _screenWindows[i];
+                sw.ClearLiveInkPreview();
+                sw.LockZOrderBelowPopups = false;
+            }
+
+            _hasSelection = false;
+            _selectionVirtualPx = new Rect(0, 0, 0, 0);
+            _hasPendingSnapClick = false;
+            _isDraggingNewSelection = false;
+            _activeSnapGuides = null;
+            _activeTool = ScreenshotToolMode.Select;
+            _selectedAnnotation = null;
+            _hoveredTextAnnotation = null;
+            _previewSdrLayer = false;
+
+            HideColorPickerUi();
+            _toolbarWindow?.ResetForPreSelection();
+            _selectionBadgeWindow?.ResetForPreSelection();
+
+            _session.ClearAllContent();
+            _session.UndoHistory.Reset(CaptureCurrentSnapshot("截图初始"));
+            UpdateUndoRedoButtons();
+
+            _lastHoverPrimaryRect = new Rect(0, 0, 0, 0);
+            _hoverCandidateIndex = 0;
+            _hasHoverSnapTarget = false;
+            _isHoverSnapAnimating = false;
+            _hoverSnapDisplayRectVirtualPx = new Rect(0, 0, 0, 0);
+            UpdateHoverSnapTarget(GetVirtualCursorPx(), resetIndexIfPrimaryChanged: true, animate: false);
+
+            var curPt = Cursor.Position;
+            var mon = _captured.Topology.FindMonitorAtScreenPoint(curPt.X, curPt.Y);
+            if (mon != null)
+            {
+                for (int i = 0; i < _screenWindows.Count; i++)
+                {
+                    if (_screenWindows[i].Monitor.HMonitor == mon.HMonitor)
+                    {
+                        _screenWindows[i].SetCursorType(CoreCursorType.Cross);
+                        _screenWindows[i].FocusXamlIsland();
+                        break;
+                    }
+                }
+            }
+
+            RequestRenderAllScreens();
+        }
+
+        private void UpdateHoverSnapTarget(Point vPt, bool resetIndexIfPrimaryChanged, bool animate = true)
+        {
+            if (_windowSnapshot == null)
+            {
+                var fallbackMon = _captured?.Topology?.FindMonitorAtVirtualPixel(vPt.X, vPt.Y);
+                if (fallbackMon != null)
+                {
+                    var r = fallbackMon.VirtualPixelRect;
+                    if (!_hasHoverSnapTarget || r != _hoverSnapRectVirtualPx)
+                    {
+                        bool snapImmediate = !animate || !_hasHoverSnapTarget ||
+                                             _hoverSnapDisplayRectVirtualPx.Width <= 0 ||
+                                             _hoverSnapDisplayRectVirtualPx.Height <= 0;
+                        _hasHoverSnapTarget = true;
+                        _hoverSnapRectVirtualPx = r;
+                        if (snapImmediate)
+                        {
+                            _hoverSnapDisplayRectVirtualPx = r;
+                            _isHoverSnapAnimating = false;
+                        }
+                        else if (!_isHoverSnapAnimating)
+                        {
+                            _hoverSnapLastTick = Stopwatch.GetTimestamp();
+                            _isHoverSnapAnimating = true;
+                        }
+                        RequestRenderAllScreens();
+                    }
+                }
+                return;
+            }
+
+            var candidates = _windowSnapshot.CollectCandidateRectsAt(vPt);
+            if (candidates.Count == 0)
+            {
+                if (_hasHoverSnapTarget)
+                {
+                    _hasHoverSnapTarget = false;
+                    _hoverSnapRectVirtualPx = new Rect(0, 0, 0, 0);
+                    _hoverSnapDisplayRectVirtualPx = new Rect(0, 0, 0, 0);
+                    _isHoverSnapAnimating = false;
+                    RequestRenderAllScreens();
+                }
+                return;
+            }
+
+            var primary = candidates[0];
+            if (resetIndexIfPrimaryChanged && primary != _lastHoverPrimaryRect)
+            {
+                _hoverCandidateIndex = 0;
+                _lastHoverPrimaryRect = primary;
+            }
+
+            int idx = ((_hoverCandidateIndex % candidates.Count) + candidates.Count) % candidates.Count;
+            var target = candidates[idx];
+            if (!_hasHoverSnapTarget || target != _hoverSnapRectVirtualPx)
+            {
+                bool snapImmediate = !animate || !_hasHoverSnapTarget ||
+                                     _hoverSnapDisplayRectVirtualPx.Width <= 0 ||
+                                     _hoverSnapDisplayRectVirtualPx.Height <= 0;
+                _hasHoverSnapTarget = true;
+                _hoverSnapRectVirtualPx = target;
+                if (snapImmediate)
+                {
+                    _hoverSnapDisplayRectVirtualPx = target;
+                    _isHoverSnapAnimating = false;
+                }
+                else if (!_isHoverSnapAnimating)
+                {
+                    _hoverSnapLastTick = Stopwatch.GetTimestamp();
+                    _isHoverSnapAnimating = true;
+                }
+                RequestRenderAllScreens();
+            }
+        }
+
+        public void OnScreenPointerWheel(ScreenshotScreenWindow srcWin, int wheelDelta)
+        {
+            if (_isDisposed || _isEnding || _captured == null) return;
+            if (_hasSelection || _dragMode != DragMode.None || _windowSnapshot == null) return;
+
+            _hoverCandidateIndex += wheelDelta > 0 ? -1 : 1;
+            UpdateHoverSnapTarget(GetVirtualCursorPx(), resetIndexIfPrimaryChanged: false, animate: true);
         }
 
         public void OnScreenPointerMoved(ScreenshotScreenWindow srcWin)
@@ -565,17 +785,7 @@ namespace MicroWinUI.Screenshot
 
             if (!_hasSelection && _dragMode == DragMode.None)
             {
-                var mon = _captured.Topology.FindMonitorAtScreenPoint(screenPt.X, screenPt.Y);
-                if (mon != null)
-                {
-                    var mRect = mon.VirtualPixelRect;
-                    if (!_hasHoverMonitor || mRect != _hoverMonitorVirtualPx)
-                    {
-                        _hasHoverMonitor = true;
-                        _hoverMonitorVirtualPx = mRect;
-                        RequestRenderAllScreens();
-                    }
-                }
+                UpdateHoverSnapTarget(vPt, resetIndexIfPrimaryChanged: true, animate: true);
                 srcWin.SetCursorType(CoreCursorType.Cross);
                 return;
             }
@@ -710,13 +920,15 @@ namespace MicroWinUI.Screenshot
             double tol = 8.0 * srcWin.Monitor.DpiScale;
             _dragStartVirtualPx = vPt;
 
-            // 1. 尚未选定选区：开始拉选区
+            // 1. 尚未选定选区：记录待定单击吸附窗口，延迟到拖拽超过阈值后再进入自由拉选区（防单击闪黑）
             if (!_hasSelection)
             {
+                UpdateHoverSnapTarget(vPt, resetIndexIfPrimaryChanged: false);
                 _dragMode = DragMode.SelectingRegion;
-                _selectionVirtualPx = new Rect(vPt.X, vPt.Y, 0, 0);
-                _hasSelection = true;
-                RequestRenderAllScreens();
+                _hasPendingSnapClick = _hasHoverSnapTarget;
+                _pendingSnapRectVirtualPx = _hoverSnapRectVirtualPx;
+                _isDraggingNewSelection = false;
+                _activeSnapGuides = null;
                 return;
             }
 
@@ -754,8 +966,17 @@ namespace MicroWinUI.Screenshot
                     return;
                 }
                 _dragMode = DragMode.SelectingRegion;
-                _selectionVirtualPx = new Rect(vPt.X, vPt.Y, 0, 0);
-                RequestRenderAllScreens();
+                _isDraggingNewSelection = false;
+                _activeSnapGuides = null;
+                if (_windowSnapshot != null && _windowSnapshot.TryHitTest(vPt, 0, out var snapRect, out _))
+                {
+                    _hasPendingSnapClick = true;
+                    _pendingSnapRectVirtualPx = snapRect;
+                }
+                else
+                {
+                    _hasPendingSnapClick = false;
+                }
                 return;
             }
 
@@ -1004,15 +1225,38 @@ namespace MicroWinUI.Screenshot
         private void HandleActiveDragMove(Point vPt, System.Drawing.Point screenPt)
         {
             bool shiftDown = (Control.ModifierKeys & Keys.Shift) == Keys.Shift;
+            bool altDown = (Control.ModifierKeys & Keys.Alt) == Keys.Alt;
 
             switch (_dragMode)
             {
                 case DragMode.SelectingRegion:
                 {
-                    double l = Math.Min(_dragStartVirtualPx.X, vPt.X);
-                    double t = Math.Min(_dragStartVirtualPx.Y, vPt.Y);
-                    double w = Math.Abs(vPt.X - _dragStartVirtualPx.X);
-                    double h = Math.Abs(vPt.Y - _dragStartVirtualPx.Y);
+                    double dpi = _captured.Topology.FindMonitorAtVirtualPixel(vPt.X, vPt.Y)?.DpiScale ?? 1.0;
+                    if (_hasPendingSnapClick && !_isDraggingNewSelection)
+                    {
+                        if (Math.Max(Math.Abs(vPt.X - _dragStartVirtualPx.X), Math.Abs(vPt.Y - _dragStartVirtualPx.Y)) < 4.0 * dpi)
+                        {
+                            return;
+                        }
+                        _isDraggingNewSelection = true;
+                        _hasSelection = true;
+                        _isHoverSnapAnimating = false;
+                    }
+
+                    Point endPt = vPt;
+                    if (!altDown && _windowSnapshot != null)
+                    {
+                        endPt = _windowSnapshot.SnapPoint(vPt, _dragStartVirtualPx, 8.0 * dpi, out _activeSnapGuides);
+                    }
+                    else
+                    {
+                        _activeSnapGuides = null;
+                    }
+
+                    double l = Math.Min(_dragStartVirtualPx.X, endPt.X);
+                    double t = Math.Min(_dragStartVirtualPx.Y, endPt.Y);
+                    double w = Math.Abs(endPt.X - _dragStartVirtualPx.X);
+                    double h = Math.Abs(endPt.Y - _dragStartVirtualPx.Y);
                     _selectionVirtualPx = new Rect(l, t, w, h);
                     if (w >= 2 || h >= 2)
                     {
@@ -1027,6 +1271,7 @@ namespace MicroWinUI.Screenshot
                     double dy = vPt.Y - _dragStartVirtualPx.Y;
                     double nx = Math.Max(0, Math.Min(_captured.PixelWidth - _dragOrigSelection.Width, _dragOrigSelection.X + dx));
                     double ny = Math.Max(0, Math.Min(_captured.PixelHeight - _dragOrigSelection.Height, _dragOrigSelection.Y + dy));
+                    _activeSnapGuides = null;
                     _selectionVirtualPx = new Rect(nx, ny, _dragOrigSelection.Width, _dragOrigSelection.Height);
                     _selectionBadgeWindow?.UpdateSelection(_selectionVirtualPx);
                     _toolbarWindow?.PositionNearSelection(_selectionVirtualPx);
@@ -1035,6 +1280,7 @@ namespace MicroWinUI.Screenshot
                 }
                 case DragMode.ResizingSelection:
                 {
+                    _activeSnapGuides = null;
                     double l = _dragOrigSelection.Left;
                     double t = _dragOrigSelection.Top;
                     double r = _dragOrigSelection.Right;
@@ -1285,20 +1531,37 @@ namespace MicroWinUI.Screenshot
 
             var mode = _dragMode;
             _dragMode = DragMode.None;
+            _activeSnapGuides = null;
 
             switch (mode)
             {
                 case DragMode.SelectingRegion:
                 {
-                    if (_selectionVirtualPx.Width < 5 && _selectionVirtualPx.Height < 5)
+                    if (_hasPendingSnapClick && !_isDraggingNewSelection)
                     {
-                        // 单击直接选中当前显示器整屏
-                        var mon = _captured.Topology.FindMonitorAtScreenPoint(Cursor.Position.X, Cursor.Position.Y);
-                        if (mon != null)
+                        _hasSelection = true;
+                        _selectionVirtualPx = _pendingSnapRectVirtualPx;
+                    }
+                    else if (_selectionVirtualPx.Width < 5 && _selectionVirtualPx.Height < 5)
+                    {
+                        if (_hasPendingSnapClick)
                         {
-                            _selectionVirtualPx = mon.VirtualPixelRect;
+                            _hasSelection = true;
+                            _selectionVirtualPx = _pendingSnapRectVirtualPx;
+                        }
+                        else
+                        {
+                            var mon = _captured.Topology.FindMonitorAtScreenPoint(Cursor.Position.X, Cursor.Position.Y);
+                            if (mon != null)
+                            {
+                                _hasSelection = true;
+                                _selectionVirtualPx = mon.VirtualPixelRect;
+                            }
                         }
                     }
+                    _hasPendingSnapClick = false;
+                    _isDraggingNewSelection = false;
+                    _isHoverSnapAnimating = false;
                     ShowToolbarForSelection();
                     RequestRenderAllScreens();
                     break;
@@ -2079,6 +2342,10 @@ namespace MicroWinUI.Screenshot
             }
 
             _cachedSdrLinearBuffer = null;
+            _windowSnapshot = null;
+            _activeSnapGuides = null;
+            _isHoverSnapAnimating = false;
+            _hoverSnapDisplayRectVirtualPx = new Rect(0, 0, 0, 0);
 
             for (int i = 0; i < _screenWindows.Count; i++)
             {

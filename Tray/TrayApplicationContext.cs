@@ -3,9 +3,13 @@ using MicroWinUI.Screenshot;
 using MicroWinUICore;
 using System;
 using System.Collections.Generic;
+using System.ComponentModel;
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
+using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Threading.Tasks;
 using System.Windows.Forms;
 using Windows.UI.Input.Inking;
@@ -36,9 +40,10 @@ namespace MicroWinUI.Tray
         {
             _trayIcon = CreateModernTrayIcon();
 
-            _menuWindow = new TrayContextMenuWindow();
+            _menuWindow = new TrayContextMenuWindow(IsRunningAsAdministrator());
             _menuWindow.ScreenshotRequested += (s, e) => ScheduleScreenshotStart();
             _menuWindow.OpenEditorRequested += (s, e) => ScheduleDeferredAction(() => OpenOrActivateEditor(null));
+            _menuWindow.RestartAsAdminRequested += (s, e) => ScheduleDeferredAction(RestartAsAdministrator);
             _menuWindow.ExitRequested += (s, e) => ScheduleDeferredAction(ExitApplication);
 
             _deferredActionTimer = new Timer { Interval = 60 };
@@ -96,6 +101,66 @@ namespace MicroWinUI.Tray
             _screenshotDelayTimer.Start();
         }
 
+        public static bool IsRunningAsAdministrator()
+        {
+            try
+            {
+                using (var identity = WindowsIdentity.GetCurrent())
+                {
+                    var principal = new WindowsPrincipal(identity);
+                    return principal.IsInRole(WindowsBuiltInRole.Administrator);
+                }
+            }
+            catch
+            {
+                return false;
+            }
+        }
+
+        private void RestartAsAdministrator()
+        {
+            if (_isExiting || IsRunningAsAdministrator()) return;
+
+            string exePath = null;
+            try
+            {
+                exePath = Process.GetCurrentProcess().MainModule?.FileName;
+            }
+            catch { }
+
+            if (string.IsNullOrEmpty(exePath))
+            {
+                exePath = Application.ExecutablePath;
+            }
+
+            string args = (_editorWindow != null && !_editorWindow.IsDisposed) ? "--editor" : string.Empty;
+            var psi = new ProcessStartInfo
+            {
+                FileName = exePath,
+                Arguments = args,
+                WorkingDirectory = Path.GetDirectoryName(exePath) ?? Environment.CurrentDirectory,
+                UseShellExecute = true,
+                Verb = "runas"
+            };
+
+            try
+            {
+                using (Process.Start(psi)) { }
+                ExitApplication();
+            }
+            catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
+            {
+                // 用户取消 UAC 弹窗：静默保持当前实例运行
+            }
+            catch (Exception ex)
+            {
+                string logPath = Program.LogExceptionOnly("RestartAsAdministrator", ex);
+                string msg = $"以管理员身份重启失败:\n{ex.Message}";
+                if (!string.IsNullOrEmpty(logPath)) msg += $"\n\n详细日志已写入:\n{logPath}";
+                MessageBox.Show(msg, "重启失败", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
         private async Task StartScreenshotSessionAsync()
         {
             if (_isExiting) return;
@@ -135,7 +200,14 @@ namespace MicroWinUI.Tray
                 {
                     _screenshotSession = null;
                 };
-                await _screenshotSession.StartAsync();
+
+                var excludedHwnds = new List<IntPtr>();
+                if (_menuWindow != null && !_menuWindow.IsDisposed && _menuWindow.IsHandleCreated)
+                {
+                    excludedHwnds.Add(_menuWindow.Handle);
+                }
+
+                await _screenshotSession.StartAsync(excludedHwnds);
             }
             catch (Exception ex)
             {

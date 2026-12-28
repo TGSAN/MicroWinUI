@@ -432,6 +432,12 @@ namespace MicroWinUI.Screenshot
             SyncUiForAnnotation(AnnotationKind.Arrow);
         }
 
+        public void SetActiveToolSilent(ScreenshotToolMode tool)
+        {
+            _activeTool = tool;
+            UpdateToggleStates();
+        }
+
         private void UpdateToggleStates()
         {
             if (_isApplyingActiveTool) return;
