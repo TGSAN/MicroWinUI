@@ -2744,6 +2744,40 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             Assert(!outlineEllipse.HitTestPoint(40, 40, 4), "空心椭圆外包矩形左上顶点不应命中");
             Assert(!outlineEllipse.HitTestPoint(100, 80, 4), "空心椭圆中心空白不应命中");
 
+            // 双色填充矩形（红边框 + 蓝填充 + 圆角）与双色填充椭圆（绿边框 + 黄填充）及 Clone 验证
+            var dualRect = new VectorAnnotation
+            {
+                Kind = AnnotationKind.Rectangle,
+                X = 40, Y = 40, Width = 120, Height = 80,
+                StrokeColor = Color.FromArgb(255, 255, 0, 0),
+                FillColor = Color.FromArgb(255, 0, 0, 255),
+                StrokeThickness = 8f,
+                IsFilled = true,
+                CornerRadiusRatio = 0.25f
+            };
+            var dualRectClone = dualRect.Clone();
+            Assert(dualRectClone.FillColor == Color.FromArgb(255, 0, 0, 255), "Clone 应完整保留 FillColor");
+            byte[] dualRectPx = RenderAnnotationsToBgra(W, H, new[] { dualRect });
+            int rCenter = (80 * W + 100) * 4;
+            int rEdge = (40 * W + 100) * 4;
+            Assert(dualRectPx[rCenter + 0] > 240 && dualRectPx[rCenter + 2] < 20, "双色圆角矩形中心应为蓝色填充");
+            Assert(dualRectPx[rEdge + 2] > 240 && dualRectPx[rEdge + 0] < 20, "双色圆角矩形边框应为红色线条");
+
+            var dualEllipse = new VectorAnnotation
+            {
+                Kind = AnnotationKind.Ellipse,
+                X = 40, Y = 40, Width = 120, Height = 80,
+                StrokeColor = Color.FromArgb(255, 0, 200, 0),
+                FillColor = Color.FromArgb(255, 255, 255, 0),
+                StrokeThickness = 8f,
+                IsFilled = true
+            };
+            byte[] dualEllipsePx = RenderAnnotationsToBgra(W, H, new[] { dualEllipse });
+            int eCenter = (80 * W + 100) * 4;
+            int eEdge = (40 * W + 100) * 4;
+            Assert(dualEllipsePx[eCenter + 2] > 240 && dualEllipsePx[eCenter + 1] > 240 && dualEllipsePx[eCenter + 0] < 20, "双色椭圆中心应为黄色填充");
+            Assert(dualEllipsePx[eEdge + 1] > 180 && dualEllipsePx[eEdge + 2] < 20, "双色椭圆边框应为绿色线条");
+
             // 15C. 文字标注（含加粗/斜体/外描边）+ 字号缩放 + Win2D 矢量外描边渲染验证
             var textAnn = new VectorAnnotation
             {

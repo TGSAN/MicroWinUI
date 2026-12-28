@@ -187,12 +187,14 @@ namespace MicroWinUI
 
         // 矩形工具默认参数
         private Color _rectColor = Color.FromArgb(255, 255, 59, 48);
+        private Color _rectFillColor = Color.FromArgb(255, 255, 59, 48);
         private float _rectThickness = 4.0f;
         private bool _rectFilled = false;
         private float _rectCornerRatio = 0.0f;
 
         // 椭圆工具默认参数
         private Color _ellipseColor = Color.FromArgb(255, 255, 59, 48);
+        private Color _ellipseFillColor = Color.FromArgb(255, 255, 59, 48);
         private float _ellipseThickness = 4.0f;
         private bool _ellipseFilled = false;
 
@@ -379,6 +381,23 @@ namespace MicroWinUI
                     });
 
                 BuildColorSwatches(
+                    RectFillColorSwatchesPanel,
+                    () => GetActiveStyledAnnotation(AnnotationKind.Rectangle)?.EffectiveFillColor ?? _rectFillColor,
+                    c =>
+                    {
+                        if (GetActiveStyledAnnotation(AnnotationKind.Rectangle) is VectorAnnotation sel)
+                        {
+                            sel.FillColor = c;
+                            RebuildCompositedDisplayAndRender();
+                            PushUndoSnapshot("修改样式");
+                        }
+                        else
+                        {
+                            _rectFillColor = c;
+                        }
+                    });
+
+                BuildColorSwatches(
                     EllipseColorSwatchesPanel,
                     () => GetActiveStyledAnnotation(AnnotationKind.Ellipse)?.StrokeColor ?? _ellipseColor,
                     c =>
@@ -392,6 +411,23 @@ namespace MicroWinUI
                         else
                         {
                             _ellipseColor = c;
+                        }
+                    });
+
+                BuildColorSwatches(
+                    EllipseFillColorSwatchesPanel,
+                    () => GetActiveStyledAnnotation(AnnotationKind.Ellipse)?.EffectiveFillColor ?? _ellipseFillColor,
+                    c =>
+                    {
+                        if (GetActiveStyledAnnotation(AnnotationKind.Ellipse) is VectorAnnotation sel)
+                        {
+                            sel.FillColor = c;
+                            RebuildCompositedDisplayAndRender();
+                            PushUndoSnapshot("修改样式");
+                        }
+                        else
+                        {
+                            _ellipseFillColor = c;
                         }
                     });
 
@@ -612,23 +648,29 @@ namespace MicroWinUI
             }
         }
 
+        private static void SetColorSwatchesPanelEnabled(StackPanel panel, bool enabled)
+        {
+            if (panel == null) return;
+            if (panel.IsHitTestVisible != enabled)
+                panel.IsHitTestVisible = enabled;
+            double targetOpacity = enabled ? 1.0 : 0.45;
+            if (Math.Abs(panel.Opacity - targetOpacity) > 0.01)
+                panel.Opacity = targetOpacity;
+
+            foreach (var child in panel.Children)
+            {
+                if (child is Control ctrl && ctrl.IsEnabled != enabled)
+                {
+                    ctrl.IsEnabled = enabled;
+                }
+            }
+        }
+
         private void SetTextOutlineControlsEnabled(bool hasOutline)
         {
             if (TextOutlineThicknessSlider.IsEnabled != hasOutline)
                 TextOutlineThicknessSlider.IsEnabled = hasOutline;
-            if (TextOutlineColorSwatchesPanel.IsHitTestVisible != hasOutline)
-                TextOutlineColorSwatchesPanel.IsHitTestVisible = hasOutline;
-            double targetOpacity = hasOutline ? 1.0 : 0.45;
-            if (Math.Abs(TextOutlineColorSwatchesPanel.Opacity - targetOpacity) > 0.01)
-                TextOutlineColorSwatchesPanel.Opacity = targetOpacity;
-
-            foreach (var child in TextOutlineColorSwatchesPanel.Children)
-            {
-                if (child is Control ctrl && ctrl.IsEnabled != hasOutline)
-                {
-                    ctrl.IsEnabled = hasOutline;
-                }
-            }
+            SetColorSwatchesPanelEnabled(TextOutlineColorSwatchesPanel, hasOutline);
         }
 
         private void BuildColorSwatches(StackPanel panel, Func<Color> getter, Action<Color> setter)
@@ -820,6 +862,7 @@ namespace MicroWinUI
                     {
                         var target = GetActiveStyledAnnotation(AnnotationKind.Rectangle);
                         Color color = target?.StrokeColor ?? _rectColor;
+                        Color fillColor = target?.EffectiveFillColor ?? _rectFillColor;
                         float thickness = target?.StrokeThickness ?? _rectThickness;
                         float cornerRatio = target?.CornerRadiusRatio ?? _rectCornerRatio;
                         bool filled = target?.IsFilled ?? _rectFilled;
@@ -831,6 +874,8 @@ namespace MicroWinUI
                         SetSliderValueIfChanged(RectCornerSlider, cornerPercent);
                         SetTextIfChanged(RectCornerValueText, $"{cornerPercent}%");
                         SetCheckBoxIfChanged(RectFilledCheckBox, filled);
+                        SetColorSwatchesPanelEnabled(RectFillColorSwatchesPanel, filled);
+                        RefreshColorSwatchesHighlight(RectFillColorSwatchesPanel, fillColor);
                         break;
                     }
 
@@ -838,6 +883,7 @@ namespace MicroWinUI
                     {
                         var target = GetActiveStyledAnnotation(AnnotationKind.Ellipse);
                         Color color = target?.StrokeColor ?? _ellipseColor;
+                        Color fillColor = target?.EffectiveFillColor ?? _ellipseFillColor;
                         float thickness = target?.StrokeThickness ?? _ellipseThickness;
                         bool filled = target?.IsFilled ?? _ellipseFilled;
 
@@ -845,6 +891,8 @@ namespace MicroWinUI
                         SetSliderValueIfChanged(EllipseThicknessSlider, thickness);
                         SetTextIfChanged(EllipseThicknessValueText, $"{(int)Math.Round(thickness)} px");
                         SetCheckBoxIfChanged(EllipseFilledCheckBox, filled);
+                        SetColorSwatchesPanelEnabled(EllipseFillColorSwatchesPanel, filled);
+                        RefreshColorSwatchesHighlight(EllipseFillColorSwatchesPanel, fillColor);
                         break;
                     }
 
@@ -907,6 +955,7 @@ namespace MicroWinUI
                 {
                     Kind = AnnotationKind.Rectangle,
                     StrokeColor = _rectColor,
+                    FillColor = _rectFillColor,
                     StrokeThickness = _rectThickness,
                     IsFilled = _rectFilled,
                     CornerRadiusRatio = _rectCornerRatio
@@ -915,6 +964,7 @@ namespace MicroWinUI
                 {
                     Kind = AnnotationKind.Ellipse,
                     StrokeColor = _ellipseColor,
+                    FillColor = _ellipseFillColor,
                     StrokeThickness = _ellipseThickness,
                     IsFilled = _ellipseFilled
                 },
@@ -981,6 +1031,7 @@ namespace MicroWinUI
             else if (ReferenceEquals(sender, RectFilledCheckBox))
             {
                 bool filled = RectFilledCheckBox.IsChecked == true;
+                SetColorSwatchesPanelEnabled(RectFillColorSwatchesPanel, filled);
                 if (sel != null)
                 {
                     sel.IsFilled = filled;
@@ -1017,6 +1068,7 @@ namespace MicroWinUI
             else if (ReferenceEquals(sender, EllipseFilledCheckBox))
             {
                 bool filled = EllipseFilledCheckBox.IsChecked == true;
+                SetColorSwatchesPanelEnabled(EllipseFillColorSwatchesPanel, filled);
                 if (sel != null)
                 {
                     sel.IsFilled = filled;

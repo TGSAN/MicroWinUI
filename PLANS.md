@@ -272,3 +272,13 @@
    - 新增 `ResolveSdrReferenceWhiteNits`，统一贯穿预览、取色与导出；保护 SDR 不变模式在无曝光/对比度/饱和度调整时仅需单次 GPU Pass。
    - 「SDR 层」Flyout 新增「SDR 参考白点」原生 `RadioButton` 单选组（实时显示当前系统 SDR 亮度 nits，规避 `AppBarButton.Flyout` 内嵌 `ComboBox` 弹层不可选问题，并在禁用时在标题说明原因）与「保护 SDR 不变（不压暗亮部）」复选框；显示器色彩状态变动时同步联动刷新。
 3. **新增 `11F` 专项测试（[Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs)）**：验证 `160 nits` 系统 SDR 亮度下 `160 nits` 纯白映射为精确 `1.0`、SDR 彩色零变色、GPU vs CPU 误差 `< 0.002`、`203 nits` 标准切换、膝点 `0.95` 滚降以及撤销快照克隆/比对一致性。
+
+## 二十四次增强记录（矢量工具参数面板布局优化与矩形/椭圆独立填充颜色）
+1. **宽度统一修复裁切（[MainPage.xaml](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml)）**：将 `RectToolPanel`、`EllipseToolPanel`、`ArrowToolPanel` 宽度统一扩至 `292`（与 `TextToolPanel` 一致），彻底修复右侧“自定义颜色”按钮显示不全。
+2. **重排面板与独立填充色（[VectorAnnotations.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/VectorAnnotations.cs)、[MainPage.xaml](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml)、[MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)）**：
+   - `VectorAnnotation` 新增 `FillColor` 与 `EffectiveFillColor`（`Clone()` 同步保留）；`DrawRectangleAnnotation` 与 `DrawEllipseAnnotation` 在填充模式下先填充 `EffectiveFillColor` 再绘制 `StrokeColor` 边框线条。
+   - 矩形/椭圆参数顺序调整为：线条粗细 → 线条颜色 →（圆角大小）→ 填充开关 → 填充颜色（未勾选填充时自动禁用并置灰）。
+   - 箭头和线段工具参数顺序调整为：线条粗细 → 颜色 → 箭头样式 → 箭头方向 → 线条和箭头圆角。
+   - 抽取通用 `SetColorSwatchesPanelEnabled` 复用文字描边与图形填充色板启用控制。
+3. **扩充 `15. VectorAnnotationsTests`（[Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs)）**：新增双色填充圆角矩形与双色填充椭圆像素渲染及 `Clone()` 保留 `FillColor` 断言。
+4. **修复参数面板缺少圆角（[MainPage.xaml](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml)）**：为 `VectorToolFlyoutPresenterStyle` 添加 `BasedOn="{StaticResource DefaultFlyoutPresenterStyle}"` 与 `CornerRadius="{ThemeResource OverlayCornerRadius}"`，恢复 SunValley 默认圆角、边框与阴影。

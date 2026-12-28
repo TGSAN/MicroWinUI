@@ -72,6 +72,8 @@ namespace MicroWinUI.Rendering
 
         // 通用描边/填充样式
         public Color StrokeColor { get; set; } = Color.FromArgb(255, 255, 59, 48);
+        public Color? FillColor { get; set; } = null;
+        public Color EffectiveFillColor => FillColor ?? StrokeColor;
         public float StrokeThickness { get; set; } = 4.0f;
         public bool IsFilled { get; set; } = false;
 
@@ -113,6 +115,7 @@ namespace MicroWinUI.Rendering
                 EndX = EndX,
                 EndY = EndY,
                 StrokeColor = StrokeColor,
+                FillColor = FillColor,
                 StrokeThickness = StrokeThickness,
                 IsFilled = IsFilled,
                 CornerRadiusRatio = CornerRadiusRatio,
@@ -922,17 +925,25 @@ namespace MicroWinUI.Rendering
             if (ratio <= 0.001f)
             {
                 if (item.IsFilled)
-                    ds.FillRectangle(rect, item.StrokeColor);
-                else
+                {
+                    ds.FillRectangle(rect, item.EffectiveFillColor);
+                }
+                if (strokeW > 0.05f)
+                {
                     ds.DrawRectangle(rect, item.StrokeColor, strokeW);
+                }
             }
             else
             {
                 float radius = (float)(Math.Min(item.Width, item.Height) * 0.5 * ratio);
                 if (item.IsFilled)
-                    ds.FillRoundedRectangle(rect, radius, radius, item.StrokeColor);
-                else
+                {
+                    ds.FillRoundedRectangle(rect, radius, radius, item.EffectiveFillColor);
+                }
+                if (strokeW > 0.05f)
+                {
                     ds.DrawRoundedRectangle(rect, radius, radius, item.StrokeColor, strokeW);
+                }
             }
         }
 
@@ -946,9 +957,13 @@ namespace MicroWinUI.Rendering
             float rx = (float)(item.Width * 0.5);
             float ry = (float)(item.Height * 0.5);
             if (item.IsFilled)
-                ds.FillEllipse(cx, cy, rx, ry, item.StrokeColor);
-            else
+            {
+                ds.FillEllipse(cx, cy, rx, ry, item.EffectiveFillColor);
+            }
+            if (strokeW > 0.05f)
+            {
                 ds.DrawEllipse(cx, cy, rx, ry, item.StrokeColor, strokeW);
+            }
         }
 
         private static void DrawTextAnnotation(CanvasDrawingSession ds, VectorAnnotation item)
