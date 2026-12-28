@@ -1,0 +1,288 @@
+using Microsoft.Graphics.Canvas;
+using MicroWinUI.Capture;
+using MicroWinUI.Imaging;
+using MicroWinUI.Rendering;
+using MicroWinUICore;
+using System;
+using System.Drawing;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+using Windows.UI;
+using Windows.UI.Xaml;
+using Windows.UI.Xaml.Controls;
+using Windows.UI.Xaml.Media;
+
+namespace MicroWinUI.Screenshot
+{
+    /// <summary>
+    /// 跨屏取色悬浮预览窗口（复用 ColorPickerOverlay 与共享 ColorPickerFlyoutPresenterStyle，
+    /// TopMost + 无焦点 + 鼠标穿透，支持多屏无缝跟随与自适应尺寸）
+    /// </summary>
+    public sealed class ScreenshotColorPickerPopupWindow : IslandWindow
+    {
+        private const int WS_EX_TOPMOST = 0x00000008;
+        private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_TRANSPARENT = 0x00000020;
+        private const int WS_EX_NOACTIVATE = 0x08000000;
+        private const int DWMWCP_ROUND = 2;
+
+        [DllImport("user32.dll")]
+        private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        private readonly ColorPickerOverlay _overlay;
+        private readonly FlyoutPresenter _presenter;
+        private readonly Grid _rootGrid;
+        private readonly DisplayMonitorTopology _topology;
+
+        private bool _hasLastCursorPos;
+        private Point _lastScreenCursorPos;
+        private bool _isAdjustingSize;
+
+        protected override bool ShowWithoutActivation => true;
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                var cp = base.CreateParams;
+                cp.ExStyle |= WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+                return cp;
+            }
+        }
+
+        public ScreenshotColorPickerPopupWindow(CanvasDevice device, DisplayMonitorTopology topology)
+        {
+            _topology = topology;
+            ManageCoreWindowPosition = false;
+            FormBorderStyle = FormBorderStyle.None;
+            TopMost = true;
+            ShowInTaskbar = false;
+            ShowIcon = false;
+            StartPosition = FormStartPosition.Manual;
+            MinimizeBox = false;
+            MaximizeBox = false;
+            AutoScaleMode = AutoScaleMode.None;
+            Backdrop = SystemBackdrop.None;
+
+            _overlay = new ColorPickerOverlay();
+            _overlay.Initialize(device);
+
+            _presenter = new FlyoutPresenter
+            {
+                Content = _overlay,
+                HorizontalAlignment = Windows.UI.Xaml.HorizontalAlignment.Left,
+                VerticalAlignment = Windows.UI.Xaml.VerticalAlignment.Top,
+                IsHitTestVisible = false
+            };
+
+            if (Windows.UI.Xaml.Application.Current?.Resources != null &&
+                Windows.UI.Xaml.Application.Current.Resources.TryGetValue("ColorPickerFlyoutPresenterStyle", out object styleObj) &&
+                styleObj is Style style)
+            {
+                _presenter.Style = style;
+            }
+            else
+            {
+                _presenter.Padding = new Thickness(10);
+                _presenter.MinWidth = 0;
+                _presenter.MinHeight = 0;
+                _presenter.CornerRadius = new CornerRadius(8);
+                ScrollViewer.SetHorizontalScrollBarVisibility(_presenter, ScrollBarVisibility.Disabled);
+                ScrollViewer.SetVerticalScrollBarVisibility(_presenter, ScrollBarVisibility.Disabled);
+            }
+
+            _presenter.SizeChanged += (s, e) =>
+            {
+                if (_hasLastCursorPos)
+                {
+                    ApplyBoundsForCursor(_lastScreenCursorPos, showWindow: false);
+                }
+            };
+
+            _rootGrid = new Grid
+            {
+                Background = new SolidColorBrush(Colors.Transparent),
+                IsHitTestVisible = false
+            };
+            _rootGrid.Children.Add(_presenter);
+
+            Content = _rootGrid;
+            ClientSize = new Size(248, 366);
+        }
+
+        protected override void OnHandleCreated(EventArgs e)
+        {
+            base.OnHandleCreated(e);
+            try
+            {
+                int pref = DWMWCP_ROUND;
+                var handle = GCHandle.Alloc(pref, GCHandleType.Pinned);
+                try
+                {
+                    Win32API.DwmSetWindowAttribute(
+                        Handle,
+                        (uint)Win32API.DWMWINDOWATTRIBUTE.DWMWA_WINDOW_CORNER_PREFERENCE,
+                        handle.AddrOfPinnedObject(),
+                        sizeof(int));
+                }
+                finally
+                {
+                    handle.Free();
+                }
+            }
+            catch { }
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            if (_hasLastCursorPos)
+            {
+                ApplyBoundsForCursor(_lastScreenCursorPos, showWindow: false);
+            }
+        }
+
+        private double ResolveScale(MonitorSliceInfo fallbackMonitor)
+        {
+            try
+            {
+                var xr = _presenter.XamlRoot ?? _rootGrid.XamlRoot;
+                if (xr != null && xr.RasterizationScale > 0.1)
+                    return xr.RasterizationScale;
+            }
+            catch { }
+
+            if (IsHandleCreated)
+            {
+                try
+                {
+                    uint winDpi = GetDpiForWindow(Handle);
+                    if (winDpi > 0)
+                        return winDpi / 96.0;
+                }
+                catch { }
+            }
+
+            return fallbackMonitor?.DpiScale > 0.1 ? fallbackMonitor.DpiScale : 1.0;
+        }
+
+        private Windows.Foundation.Size MeasureDesiredLogicalSize()
+        {
+            double w = _presenter.ActualWidth;
+            double h = _presenter.ActualHeight;
+            if (w <= 10 || h <= 10)
+            {
+                _presenter.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                w = _presenter.DesiredSize.Width;
+                h = _presenter.DesiredSize.Height;
+            }
+            if (w <= 10) w = 248;
+            if (h <= 10) h = 366;
+            return new Windows.Foundation.Size(w, h);
+        }
+
+        private void ApplyBoundsForCursor(Point screenCursorPos, bool showWindow, bool ensureTopMost = false)
+        {
+            if (_isAdjustingSize || IsDisposed || !IsHandleCreated)
+                return;
+
+            _isAdjustingSize = true;
+            try
+            {
+                var mon = _topology?.FindMonitorAtScreenPoint(screenCursorPos.X, screenCursorPos.Y);
+                double scale = ResolveScale(mon);
+                var desired = MeasureDesiredLogicalSize();
+                int w = Math.Max(100, (int)Math.Ceiling(desired.Width * scale));
+                int h = Math.Max(100, (int)Math.Ceiling(desired.Height * scale));
+                int offset = (int)Math.Round(22 * scale);
+
+                int x = screenCursorPos.X + offset;
+                int y = screenCursorPos.Y + offset;
+                if (mon != null)
+                {
+                    if (x + w + 8 > mon.Left + mon.Width) x = screenCursorPos.X - w - offset;
+                    if (y + h + 8 > mon.Top + mon.Height) y = screenCursorPos.Y - h - offset;
+                    x = Math.Max(mon.Left + 6, Math.Min(x, mon.Left + mon.Width - w - 6));
+                    y = Math.Max(mon.Top + 6, Math.Min(y, mon.Top + mon.Height - h - 6));
+                }
+
+                if (!showWindow && !ensureTopMost &&
+                    Bounds.X == x && Bounds.Y == y && Bounds.Width == w && Bounds.Height == h)
+                {
+                    return;
+                }
+
+                if (ensureTopMost)
+                {
+                    uint flags = Win32API.SWP_NOACTIVATE;
+                    if (showWindow) flags |= Win32API.SWP_SHOWWINDOW;
+                    Win32API.SetWindowPos(Handle, Win32API.HWND_TOPMOST, x, y, w, h, flags);
+                }
+                else
+                {
+                    uint flags = Win32API.SWP_NOZORDER | Win32API.SWP_NOACTIVATE;
+                    if (showWindow) flags |= Win32API.SWP_SHOWWINDOW;
+                    Win32API.SetWindowPos(Handle, IntPtr.Zero, x, y, w, h, flags);
+                }
+            }
+            finally
+            {
+                _isAdjustingSize = false;
+            }
+        }
+
+        public void UpdateSampleAndPosition(
+            Point screenCursorPos,
+            SampledPixelInfo sample,
+            float[] linearGrid,
+            ImageColorInfo colorInfo,
+            DisplayColorState displayState,
+            ColorValueFormat formatMode,
+            SdrColorPeakMode peakMode,
+            bool previewSdrLayer = false)
+        {
+            _lastScreenCursorPos = screenCursorPos;
+            _hasLastCursorPos = true;
+
+            _overlay.UpdateSample(sample, linearGrid, colorInfo, displayState, formatMode, peakMode, previewSdrLayer: previewSdrLayer);
+
+            bool wasVisible = Visible;
+            if (!wasVisible)
+            {
+                Show();
+            }
+
+            ApplyBoundsForCursor(screenCursorPos, showWindow: !wasVisible, ensureTopMost: !wasVisible);
+        }
+
+        public void EnsureTopMostNoActivate()
+        {
+            if (IsDisposed || !IsHandleCreated || !Visible) return;
+            Win32API.SetWindowPos(
+                Handle,
+                Win32API.HWND_TOPMOST,
+                0, 0, 0, 0,
+                Win32API.SWP_NOMOVE | Win32API.SWP_NOSIZE | Win32API.SWP_NOACTIVATE | Win32API.SWP_SHOWWINDOW);
+        }
+
+        public void UpdateFormatOnly(ColorValueFormat formatMode)
+        {
+            _overlay?.UpdateFormatOnly(formatMode);
+        }
+
+        public void UpdatePeakModeSample(SampledPixelInfo sample, SdrColorPeakMode peakMode)
+        {
+            _overlay?.UpdatePeakModeSample(sample, peakMode);
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _overlay?.DisposeResources();
+                Content = null;
+            }
+            base.Dispose(disposing);
+        }
+    }
+}

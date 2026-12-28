@@ -1,0 +1,2020 @@
+using Microsoft.Graphics.Canvas;
+using MicroWinUI.Capture;
+using MicroWinUI.Imaging;
+using MicroWinUI.Rendering;
+using MicroWinUICore;
+using System;
+using System.Collections.Generic;
+using System.Numerics;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Windows.Foundation;
+using Windows.System;
+using Windows.UI.Core;
+using Windows.UI.Input.Inking;
+using Windows.UI.Xaml;
+using Windows.UI.Xaml.Media;
+
+namespace MicroWinUI.Screenshot
+{
+    /// <summary>
+    /// 真无缝跨屏截图与编辑会话控制器：
+    /// 单张全屏 FP16 WGC 大图 -> 每屏独立 HDR/SDR 切片窗口 -> 全局统一物理像素坐标系编辑（选区/笔迹/荧光笔/矢量/WYSIWYG文字/取色/撤销）
+    /// </summary>
+    public sealed class ScreenshotSessionController : IDisposable
+    {
+        public event EventHandler SessionEnded;
+        public event EventHandler<(LoadedImageDocument Doc, List<InkStroke> Strokes, List<long> ZOrders, List<VectorAnnotation> Annotations)> OpenInEditorRequested;
+
+        private enum DragMode
+        {
+            None,
+            SelectingRegion,
+            MovingSelection,
+            ResizingSelection,
+            CreatingVector,
+            MovingVector,
+            ResizingVector,
+            AdjustingRectCorner,
+            AdjustingArrowPoint,
+            ResizingTextFont,
+            DrawingLiveInk,
+            Erasing
+        }
+
+        private readonly CanvasDevice _device;
+        private readonly ToolSettingsModel _toolSettings = new ToolSettingsModel();
+        private readonly EditorDocumentSession _session = new EditorDocumentSession(50);
+        private readonly List<ScreenshotScreenWindow> _screenWindows = new List<ScreenshotScreenWindow>();
+        private readonly ShortcutKeyDeduplicator _shortcutDedup = new ShortcutKeyDeduplicator();
+
+        private CapturedVirtualDesktop _captured;
+        private ScreenshotToolbarWindow _toolbarWindow;
+        private ScreenshotSelectionBadgeWindow _selectionBadgeWindow;
+        private ScreenshotColorPickerPopupWindow _colorPickerPopup;
+        private ColorDetailWindow _colorDetailWindow;
+        private ScreenshotKeyFilter _keyFilter;
+        private bool _previewSdrLayer = false;
+        private float[] _cachedSdrLinearBuffer = null;
+
+        private ScreenshotToolMode _activeTool = ScreenshotToolMode.Select;
+        private bool _hasSelection = false;
+        private Rect _selectionVirtualPx = new Rect(0, 0, 0, 0);
+        private bool _hasHoverMonitor = false;
+        private Rect _hoverMonitorVirtualPx = new Rect(0, 0, 0, 0);
+
+        private VectorAnnotation _selectedAnnotation = null;
+        private VectorAnnotation _hoveredTextAnnotation = null;
+        private VectorAnnotation _editingTextAnnotation = null;
+        private ScreenshotScreenWindow _activeImeWindow = null;
+        private bool _ignoreNextImeLostFocus = false;
+        private bool _isImeFocused = false;
+        private int _textSelStart = 0;
+        private int _textSelLength = 0;
+        private bool _textCaretVisible = true;
+        private DispatcherTimer _caretTimer;
+
+        private DragMode _dragMode = DragMode.None;
+        private Point _dragStartVirtualPx;
+        private Rect _dragOrigSelection;
+        private int _selectionHandleMask = 0; // bit0=L, bit1=T, bit2=R, bit3=B
+        private VectorAnnotation _dragTargetVector = null;
+        private double _dragOrigX, _dragOrigY, _dragOrigW, _dragOrigH;
+        private double _dragOrigStartX, _dragOrigStartY, _dragOrigEndX, _dragOrigEndY, _dragOrigMidX, _dragOrigMidY;
+        private bool _dragOrigHasCustomMid;
+        private float _dragOrigFontSize;
+        private float _dragOrigCornerRatio;
+        private double _dragResizePointerOffsetX, _dragResizePointerOffsetY;
+        private bool _hasPendingTextResize = false;
+        private Point _pendingTextResizeVirtualPx;
+        private string _dragBadgeText = null;
+        private Point _dragBadgeVirtualPx;
+        private int _cornerArcIndex = -1; // 0=TL, 1=TR, 2=BR, 3=BL
+        private int _vectorHandleIndex = 0; // 0..7 for box, 0/1/2 for arrow start/mid/end
+
+        private readonly List<InkPoint> _liveInkPoints = new List<InkPoint>();
+        private InkDrawingAttributes _liveInkAttrs = null;
+        private Point _lastEraseVirtualPx;
+        private bool _eraserDidModify = false;
+
+        private SampledPixelInfo _lastSampledPixel = null;
+        private bool _isRenderHooked = false;
+        private bool _renderDirty = false;
+        private bool _isEnding = false;
+        private bool _isSavingDialogOpen = false;
+        private bool _isDisposed = false;
+
+        public bool IsActive => !_isDisposed && !_isEnding && _captured != null;
+
+        public ScreenshotSessionController(CanvasDevice sharedDevice = null)
+        {
+            _device = sharedDevice ?? CanvasDevice.GetSharedDevice();
+            _session.UndoHistory.HistoryChanged += (s, e) => UpdateUndoRedoButtons();
+        }
+
+        public async Task StartAsync()
+        {
+            if (_isDisposed) return;
+
+            _captured = await WgcFullScreenCapturer.CaptureAllMonitorsAsync(_device);
+            var topo = _captured.Topology;
+
+            // 全部屏幕同时创建全屏切片覆盖窗
+            for (int i = 0; i < topo.Monitors.Count; i++)
+            {
+                var mon = topo.Monitors[i];
+                var slice = _captured.CreateMonitorSliceBitmap(mon);
+                var win = new ScreenshotScreenWindow(this, mon, slice, _device);
+                _screenWindows.Add(win);
+            }
+
+            // 创建选区左上角放大版分辨率与 HDR/SDR 层预览切换栏
+            _selectionBadgeWindow = new ScreenshotSelectionBadgeWindow(_captured.Topology);
+            _selectionBadgeWindow.PreviewSdrLayerChanged += (s, previewSdr) =>
+            {
+                _previewSdrLayer = previewSdr;
+                if (_activeTool == ScreenshotToolMode.ColorPicker &&
+                    _colorPickerPopup != null && !_colorPickerPopup.IsDisposed && _colorPickerPopup.Visible)
+                {
+                    UpdateColorPickerAt(GetVirtualCursorPx(), Cursor.Position);
+                }
+                RequestRenderAllScreens();
+            };
+            _selectionBadgeWindow.BoundsUpdated += (s, e) =>
+            {
+                if (_hasSelection && _toolbarWindow != null && !_toolbarWindow.IsDisposed && _toolbarWindow.Visible)
+                {
+                    _toolbarWindow.PositionNearSelection(_selectionVirtualPx);
+                }
+            };
+
+            // 创建独立悬浮工具栏（选定选区后弹出）
+            _toolbarWindow = new ScreenshotToolbarWindow(_captured.Topology, _toolSettings, GetSelectedAnnotationOfKind)
+            {
+                GetAvoidScreenBounds = () => _selectionBadgeWindow?.CurrentScreenBounds
+            };
+            var tp = _toolbarWindow.ToolbarPage;
+            tp.ToolChanged += (s, tool) => SwitchTool(tool);
+            tp.ActiveAnnotationStyleEdited += (s, ann) =>
+            {
+                if (ann.Kind == AnnotationKind.Text)
+                {
+                    var sz = VectorAnnotationRenderer.MeasureTextSize(_device, ann, (float)Math.Max(120, _captured.PixelWidth - ann.X));
+                    ann.Width = sz.Width;
+                    ann.Height = sz.Height;
+                }
+                RequestRenderAllScreens();
+            };
+            tp.EraseAllRequested += (s, e) =>
+            {
+                CommitTextEditingIfActive();
+                if (_session.DryStrokeContainer.GetStrokes().Count > 0 || _session.VectorAnnotations.Count > 0)
+                {
+                    _session.ClearAllContent();
+                    _selectedAnnotation = null;
+                    _hoveredTextAnnotation = null;
+                    PushSnapshot("清除全部");
+                    RequestRenderAllScreens();
+                }
+            };
+            tp.UndoRequested += (s, e) => PerformUndo();
+            tp.RedoRequested += (s, e) => PerformRedo();
+            tp.OpenInEditorRequested += (s, e) => CompleteOpenInEditor();
+            tp.SaveRequested += async (s, e) => await CompleteSaveAsync();
+            tp.CancelRequested += (s, e) => EndSession();
+            tp.CompleteRequested += (s, e) => CompleteCopyToClipboard();
+            tp.TextConfigPanelClosed += (s, e) =>
+            {
+                if (_editingTextAnnotation != null)
+                {
+                    _activeImeWindow?.FocusImeIfVisible();
+                }
+            };
+
+            // 初始快照
+            _session.ResetForDocument(
+                null,
+                _captured.PixelWidth,
+                _captured.PixelHeight,
+                "截图初始");
+            _session.UndoHistory.Reset(CaptureCurrentSnapshot("截图初始"));
+
+            // 显示所有屏幕覆盖窗
+            for (int i = 0; i < _screenWindows.Count; i++)
+            {
+                _screenWindows[i].ShowFullScreen();
+            }
+
+            _caretTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(530) };
+            _caretTimer.Tick += (s, e) =>
+            {
+                if (_editingTextAnnotation != null)
+                {
+                    _textCaretVisible = !_textCaretVisible;
+                    RequestRenderAllScreens();
+                }
+            };
+
+            _keyFilter = new ScreenshotKeyFilter(this);
+            System.Windows.Forms.Application.AddMessageFilter(_keyFilter);
+
+            var initCursor = Cursor.Position;
+            var initMon = topo.FindMonitorAtScreenPoint(initCursor.X, initCursor.Y);
+            if (initMon != null)
+            {
+                _hasHoverMonitor = true;
+                _hoverMonitorVirtualPx = initMon.VirtualPixelRect;
+                for (int i = 0; i < _screenWindows.Count; i++)
+                {
+                    if (_screenWindows[i].Monitor.HMonitor == initMon.HMonitor)
+                    {
+                        _screenWindows[i].FocusXamlIsland();
+                        break;
+                    }
+                }
+            }
+
+            RenderAllScreensNow(syncVBlank: true);
+        }
+
+        private EditorStateSnapshot CaptureCurrentSnapshot(string actionName)
+        {
+            return new EditorStateSnapshot(
+                pixels: null,
+                inkLogicalWidth: _captured.PixelWidth,
+                inkLogicalHeight: _captured.PixelHeight,
+                strokes: _session.DryStrokeContainer.GetStrokes(),
+                annotations: _session.VectorAnnotations,
+                sdrLayerSettings: null,
+                actionName: actionName,
+                strokeZOrders: _session.DryStrokeZOrders);
+        }
+
+        private void PushSnapshot(string actionName)
+        {
+            if (_captured == null) return;
+            _session.SyncDryStrokeZOrdersLength();
+            _session.UndoHistory.Push(CaptureCurrentSnapshot(actionName));
+        }
+
+        private void UpdateUndoRedoButtons()
+        {
+            _toolbarWindow?.ToolbarPage?.UpdateUndoRedoStates(_session.UndoHistory.CanUndo, _session.UndoHistory.CanRedo);
+        }
+
+        private VectorAnnotation GetSelectedAnnotationOfKind(AnnotationKind kind)
+        {
+            if (kind == AnnotationKind.Text && _editingTextAnnotation != null)
+                return _editingTextAnnotation;
+            if (_selectedAnnotation != null && _selectedAnnotation.Kind == kind)
+                return _selectedAnnotation;
+            return null;
+        }
+
+        public bool ShouldIgnoreImeLostFocus()
+        {
+            if (_isEnding || _isSavingDialogOpen || _dragMode == DragMode.ResizingTextFont ||
+                _dragMode == DragMode.MovingVector || _ignoreNextImeLostFocus) return true;
+            if (_toolbarWindow != null && !_toolbarWindow.IsDisposed)
+            {
+                if (_toolbarWindow.ToolbarPage.IsFlyoutOpen) return true;
+                if (_toolbarWindow.Bounds.Contains(Cursor.Position)) return true;
+            }
+            if (_selectionBadgeWindow != null && !_selectionBadgeWindow.IsDisposed && _selectionBadgeWindow.Visible &&
+                _selectionBadgeWindow.Bounds.Contains(Cursor.Position))
+            {
+                return true;
+            }
+            return false;
+        }
+
+        private void SwitchTool(ScreenshotToolMode newTool)
+        {
+            if (_activeTool == ScreenshotToolMode.Text && newTool != ScreenshotToolMode.Text)
+            {
+                CommitTextEditingIfActive();
+            }
+
+            if (newTool != ScreenshotToolMode.ColorPicker)
+            {
+                HideColorPickerUi();
+            }
+
+            _activeTool = newTool;
+            _dragMode = DragMode.None;
+
+            if (newTool != ScreenshotToolMode.Select &&
+                newTool != ScreenshotToolMode.Rectangle &&
+                newTool != ScreenshotToolMode.Ellipse &&
+                newTool != ScreenshotToolMode.Arrow &&
+                newTool != ScreenshotToolMode.Text)
+            {
+                _selectedAnnotation = null;
+            }
+            if (newTool != ScreenshotToolMode.Text)
+            {
+                _hoveredTextAnnotation = null;
+            }
+
+            RequestRenderAllScreens();
+            EnsureFloatingWindowsOnTop();
+        }
+
+        public void EnsureFloatingWindowsOnTop()
+        {
+            if (_isSavingDialogOpen || _isEnding || _isDisposed) return;
+
+            // 固定从最顶层到最底层顺序：放大镜 > 颜色详情窗 > 工具栏 > 分辨率栏
+            var handles = new List<IntPtr>(4);
+            if (_colorPickerPopup != null && !_colorPickerPopup.IsDisposed && _colorPickerPopup.Visible && _colorPickerPopup.IsHandleCreated)
+                handles.Add(_colorPickerPopup.Handle);
+            if (_colorDetailWindow != null && !_colorDetailWindow.IsDisposed && _colorDetailWindow.Visible && _colorDetailWindow.IsHandleCreated)
+                handles.Add(_colorDetailWindow.Handle);
+            if (_toolbarWindow != null && !_toolbarWindow.IsDisposed && _toolbarWindow.Visible && _toolbarWindow.IsHandleCreated)
+                handles.Add(_toolbarWindow.Handle);
+            if (_selectionBadgeWindow != null && !_selectionBadgeWindow.IsDisposed && _selectionBadgeWindow.Visible && _selectionBadgeWindow.IsHandleCreated)
+                handles.Add(_selectionBadgeWindow.Handle);
+
+            if (handles.Count == 0) return;
+
+            if (IsFloatingZOrderValid(handles))
+                return;
+
+            const uint swpFlags = Win32API.SWP_NOMOVE | Win32API.SWP_NOSIZE | Win32API.SWP_NOACTIVATE;
+            IntPtr hdwp = Win32API.BeginDeferWindowPos(handles.Count);
+            if (hdwp != IntPtr.Zero)
+            {
+                for (int i = 0; i < handles.Count; i++)
+                {
+                    IntPtr insertAfter = i == 0 ? Win32API.HWND_TOPMOST : handles[i - 1];
+                    hdwp = Win32API.DeferWindowPos(hdwp, handles[i], insertAfter, 0, 0, 0, 0, swpFlags);
+                    if (hdwp == IntPtr.Zero)
+                        break;
+                }
+                if (hdwp != IntPtr.Zero && Win32API.EndDeferWindowPos(hdwp))
+                {
+                    return;
+                }
+            }
+
+            // 原子提交失败时按从顶向下链式回退，避免下层窗口在中间帧翻到上层之上
+            for (int i = 0; i < handles.Count; i++)
+            {
+                IntPtr insertAfter = i == 0 ? Win32API.HWND_TOPMOST : handles[i - 1];
+                Win32API.SetWindowPos(handles[i], insertAfter, 0, 0, 0, 0, swpFlags);
+            }
+        }
+
+        private bool IsFloatingZOrderValid(List<IntPtr> topToBottomHandles)
+        {
+            var screenHwnds = new HashSet<IntPtr>();
+            for (int i = 0; i < _screenWindows.Count; i++)
+            {
+                var sw = _screenWindows[i];
+                if (sw != null && !sw.IsDisposed && sw.Visible && sw.IsHandleCreated)
+                {
+                    screenHwnds.Add(sw.Handle);
+                }
+            }
+
+            for (int i = 0; i < topToBottomHandles.Count; i++)
+            {
+                bool foundAbove = (i == 0);
+                IntPtr expectedAbove = i > 0 ? topToBottomHandles[i - 1] : IntPtr.Zero;
+                IntPtr cur = Win32API.GetWindow(topToBottomHandles[i], Win32API.GW_HWNDPREV);
+                int steps = 0;
+                while (cur != IntPtr.Zero && steps++ < 4096)
+                {
+                    if (screenHwnds.Contains(cur))
+                        return false;
+                    if (!foundAbove && cur == expectedAbove)
+                        foundAbove = true;
+                    cur = Win32API.GetWindow(cur, Win32API.GW_HWNDPREV);
+                }
+                if (!foundAbove)
+                    return false;
+            }
+            return true;
+        }
+
+        private void HideColorPickerUi()
+        {
+            _lastSampledPixel = null;
+            if (_colorPickerPopup != null && !_colorPickerPopup.IsDisposed)
+            {
+                _colorPickerPopup.Hide();
+            }
+            if (_colorDetailWindow != null && !_colorDetailWindow.IsDisposed)
+            {
+                _colorDetailWindow.Hide();
+            }
+        }
+
+        public void RequestRenderAllScreens()
+        {
+            if (_isDisposed || _isEnding) return;
+            _renderDirty = true;
+            if (!_isRenderHooked)
+            {
+                CompositionTarget.Rendering += OnRenderFrame;
+                _isRenderHooked = true;
+            }
+        }
+
+        private void StopRenderHook()
+        {
+            _renderDirty = false;
+            if (_isRenderHooked)
+            {
+                CompositionTarget.Rendering -= OnRenderFrame;
+                _isRenderHooked = false;
+            }
+        }
+
+        private void OnRenderFrame(object sender, object e)
+        {
+            if (!_renderDirty)
+            {
+                StopRenderHook();
+                return;
+            }
+            StopRenderHook();
+            if (_hasPendingTextResize && _dragMode == DragMode.ResizingTextFont)
+            {
+                ApplyPendingTextResize();
+            }
+            RenderAllScreensNow(syncVBlank: false);
+        }
+
+        private void RenderAllScreensNow(bool syncVBlank)
+        {
+            if (_isDisposed || _isEnding || _captured == null) return;
+
+            var state = new ScreenshotOverlayRenderState
+            {
+                HasSelection = _hasSelection,
+                SelectionVirtualPx = _selectionVirtualPx,
+                HasHoverMonitor = _hasHoverMonitor,
+                HoverMonitorVirtualPx = _hoverMonitorVirtualPx,
+                PreviewSdrLayer = _previewSdrLayer,
+                SelectedAnnotation = _selectedAnnotation,
+                HoveredTextAnnotation = _hoveredTextAnnotation,
+                EditingTextAnnotation = _editingTextAnnotation,
+                IsResizingText = _dragMode == DragMode.ResizingTextFont,
+                TextCaretVisible = _textCaretVisible && _isImeFocused,
+                TextSelectionStart = _textSelStart,
+                TextSelectionLength = _textSelLength,
+                DragBadgeText = _dragBadgeText,
+                DragBadgeVirtualPx = _dragBadgeVirtualPx
+            };
+
+            for (int i = 0; i < _screenWindows.Count; i++)
+            {
+                _screenWindows[i].RenderFrame(_session, state, syncVBlank);
+            }
+        }
+
+        private Point GetVirtualCursorPx()
+        {
+            var cp = Cursor.Position;
+            double vx = cp.X - _captured.Topology.VirtualLeft;
+            double vy = cp.Y - _captured.Topology.VirtualTop;
+            vx = Math.Max(0, Math.Min(_captured.PixelWidth, vx));
+            vy = Math.Max(0, Math.Min(_captured.PixelHeight, vy));
+            return new Point(vx, vy);
+        }
+
+        public void OnScreenRightClicked()
+        {
+            if (_editingTextAnnotation != null)
+            {
+                CommitTextEditingIfActive();
+                return;
+            }
+            EndSession();
+        }
+
+        public void OnScreenPointerMoved(ScreenshotScreenWindow srcWin)
+        {
+            if (_isDisposed || _isEnding || _captured == null) return;
+
+            Point vPt = GetVirtualCursorPx();
+            var screenPt = Cursor.Position;
+
+            if (!_hasSelection && _dragMode == DragMode.None)
+            {
+                var mon = _captured.Topology.FindMonitorAtScreenPoint(screenPt.X, screenPt.Y);
+                if (mon != null)
+                {
+                    var mRect = mon.VirtualPixelRect;
+                    if (!_hasHoverMonitor || mRect != _hoverMonitorVirtualPx)
+                    {
+                        _hasHoverMonitor = true;
+                        _hoverMonitorVirtualPx = mRect;
+                        RequestRenderAllScreens();
+                    }
+                }
+                srcWin.SetCursorType(CoreCursorType.Cross);
+                return;
+            }
+
+            if (_dragMode == DragMode.None)
+            {
+                if ((_toolbarWindow != null && !_toolbarWindow.IsDisposed && _toolbarWindow.Visible &&
+                     _toolbarWindow.Bounds.Contains(screenPt)) ||
+                    (_selectionBadgeWindow != null && !_selectionBadgeWindow.IsDisposed && _selectionBadgeWindow.Visible &&
+                     _selectionBadgeWindow.Bounds.Contains(screenPt)))
+                {
+                    return;
+                }
+
+                if (_activeTool == ScreenshotToolMode.ColorPicker)
+                {
+                    srcWin.SetCursorType(CoreCursorType.Cross);
+                    UpdateColorPickerAt(vPt, screenPt);
+                    return;
+                }
+
+                UpdateHoverCursor(srcWin, vPt);
+                return;
+            }
+
+            HandleActiveDragMove(vPt, screenPt);
+        }
+
+        private void UpdateHoverCursor(ScreenshotScreenWindow win, Point vPt)
+        {
+            double dpi = win.Monitor.DpiScale;
+            double tol = 8.0 * dpi;
+
+            if (_activeTool != ScreenshotToolMode.Text && _hoveredTextAnnotation != null)
+            {
+                _hoveredTextAnnotation = null;
+                RequestRenderAllScreens();
+            }
+
+            if (_activeTool == ScreenshotToolMode.Select)
+            {
+                int mask = HitTestSelectionHandles(vPt, tol);
+                if (mask != 0)
+                {
+                    win.SetCursorType(CursorForHandleMask(mask));
+                    return;
+                }
+                if (_hasSelection && _selectionVirtualPx.Contains(vPt))
+                {
+                    win.SetCursorType(CoreCursorType.SizeAll);
+                    return;
+                }
+                win.SetCursorType(CoreCursorType.Arrow);
+                return;
+            }
+
+            if (_activeTool == ScreenshotToolMode.Ballpoint ||
+                _activeTool == ScreenshotToolMode.Pencil ||
+                _activeTool == ScreenshotToolMode.Highlighter ||
+                _activeTool == ScreenshotToolMode.Eraser)
+            {
+                win.SetCursorType(AnnotationInteractionGeometry.GetDefaultInkOrEraserCursor());
+                return;
+            }
+
+            if (_activeTool == ScreenshotToolMode.Text)
+            {
+                var activeText = _editingTextAnnotation ??
+                                 _hoveredTextAnnotation ??
+                                 (_selectedAnnotation != null && _selectedAnnotation.Kind == AnnotationKind.Text ? _selectedAnnotation : null);
+                if (activeText != null &&
+                    AnnotationInteractionGeometry.IsPointOverTextResizeThumb(activeText, vPt, 1.0, 1.0, dpi, dpi))
+                {
+                    win.SetCursorType(CoreCursorType.SizeNorthwestSoutheast);
+                    return;
+                }
+
+                if (_editingTextAnnotation != null)
+                {
+                    var editZone = AnnotationInteractionGeometry.HitTestTextZone(_editingTextAnnotation, vPt, 1.0, 1.0, dpi, dpi);
+                    win.SetCursorType(editZone == TextHitZone.BorderMove ? CoreCursorType.SizeAll : CoreCursorType.IBeam);
+                    return;
+                }
+
+                var hitText = AnnotationInteractionGeometry.FindTopTextHit(
+                    _session.VectorAnnotations, vPt, 1.0, 1.0, dpi, out var zone, dpi);
+                if (hitText != _hoveredTextAnnotation)
+                {
+                    _hoveredTextAnnotation = hitText;
+                    RequestRenderAllScreens();
+                }
+
+                win.SetCursorType(hitText != null && zone == TextHitZone.BorderMove
+                    ? CoreCursorType.SizeAll
+                    : CoreCursorType.IBeam);
+                return;
+            }
+
+            if (_selectedAnnotation != null)
+            {
+                if (_selectedAnnotation.Kind == AnnotationKind.Arrow)
+                {
+                    int hIdx = HitTestArrowHandles(_selectedAnnotation, vPt, tol);
+                    if (hIdx >= 0) { win.SetCursorType(hIdx == 1 ? CoreCursorType.Hand : CoreCursorType.Cross); return; }
+                }
+                else
+                {
+                    if (_selectedAnnotation.Kind == AnnotationKind.Rectangle && HitTestRectCornerArcs(_selectedAnnotation, vPt, dpi) >= 0)
+                    {
+                        win.SetCursorType(CoreCursorType.Hand);
+                        return;
+                    }
+                    int bIdx = HitTestBoxHandles(_selectedAnnotation, vPt, tol);
+                    if (bIdx >= 0)
+                    {
+                        win.SetCursorType(CursorForBoxHandle(bIdx));
+                        return;
+                    }
+                }
+            }
+
+            var hitAnn = FindTopAnnotationOfTool(_activeTool, vPt, tol);
+            win.SetCursorType(hitAnn != null ? CoreCursorType.SizeAll : CoreCursorType.Cross);
+        }
+
+        public void OnScreenPointerPressed(ScreenshotScreenWindow srcWin, float pressure)
+        {
+            if (_isDisposed || _isEnding || _captured == null) return;
+
+            Point vPt = GetVirtualCursorPx();
+            double tol = 8.0 * srcWin.Monitor.DpiScale;
+            _dragStartVirtualPx = vPt;
+
+            // 1. 尚未选定选区：开始拉选区
+            if (!_hasSelection)
+            {
+                _dragMode = DragMode.SelectingRegion;
+                _selectionVirtualPx = new Rect(vPt.X, vPt.Y, 0, 0);
+                _hasSelection = true;
+                RequestRenderAllScreens();
+                return;
+            }
+
+            EnsureFloatingWindowsOnTop();
+
+            // 1.5 若工具栏存在已打开的 Flyout（如自定义颜色或工具参数面板），点击画布时优先将其收回而不误触绘制
+            if (_toolbarWindow != null && !_toolbarWindow.IsDisposed && _toolbarWindow.ToolbarPage.IsFlyoutOpen)
+            {
+                _toolbarWindow.ToolbarPage.DismissAllOpenFlyouts();
+                return;
+            }
+
+            // 2. 取色器模式
+            if (_activeTool == ScreenshotToolMode.ColorPicker)
+            {
+                UpdateColorPickerAt(vPt, Cursor.Position, showDetail: true);
+                return;
+            }
+
+            // 3. 选区模式：缩放把手 / 选区移动 / 若点在选区外重新拉选区
+            if (_activeTool == ScreenshotToolMode.Select)
+            {
+                int mask = HitTestSelectionHandles(vPt, tol);
+                if (mask != 0)
+                {
+                    _dragMode = DragMode.ResizingSelection;
+                    _selectionHandleMask = mask;
+                    _dragOrigSelection = _selectionVirtualPx;
+                    return;
+                }
+                if (_selectionVirtualPx.Contains(vPt))
+                {
+                    _dragMode = DragMode.MovingSelection;
+                    _dragOrigSelection = _selectionVirtualPx;
+                    return;
+                }
+                _dragMode = DragMode.SelectingRegion;
+                _selectionVirtualPx = new Rect(vPt.X, vPt.Y, 0, 0);
+                RequestRenderAllScreens();
+                return;
+            }
+
+            // 4. 墨迹工具（圆珠笔 / 铅笔 / 荧光笔全部走跨屏纯 GPU 实时预览）
+            if (_activeTool == ScreenshotToolMode.Ballpoint ||
+                _activeTool == ScreenshotToolMode.Pencil ||
+                _activeTool == ScreenshotToolMode.Highlighter)
+            {
+                double sizeScale = srcWin.Monitor.DpiScale;
+                _liveInkAttrs = _toolbarWindow?.ToolbarPage?.CreateScaledInkDrawingAttributes(_activeTool, sizeScale)
+                    ?? (_activeTool switch
+                    {
+                        ScreenshotToolMode.Ballpoint => _toolSettings.CreateBallpointAttributes(sizeScale),
+                        ScreenshotToolMode.Pencil => _toolSettings.CreatePencilAttributes(sizeScale),
+                        _ => _toolSettings.CreateHighlighterAttributes(sizeScale)
+                    });
+                _liveInkPoints.Clear();
+                float p = pressure > 0 ? pressure : 0.5f;
+                _liveInkPoints.Add(new InkPoint(vPt, p));
+                _dragMode = DragMode.DrawingLiveInk;
+                PushLiveInkPreviewToAllScreens();
+                return;
+            }
+
+            // 5. 橡皮擦
+            if (_activeTool == ScreenshotToolMode.Eraser)
+            {
+                _dragMode = DragMode.Erasing;
+                _eraserDidModify = false;
+                _lastEraseVirtualPx = vPt;
+                if (TryEraseAt(vPt, vPt, tol)) _eraserDidModify = true;
+                return;
+            }
+
+            // 6. 矢量工具（文字 / 矩形 / 椭圆 / 箭头）
+            if (_activeTool == ScreenshotToolMode.Text)
+            {
+                double dpi = srcWin.Monitor.DpiScale;
+
+                // 优先命中右下角字号调整把手，避免空文本框在点把手时被提前提交删除
+                var resizeCandidate = _editingTextAnnotation ??
+                                      _hoveredTextAnnotation ??
+                                      (_selectedAnnotation != null && _selectedAnnotation.Kind == AnnotationKind.Text ? _selectedAnnotation : null);
+                if (resizeCandidate != null &&
+                    AnnotationInteractionGeometry.IsPointOverTextResizeThumb(resizeCandidate, vPt, 1.0, 1.0, dpi, dpi))
+                {
+                    _dragMode = DragMode.ResizingTextFont;
+                    _dragTargetVector = resizeCandidate;
+                    CaptureOrigVector(resizeCandidate);
+                    double origW = Math.Max(16.0, resizeCandidate.Width);
+                    double origH = Math.Max(16.0, resizeCandidate.Height);
+                    _dragResizePointerOffsetX = vPt.X - (resizeCandidate.X + origW);
+                    _dragResizePointerOffsetY = vPt.Y - (resizeCandidate.Y + origH);
+                    _hasPendingTextResize = false;
+                    return;
+                }
+
+                if (_editingTextAnnotation != null)
+                {
+                    var editZone = AnnotationInteractionGeometry.HitTestTextZone(_editingTextAnnotation, vPt, 1.0, 1.0, dpi, dpi);
+                    if (editZone == TextHitZone.BorderMove)
+                    {
+                        _ignoreNextImeLostFocus = true;
+                        _dragMode = DragMode.MovingVector;
+                        _dragTargetVector = _editingTextAnnotation;
+                        CaptureOrigVector(_editingTextAnnotation);
+                        srcWin.SetCursorType(CoreCursorType.SizeAll);
+                        return;
+                    }
+                    if (editZone == TextHitZone.Interior)
+                    {
+                        _ignoreNextImeLostFocus = true;
+                        int idx = VectorAnnotationRenderer.HitTestTextCharacterIndex(
+                            _device,
+                            _editingTextAnnotation,
+                            vPt.X - _editingTextAnnotation.X,
+                            vPt.Y - _editingTextAnnotation.Y);
+                        _textSelStart = idx;
+                        _textSelLength = 0;
+                        _textCaretVisible = true;
+                        _activeImeWindow?.SetImeSelection(idx, 0);
+                        _activeImeWindow?.FocusImeIfVisible();
+                        _caretTimer?.Start();
+                        _ignoreNextImeLostFocus = false;
+                        RequestRenderAllScreens();
+                        return;
+                    }
+
+                    CommitTextEditingIfActive();
+
+                    var nextHit = AnnotationInteractionGeometry.FindTopTextHit(
+                        _session.VectorAnnotations, vPt, 1.0, 1.0, dpi, out var nextZone, dpi);
+                    if (nextHit != null)
+                    {
+                        _hoveredTextAnnotation = nextHit;
+                        if (nextZone == TextHitZone.BorderMove)
+                        {
+                            _dragMode = DragMode.MovingVector;
+                            _dragTargetVector = nextHit;
+                            CaptureOrigVector(nextHit);
+                            srcWin.SetCursorType(CoreCursorType.SizeAll);
+                            RequestRenderAllScreens();
+                        }
+                        else
+                        {
+                            _selectedAnnotation = nextHit;
+                            BeginTextEditing(srcWin, nextHit);
+                        }
+                    }
+                    return;
+                }
+
+                var hitText = AnnotationInteractionGeometry.FindTopTextHit(
+                    _session.VectorAnnotations, vPt, 1.0, 1.0, dpi, out var zone, dpi);
+                if (hitText != null)
+                {
+                    _hoveredTextAnnotation = hitText;
+                    if (zone == TextHitZone.BorderMove)
+                    {
+                        _dragMode = DragMode.MovingVector;
+                        _dragTargetVector = hitText;
+                        CaptureOrigVector(hitText);
+                        srcWin.SetCursorType(CoreCursorType.SizeAll);
+                        RequestRenderAllScreens();
+                    }
+                    else
+                    {
+                        _selectedAnnotation = hitText;
+                        BeginTextEditing(srcWin, hitText);
+                    }
+                    return;
+                }
+
+                var newText = _toolSettings.CreateAnnotationTemplate(AnnotationKind.Text, _session.AllocateNextZOrder());
+                newText.X = vPt.X;
+                newText.Y = vPt.Y;
+                newText.Text = string.Empty;
+                var initSize = VectorAnnotationRenderer.MeasureTextSize(_device, newText, (float)Math.Max(120, _captured.PixelWidth - vPt.X));
+                newText.Width = initSize.Width;
+                newText.Height = initSize.Height;
+                _session.VectorAnnotations.Add(newText);
+                _selectedAnnotation = newText;
+                _hoveredTextAnnotation = newText;
+                BeginTextEditing(srcWin, newText);
+                return;
+            }
+
+            // 矩形 / 椭圆 / 箭头把手命中
+            if (_selectedAnnotation != null)
+            {
+                if (_selectedAnnotation.Kind == AnnotationKind.Arrow)
+                {
+                    int hIdx = HitTestArrowHandles(_selectedAnnotation, vPt, tol);
+                    if (hIdx >= 0)
+                    {
+                        _dragMode = DragMode.AdjustingArrowPoint;
+                        _dragTargetVector = _selectedAnnotation;
+                        _vectorHandleIndex = hIdx;
+                        CaptureOrigVector(_selectedAnnotation);
+                        return;
+                    }
+                }
+                else
+                {
+                    if (_selectedAnnotation.Kind == AnnotationKind.Rectangle)
+                    {
+                        int arcIdx = HitTestRectCornerArcs(_selectedAnnotation, vPt, srcWin.Monitor.DpiScale);
+                        if (arcIdx >= 0)
+                        {
+                            _dragMode = DragMode.AdjustingRectCorner;
+                            _dragTargetVector = _selectedAnnotation;
+                            _cornerArcIndex = arcIdx;
+                            _dragOrigCornerRatio = _selectedAnnotation.CornerRadiusRatio;
+                            CaptureOrigVector(_selectedAnnotation);
+                            return;
+                        }
+                    }
+                    int bIdx = HitTestBoxHandles(_selectedAnnotation, vPt, tol);
+                    if (bIdx >= 0)
+                    {
+                        _dragMode = DragMode.ResizingVector;
+                        _dragTargetVector = _selectedAnnotation;
+                        _vectorHandleIndex = bIdx;
+                        CaptureOrigVector(_selectedAnnotation);
+                        return;
+                    }
+                }
+            }
+
+            var hitVec = FindTopAnnotationOfTool(_activeTool, vPt, tol);
+            if (hitVec != null)
+            {
+                _selectedAnnotation = hitVec;
+                _dragMode = DragMode.MovingVector;
+                _dragTargetVector = hitVec;
+                CaptureOrigVector(hitVec);
+                RequestRenderAllScreens();
+                return;
+            }
+
+            // 创建新矢量图形
+            AnnotationKind kind = _activeTool switch
+            {
+                ScreenshotToolMode.Rectangle => AnnotationKind.Rectangle,
+                ScreenshotToolMode.Ellipse => AnnotationKind.Ellipse,
+                _ => AnnotationKind.Arrow
+            };
+            var draft = _toolSettings.CreateAnnotationTemplate(kind, _session.AllocateNextZOrder());
+            if (kind == AnnotationKind.Arrow)
+            {
+                draft.StartX = draft.MidX = draft.EndX = vPt.X;
+                draft.StartY = draft.MidY = draft.EndY = vPt.Y;
+                draft.HasCustomMidPoint = false;
+            }
+            else
+            {
+                draft.X = vPt.X;
+                draft.Y = vPt.Y;
+                draft.Width = 0;
+                draft.Height = 0;
+            }
+
+            _session.VectorAnnotations.Add(draft);
+            _dragTargetVector = draft;
+            _selectedAnnotation = null;
+            _dragMode = DragMode.CreatingVector;
+        }
+
+        private void CaptureOrigVector(VectorAnnotation v)
+        {
+            _dragOrigX = v.X;
+            _dragOrigY = v.Y;
+            _dragOrigW = v.Width;
+            _dragOrigH = v.Height;
+            _dragOrigStartX = v.StartX;
+            _dragOrigStartY = v.StartY;
+            _dragOrigEndX = v.EndX;
+            _dragOrigEndY = v.EndY;
+            var mid = v.GetEffectiveMidPoint();
+            _dragOrigMidX = mid.X;
+            _dragOrigMidY = mid.Y;
+            _dragOrigHasCustomMid = v.HasCustomMidPoint;
+            _dragOrigFontSize = v.FontSize;
+        }
+
+        private void HandleActiveDragMove(Point vPt, System.Drawing.Point screenPt)
+        {
+            bool shiftDown = (Control.ModifierKeys & Keys.Shift) == Keys.Shift;
+
+            switch (_dragMode)
+            {
+                case DragMode.SelectingRegion:
+                {
+                    double l = Math.Min(_dragStartVirtualPx.X, vPt.X);
+                    double t = Math.Min(_dragStartVirtualPx.Y, vPt.Y);
+                    double w = Math.Abs(vPt.X - _dragStartVirtualPx.X);
+                    double h = Math.Abs(vPt.Y - _dragStartVirtualPx.Y);
+                    _selectionVirtualPx = new Rect(l, t, w, h);
+                    if (w >= 2 || h >= 2)
+                    {
+                        _selectionBadgeWindow?.UpdateSelection(_selectionVirtualPx);
+                    }
+                    RequestRenderAllScreens();
+                    break;
+                }
+                case DragMode.MovingSelection:
+                {
+                    double dx = vPt.X - _dragStartVirtualPx.X;
+                    double dy = vPt.Y - _dragStartVirtualPx.Y;
+                    double nx = Math.Max(0, Math.Min(_captured.PixelWidth - _dragOrigSelection.Width, _dragOrigSelection.X + dx));
+                    double ny = Math.Max(0, Math.Min(_captured.PixelHeight - _dragOrigSelection.Height, _dragOrigSelection.Y + dy));
+                    _selectionVirtualPx = new Rect(nx, ny, _dragOrigSelection.Width, _dragOrigSelection.Height);
+                    _selectionBadgeWindow?.UpdateSelection(_selectionVirtualPx);
+                    _toolbarWindow?.PositionNearSelection(_selectionVirtualPx);
+                    RequestRenderAllScreens();
+                    break;
+                }
+                case DragMode.ResizingSelection:
+                {
+                    double l = _dragOrigSelection.Left;
+                    double t = _dragOrigSelection.Top;
+                    double r = _dragOrigSelection.Right;
+                    double b = _dragOrigSelection.Bottom;
+                    if ((_selectionHandleMask & 1) != 0) l = vPt.X;
+                    if ((_selectionHandleMask & 2) != 0) t = vPt.Y;
+                    if ((_selectionHandleMask & 4) != 0) r = vPt.X;
+                    if ((_selectionHandleMask & 8) != 0) b = vPt.Y;
+                    double nl = Math.Max(0, Math.Min(l, r));
+                    double nt = Math.Max(0, Math.Min(t, b));
+                    double nr = Math.Min(_captured.PixelWidth, Math.Max(l, r));
+                    double nb = Math.Min(_captured.PixelHeight, Math.Max(t, b));
+                    _selectionVirtualPx = new Rect(nl, nt, Math.Max(1, nr - nl), Math.Max(1, nb - nt));
+                    _selectionBadgeWindow?.UpdateSelection(_selectionVirtualPx);
+                    _toolbarWindow?.PositionNearSelection(_selectionVirtualPx);
+                    RequestRenderAllScreens();
+                    break;
+                }
+                case DragMode.DrawingLiveInk:
+                {
+                    if (_liveInkPoints.Count > 0)
+                    {
+                        var last = _liveInkPoints[_liveInkPoints.Count - 1].Position;
+                        double dx = vPt.X - last.X;
+                        double dy = vPt.Y - last.Y;
+                        if (dx * dx + dy * dy < 1.0) return;
+                    }
+                    _liveInkPoints.Add(new InkPoint(vPt, 0.5f));
+                    PushLiveInkPreviewToAllScreens();
+                    break;
+                }
+                case DragMode.Erasing:
+                {
+                    if (TryEraseAt(_lastEraseVirtualPx, vPt, 10.0)) _eraserDidModify = true;
+                    _lastEraseVirtualPx = vPt;
+                    break;
+                }
+                case DragMode.CreatingVector:
+                {
+                    if (_dragTargetVector == null) break;
+                    if (_dragTargetVector.Kind == AnnotationKind.Arrow)
+                    {
+                        double ex = vPt.X, ey = vPt.Y;
+                        if (shiftDown)
+                        {
+                            SnapArrowAngle(_dragStartVirtualPx.X, _dragStartVirtualPx.Y, ref ex, ref ey);
+                        }
+                        _dragTargetVector.EndX = ex;
+                        _dragTargetVector.EndY = ey;
+                        _dragTargetVector.MidX = (_dragTargetVector.StartX + ex) * 0.5;
+                        _dragTargetVector.MidY = (_dragTargetVector.StartY + ey) * 0.5;
+                    }
+                    else
+                    {
+                        double dx = vPt.X - _dragStartVirtualPx.X;
+                        double dy = vPt.Y - _dragStartVirtualPx.Y;
+                        if (shiftDown)
+                        {
+                            double side = Math.Max(Math.Abs(dx), Math.Abs(dy));
+                            dx = Math.Sign(dx == 0 ? 1 : dx) * side;
+                            dy = Math.Sign(dy == 0 ? 1 : dy) * side;
+                        }
+                        double nx = dx >= 0 ? _dragStartVirtualPx.X : _dragStartVirtualPx.X + dx;
+                        double ny = dy >= 0 ? _dragStartVirtualPx.Y : _dragStartVirtualPx.Y + dy;
+                        _dragTargetVector.X = nx;
+                        _dragTargetVector.Y = ny;
+                        _dragTargetVector.Width = Math.Abs(dx);
+                        _dragTargetVector.Height = Math.Abs(dy);
+                    }
+                    RequestRenderAllScreens();
+                    break;
+                }
+                case DragMode.MovingVector:
+                {
+                    if (_dragTargetVector == null) break;
+                    double dx = vPt.X - _dragStartVirtualPx.X;
+                    double dy = vPt.Y - _dragStartVirtualPx.Y;
+                    if (_dragTargetVector.Kind == AnnotationKind.Arrow)
+                    {
+                        _dragTargetVector.StartX = _dragOrigStartX + dx;
+                        _dragTargetVector.StartY = _dragOrigStartY + dy;
+                        _dragTargetVector.EndX = _dragOrigEndX + dx;
+                        _dragTargetVector.EndY = _dragOrigEndY + dy;
+                        _dragTargetVector.MidX = _dragOrigMidX + dx;
+                        _dragTargetVector.MidY = _dragOrigMidY + dy;
+                    }
+                    else
+                    {
+                        _dragTargetVector.X = ClampMovePosition(_dragOrigX + dx, _dragTargetVector.Width, _captured.PixelWidth);
+                        _dragTargetVector.Y = ClampMovePosition(_dragOrigY + dy, _dragTargetVector.Height, _captured.PixelHeight);
+                        if (ReferenceEquals(_dragTargetVector, _editingTextAnnotation))
+                        {
+                            _activeImeWindow?.SyncImeTextBounds(_dragTargetVector, _activeImeWindow.Monitor.DpiScale);
+                        }
+                    }
+                    RequestRenderAllScreens();
+                    break;
+                }
+                case DragMode.ResizingVector:
+                {
+                    if (_dragTargetVector == null) break;
+                    ApplyBoxResize(_dragTargetVector, _vectorHandleIndex, vPt, shiftDown);
+                    RequestRenderAllScreens();
+                    break;
+                }
+                case DragMode.AdjustingRectCorner:
+                {
+                    if (_dragTargetVector == null) break;
+                    double dx = vPt.X - _dragStartVirtualPx.X;
+                    double dy = vPt.Y - _dragStartVirtualPx.Y;
+                    const double invSqrt2 = 0.70710678;
+                    double inX, inY;
+                    switch (_cornerArcIndex)
+                    {
+                        case 0: inX = invSqrt2; inY = invSqrt2; break;   // TL
+                        case 1: inX = -invSqrt2; inY = invSqrt2; break;  // TR
+                        case 2: inX = -invSqrt2; inY = -invSqrt2; break; // BR
+                        default: inX = invSqrt2; inY = -invSqrt2; break; // BL
+                    }
+                    double inwardDelta = dx * inX + dy * inY;
+                    _dragTargetVector.CornerRadiusRatio = VectorAnnotation.ComputeCornerRadiusRatioFromDrag(
+                        _dragTargetVector.Width,
+                        _dragTargetVector.Height,
+                        inwardDelta,
+                        _dragOrigCornerRatio);
+                    _dragBadgeText = $"圆角 {(int)Math.Round(_dragTargetVector.CornerRadiusRatio * 100)}%";
+                    _dragBadgeVirtualPx = vPt;
+                    RequestRenderAllScreens();
+                    break;
+                }
+                case DragMode.AdjustingArrowPoint:
+                {
+                    if (_dragTargetVector == null) break;
+                    if (_vectorHandleIndex == 1)
+                    {
+                        double distLine = VectorAnnotation.DistancePointToSegment(vPt.X, vPt.Y, _dragTargetVector.StartX, _dragTargetVector.StartY, _dragTargetVector.EndX, _dragTargetVector.EndY);
+                        if (shiftDown || distLine < 8.0)
+                        {
+                            _dragTargetVector.HasCustomMidPoint = false;
+                            _dragTargetVector.MidX = (_dragTargetVector.StartX + _dragTargetVector.EndX) * 0.5;
+                            _dragTargetVector.MidY = (_dragTargetVector.StartY + _dragTargetVector.EndY) * 0.5;
+                        }
+                        else
+                        {
+                            _dragTargetVector.HasCustomMidPoint = true;
+                            _dragTargetVector.MidX = vPt.X;
+                            _dragTargetVector.MidY = vPt.Y;
+                        }
+                    }
+                    else
+                    {
+                        double ex = vPt.X, ey = vPt.Y;
+                        if (_vectorHandleIndex == 0)
+                        {
+                            if (shiftDown) SnapArrowAngle(_dragOrigEndX, _dragOrigEndY, ref ex, ref ey);
+                            if (_dragOrigHasCustomMid)
+                            {
+                                VectorAnnotation.TransformMidPointWithEndpoints(_dragOrigStartX, _dragOrigStartY, _dragOrigEndX, _dragOrigEndY, _dragOrigMidX, _dragOrigMidY, ex, ey, _dragOrigEndX, _dragOrigEndY, out double newMx, out double newMy);
+                                _dragTargetVector.MidX = newMx;
+                                _dragTargetVector.MidY = newMy;
+                            }
+                            _dragTargetVector.StartX = ex;
+                            _dragTargetVector.StartY = ey;
+                        }
+                        else
+                        {
+                            if (shiftDown) SnapArrowAngle(_dragOrigStartX, _dragOrigStartY, ref ex, ref ey);
+                            if (_dragOrigHasCustomMid)
+                            {
+                                VectorAnnotation.TransformMidPointWithEndpoints(_dragOrigStartX, _dragOrigStartY, _dragOrigEndX, _dragOrigEndY, _dragOrigMidX, _dragOrigMidY, _dragOrigStartX, _dragOrigStartY, ex, ey, out double newMx, out double newMy);
+                                _dragTargetVector.MidX = newMx;
+                                _dragTargetVector.MidY = newMy;
+                            }
+                            _dragTargetVector.EndX = ex;
+                            _dragTargetVector.EndY = ey;
+                        }
+                    }
+                    RequestRenderAllScreens();
+                    break;
+                }
+                case DragMode.ResizingTextFont:
+                {
+                    if (_dragTargetVector == null) break;
+                    // 高频指针事件仅记录最新坐标，交由 VSync 帧回调统一测量与重绘，拖拽期间彻底冻结 IME 代理框
+                    _pendingTextResizeVirtualPx = vPt;
+                    _hasPendingTextResize = true;
+                    RequestRenderAllScreens();
+                    break;
+                }
+            }
+        }
+
+        private void ApplyPendingTextResize()
+        {
+            _hasPendingTextResize = false;
+            if (_dragTargetVector == null || _captured == null) return;
+
+            double origW = Math.Max(16.0, _dragOrigW);
+            double origH = Math.Max(16.0, _dragOrigH);
+            double newW = Math.Max(16.0, _pendingTextResizeVirtualPx.X - _dragResizePointerOffsetX - _dragOrigX);
+            double newH = Math.Max(16.0, _pendingTextResizeVirtualPx.Y - _dragResizePointerOffsetY - _dragOrigY);
+            double initDiag = Math.Sqrt(origW * origW + origH * origH);
+            double newDiag = Math.Sqrt(newW * newW + newH * newH);
+            float nextSize = (float)(Math.Round(VectorAnnotation.ComputeScaledFontSize(
+                _dragOrigFontSize, initDiag, newDiag) * 2.0) / 2.0);
+            if (Math.Abs(nextSize - _dragTargetVector.FontSize) >= 0.01f)
+            {
+                _dragTargetVector.FontSize = nextSize;
+                float maxW = (float)Math.Max(120, _captured.PixelWidth - _dragTargetVector.X);
+                var sz = VectorAnnotationRenderer.MeasureTextSize(_device, _dragTargetVector, maxW);
+                _dragTargetVector.Width = Math.Min(maxW, sz.Width);
+                _dragTargetVector.Height = sz.Height;
+                _dragBadgeText = $"字号 {(int)Math.Round(nextSize)} px";
+                _dragBadgeVirtualPx = new Point(_dragTargetVector.X + _dragTargetVector.Width, _dragTargetVector.Y + _dragTargetVector.Height);
+            }
+        }
+
+        private void ApplyBoxResize(VectorAnnotation v, int handleIdx, Point p, bool shiftDown)
+        {
+            double l = _dragOrigX, t = _dragOrigY, r = _dragOrigX + _dragOrigW, b = _dragOrigY + _dragOrigH;
+            switch (handleIdx)
+            {
+                case 0: l = p.X; t = p.Y; break;
+                case 1: t = p.Y; break;
+                case 2: r = p.X; t = p.Y; break;
+                case 3: r = p.X; break;
+                case 4: r = p.X; b = p.Y; break;
+                case 5: b = p.Y; break;
+                case 6: l = p.X; b = p.Y; break;
+                case 7: l = p.X; break;
+            }
+            double nw = Math.Max(4, Math.Abs(r - l));
+            double nh = Math.Max(4, Math.Abs(b - t));
+            if (shiftDown && (handleIdx == 0 || handleIdx == 2 || handleIdx == 4 || handleIdx == 6))
+            {
+                double side = Math.Max(nw, nh);
+                nw = nh = side;
+            }
+            v.X = Math.Min(l, r);
+            v.Y = Math.Min(t, b);
+            v.Width = nw;
+            v.Height = nh;
+        }
+
+        public void OnScreenPointerReleased(ScreenshotScreenWindow srcWin)
+        {
+            if (_isDisposed || _isEnding || _captured == null) return;
+
+            var mode = _dragMode;
+            _dragMode = DragMode.None;
+
+            switch (mode)
+            {
+                case DragMode.SelectingRegion:
+                {
+                    if (_selectionVirtualPx.Width < 5 && _selectionVirtualPx.Height < 5)
+                    {
+                        // 单击直接选中当前显示器整屏
+                        var mon = _captured.Topology.FindMonitorAtScreenPoint(Cursor.Position.X, Cursor.Position.Y);
+                        if (mon != null)
+                        {
+                            _selectionVirtualPx = mon.VirtualPixelRect;
+                        }
+                    }
+                    ShowToolbarForSelection();
+                    RequestRenderAllScreens();
+                    break;
+                }
+                case DragMode.MovingSelection:
+                case DragMode.ResizingSelection:
+                {
+                    _toolbarWindow?.PositionNearSelection(_selectionVirtualPx);
+                    RequestRenderAllScreens();
+                    break;
+                }
+                case DragMode.DrawingLiveInk:
+                {
+                    var stroke = BuildLiveInkStroke();
+                    for (int i = 0; i < _screenWindows.Count; i++)
+                    {
+                        _screenWindows[i].ClearLiveInkPreview();
+                    }
+                    _liveInkPoints.Clear();
+                    if (stroke != null)
+                    {
+                        _session.AddDryStrokes(new[] { stroke });
+                        PushSnapshot("绘制笔迹");
+                    }
+                    RequestRenderAllScreens();
+                    break;
+                }
+                case DragMode.Erasing:
+                {
+                    if (_eraserDidModify)
+                    {
+                        _eraserDidModify = false;
+                        PushSnapshot("擦除");
+                    }
+                    break;
+                }
+                case DragMode.CreatingVector:
+                {
+                    if (_dragTargetVector != null)
+                    {
+                        bool tooSmall = _dragTargetVector.Kind == AnnotationKind.Arrow
+                            ? _dragTargetVector.EstimateArrowCurveLength() < 4.0
+                            : (_dragTargetVector.Width < 4.0 && _dragTargetVector.Height < 4.0);
+                        if (tooSmall)
+                        {
+                            _session.VectorAnnotations.Remove(_dragTargetVector);
+                        }
+                        else
+                        {
+                            _selectedAnnotation = _dragTargetVector;
+                            PushSnapshot("添加标注");
+                        }
+                        _dragTargetVector = null;
+                        RequestRenderAllScreens();
+                    }
+                    break;
+                }
+                case DragMode.MovingVector:
+                case DragMode.ResizingVector:
+                case DragMode.AdjustingRectCorner:
+                case DragMode.AdjustingArrowPoint:
+                case DragMode.ResizingTextFont:
+                {
+                    if (_hasPendingTextResize && mode == DragMode.ResizingTextFont)
+                    {
+                        ApplyPendingTextResize();
+                    }
+                    _hasPendingTextResize = false;
+                    _dragBadgeText = null;
+
+                    var finishedTarget = _dragTargetVector;
+                    _dragTargetVector = null;
+                    _cornerArcIndex = -1;
+                    _ignoreNextImeLostFocus = false;
+
+                    bool isEditingSameText = (mode == DragMode.ResizingTextFont || mode == DragMode.MovingVector) &&
+                                             ReferenceEquals(finishedTarget, _editingTextAnnotation);
+                    if (isEditingSameText)
+                    {
+                        if (mode == DragMode.ResizingTextFont)
+                        {
+                            _activeImeWindow?.SyncImeTextBounds(finishedTarget, _activeImeWindow.Monitor.DpiScale);
+                        }
+                        _activeImeWindow?.FocusImeIfVisible();
+                    }
+                    else
+                    {
+                        bool changed = finishedTarget == null || mode != DragMode.MovingVector ||
+                            (finishedTarget.Kind == AnnotationKind.Arrow
+                                ? (Math.Abs(finishedTarget.StartX - _dragOrigStartX) > 0.01 ||
+                                   Math.Abs(finishedTarget.StartY - _dragOrigStartY) > 0.01 ||
+                                   Math.Abs(finishedTarget.EndX - _dragOrigEndX) > 0.01 ||
+                                   Math.Abs(finishedTarget.EndY - _dragOrigEndY) > 0.01)
+                                : (Math.Abs(finishedTarget.X - _dragOrigX) > 0.01 ||
+                                   Math.Abs(finishedTarget.Y - _dragOrigY) > 0.01));
+
+                        if (_activeTool == ScreenshotToolMode.Text && _editingTextAnnotation == null)
+                        {
+                            _selectedAnnotation = null;
+                        }
+                        if (changed)
+                        {
+                            PushSnapshot("调整标注");
+                        }
+                    }
+                    RequestRenderAllScreens();
+                    break;
+                }
+            }
+
+            if (_hasSelection)
+            {
+                if (_editingTextAnnotation != null && _activeImeWindow != null)
+                {
+                    _activeImeWindow.FocusImeIfVisible();
+                }
+                EnsureFloatingWindowsOnTop();
+                var curScreenPt = Cursor.Position;
+                bool overFloating = (_toolbarWindow != null && !_toolbarWindow.IsDisposed && _toolbarWindow.Visible &&
+                                     _toolbarWindow.Bounds.Contains(curScreenPt)) ||
+                                    (_selectionBadgeWindow != null && !_selectionBadgeWindow.IsDisposed && _selectionBadgeWindow.Visible &&
+                                     _selectionBadgeWindow.Bounds.Contains(curScreenPt));
+                if (!overFloating)
+                {
+                    UpdateHoverCursor(srcWin, GetVirtualCursorPx());
+                }
+            }
+        }
+
+        private void ShowToolbarForSelection()
+        {
+            _selectionBadgeWindow?.UpdateSelection(_selectionVirtualPx);
+            if (_toolbarWindow == null || _toolbarWindow.IsDisposed) return;
+            if (!_toolbarWindow.Visible)
+            {
+                _toolbarWindow.Show();
+            }
+            _toolbarWindow.PositionNearSelection(_selectionVirtualPx, force: true);
+            for (int i = 0; i < _screenWindows.Count; i++)
+            {
+                _screenWindows[i].LockZOrderBelowPopups = true;
+            }
+            EnsureFloatingWindowsOnTop();
+            UpdateUndoRedoButtons();
+        }
+
+        private InkStroke BuildLiveInkStroke()
+        {
+            if (_liveInkPoints.Count == 0 || _liveInkAttrs == null)
+                return null;
+
+            var builder = new InkStrokeBuilder();
+            builder.SetDefaultDrawingAttributes(_liveInkAttrs);
+            if (_liveInkPoints.Count == 1)
+            {
+                var p0 = _liveInkPoints[0];
+                var p1 = new InkPoint(new Point(p0.Position.X + 0.5, p0.Position.Y), p0.Pressure);
+                return builder.CreateStrokeFromInkPoints(new[] { p0, p1 }, Matrix3x2.Identity);
+            }
+            return builder.CreateStrokeFromInkPoints(_liveInkPoints, Matrix3x2.Identity);
+        }
+
+        private void PushLiveInkPreviewToAllScreens()
+        {
+            var stroke = BuildLiveInkStroke();
+            if (stroke == null) return;
+            bool isHl = _activeTool == ScreenshotToolMode.Highlighter;
+
+            for (int i = 0; i < _screenWindows.Count; i++)
+            {
+                var w = _screenWindows[i];
+                bool previewSdrOnHdr = _previewSdrLayer && w.Monitor.ColorState != null && w.Monitor.ColorState.IsHdrDisplay;
+                float gain;
+                if (previewSdrOnHdr)
+                {
+                    gain = 1.0f;
+                }
+                else
+                {
+                    var colorInfo = ScreenshotScreenWindow.ResolveSliceColorInfo(w.Monitor.ColorState);
+                    gain = ImageEditorPipeline.ComputeInkWhiteGain(colorInfo, w.Monitor.ColorState);
+                }
+                w.UpdateLiveInkPreview(stroke, isHl, gain);
+            }
+            RequestRenderAllScreens();
+        }
+
+        private bool TryEraseAt(Point p0, Point p1, double tolPx)
+        {
+            bool c1 = _session.EraseDryStrokesWithLine(p0, p1);
+            bool c2 = _session.EraseAnnotationsWithSegment(p0, p1, tolPx);
+            if (c1 || c2)
+            {
+                if (_selectedAnnotation != null && !_session.VectorAnnotations.Contains(_selectedAnnotation))
+                {
+                    _selectedAnnotation = null;
+                }
+                if (_hoveredTextAnnotation != null && !_session.VectorAnnotations.Contains(_hoveredTextAnnotation))
+                {
+                    _hoveredTextAnnotation = null;
+                }
+                RequestRenderAllScreens();
+                return true;
+            }
+            return false;
+        }
+
+        private void BeginTextEditing(ScreenshotScreenWindow hostWin, VectorAnnotation ann)
+        {
+            _editingTextAnnotation = ann;
+            _session.EditingAnnotationId = ann.Id;
+            _activeImeWindow = hostWin;
+            _textSelStart = (ann.Text ?? string.Empty).Length;
+            _textSelLength = 0;
+            _isImeFocused = true;
+            _textCaretVisible = true;
+            _caretTimer?.Start();
+            hostWin.BeginImeEditing(ann, hostWin.Monitor.DpiScale);
+            RequestRenderAllScreens();
+        }
+
+        public void OnImeFocusChanged(bool focused)
+        {
+            _isImeFocused = focused;
+            if (focused)
+            {
+                _textCaretVisible = true;
+                if (_editingTextAnnotation != null)
+                {
+                    _caretTimer?.Start();
+                }
+            }
+            else
+            {
+                _textCaretVisible = false;
+                _caretTimer?.Stop();
+            }
+            RequestRenderAllScreens();
+        }
+
+        public void OnImeTextChanged(string text, int selStart, int selLength)
+        {
+            if (_editingTextAnnotation == null) return;
+            _editingTextAnnotation.Text = text ?? string.Empty;
+            _textSelStart = selStart;
+            _textSelLength = selLength;
+            _textCaretVisible = true;
+            var sz = VectorAnnotationRenderer.MeasureTextSize(_device, _editingTextAnnotation, (float)Math.Max(120, _captured.PixelWidth - _editingTextAnnotation.X));
+            _editingTextAnnotation.Width = sz.Width;
+            _editingTextAnnotation.Height = sz.Height;
+            _activeImeWindow?.SyncImeTextBounds(_editingTextAnnotation, _activeImeWindow.Monitor.DpiScale);
+            RequestRenderAllScreens();
+        }
+
+        public void OnImeSelectionChanged(int selStart, int selLength)
+        {
+            if (_editingTextAnnotation == null) return;
+            _textSelStart = selStart;
+            _textSelLength = selLength;
+            _textCaretVisible = true;
+            RequestRenderAllScreens();
+        }
+
+        public void CommitTextEditingIfActive()
+        {
+            if (_editingTextAnnotation == null) return;
+            _caretTimer?.Stop();
+            var item = _editingTextAnnotation;
+            _editingTextAnnotation = null;
+            _session.EditingAnnotationId = null;
+            _activeImeWindow?.EndImeEditing();
+            _activeImeWindow = null;
+            _isImeFocused = false;
+            _textCaretVisible = false;
+
+            if (string.IsNullOrWhiteSpace(item.Text))
+            {
+                _session.VectorAnnotations.Remove(item);
+                if (ReferenceEquals(_selectedAnnotation, item)) _selectedAnnotation = null;
+                if (ReferenceEquals(_hoveredTextAnnotation, item)) _hoveredTextAnnotation = null;
+            }
+            else
+            {
+                if (ReferenceEquals(_selectedAnnotation, item)) _selectedAnnotation = null;
+                if (ReferenceEquals(_hoveredTextAnnotation, item)) _hoveredTextAnnotation = null;
+                PushSnapshot("编辑文字");
+            }
+            RequestRenderAllScreens();
+        }
+
+        private void PerformUndo()
+        {
+            CommitTextEditingIfActive();
+            if (_session.UndoHistory.TryUndo(out var snap) && snap != null)
+            {
+                _selectedAnnotation = null;
+                _hoveredTextAnnotation = null;
+                _session.RestoreSnapshot(snap, null, _captured.PixelWidth, _captured.PixelHeight, _device, out _, out _);
+                RequestRenderAllScreens();
+            }
+        }
+
+        private void PerformRedo()
+        {
+            CommitTextEditingIfActive();
+            if (_session.UndoHistory.TryRedo(out var snap) && snap != null)
+            {
+                _selectedAnnotation = null;
+                _hoveredTextAnnotation = null;
+                _session.RestoreSnapshot(snap, null, _captured.PixelWidth, _captured.PixelHeight, _device, out _, out _);
+                RequestRenderAllScreens();
+            }
+        }
+
+        private void UpdateColorPickerAt(Point vPt, System.Drawing.Point screenPt, bool showDetail = false)
+        {
+            var fullDoc = _captured.EnsureFullLinearDocument();
+            var analysis = _captured.Topology.AnalyzeSelectionRegion(new Rect(vPt.X, vPt.Y, 1, 1));
+            var disp = analysis.EffectiveDisplayState;
+
+            int px = Math.Max(0, Math.Min(fullDoc.PixelWidth - 1, (int)Math.Floor(vPt.X)));
+            int py = Math.Max(0, Math.Min(fullDoc.PixelHeight - 1, (int)Math.Floor(vPt.Y)));
+            var peakMode = ColorPickerPreferences.CurrentPeakMode;
+
+            bool useSdrLayer = _previewSdrLayer && disp != null && disp.IsHdrDisplay;
+            float[] sourceLinear = fullDoc.WorkingLinearRgba;
+            if (useSdrLayer)
+            {
+                if (_cachedSdrLinearBuffer == null)
+                {
+                    var sdrSettings = new UltraHdrSdrLayerSettings
+                    {
+                        ReferenceWhiteMode = SdrReferenceWhiteMode.SystemSdrWhite,
+                        PreserveSdrUnchanged = true
+                    };
+                    _cachedSdrLinearBuffer = ImageEditorPipeline.BuildUltraHdrSdrBaseLinearRgba(fullDoc, sdrSettings, disp);
+                }
+                sourceLinear = _cachedSdrLinearBuffer;
+            }
+
+            var sample = ColorSampler.SamplePixel(
+                sourceLinear, fullDoc.PixelWidth, fullDoc.PixelHeight, px, py,
+                fullDoc.ColorInfo, disp, previewSdrLayer: useSdrLayer, peakMode);
+            var grid = ColorSampler.BuildMagnifierWorkingLinearBuffer(
+                sourceLinear, fullDoc.PixelWidth, fullDoc.PixelHeight, px, py,
+                fullDoc.ColorInfo, disp, previewSdrLayer: useSdrLayer);
+
+            _lastSampledPixel = sample;
+
+            if (_colorPickerPopup == null || _colorPickerPopup.IsDisposed)
+            {
+                _colorPickerPopup = new ScreenshotColorPickerPopupWindow(_device, _captured.Topology);
+            }
+            bool wasPopupVisible = _colorPickerPopup.Visible;
+            _colorPickerPopup.UpdateSampleAndPosition(
+                screenPt, sample, grid, fullDoc.ColorInfo, disp, ColorPickerPreferences.CurrentFormat, peakMode, previewSdrLayer: useSdrLayer);
+            if (!wasPopupVisible)
+            {
+                EnsureFloatingWindowsOnTop();
+            }
+
+            if (showDetail)
+            {
+                if (_colorDetailWindow == null || _colorDetailWindow.IsDisposed)
+                {
+                    _colorDetailWindow = new ColorDetailWindow(_device);
+                }
+                bool wasDetailVisible = _colorDetailWindow.Visible;
+                _colorDetailWindow.UpdateColor(sample, fullDoc.ColorInfo, disp, peakMode, previewSdrLayer: useSdrLayer);
+                if (!wasDetailVisible)
+                {
+                    _colorDetailWindow.PositionNearScreenPoint(screenPt);
+                    _colorDetailWindow.ShowNoActivate(null);
+                    _colorDetailWindow.PositionNearScreenPoint(screenPt);
+                    EnsureFloatingWindowsOnTop();
+                }
+            }
+        }
+
+        private bool HandleShortcutKey(VirtualKey key, bool wasKeyDown)
+        {
+            key = ShortcutKeyDeduplicator.NormalizeKey(key);
+            bool ctrlDown = (Control.ModifierKeys & Keys.Control) == Keys.Control;
+            bool shiftDown = (Control.ModifierKeys & Keys.Shift) == Keys.Shift;
+
+            if (key == VirtualKey.Escape)
+            {
+                if (_toolbarWindow != null && !_toolbarWindow.IsDisposed)
+                {
+                    if (_toolbarWindow.ToolbarPage.DismissActiveCustomColorFlyout())
+                        return true;
+                    if (_toolbarWindow.ToolbarPage.DismissAllOpenFlyouts())
+                        return true;
+                }
+                if (_editingTextAnnotation != null)
+                {
+                    CommitTextEditingIfActive();
+                    return true;
+                }
+                EndSession();
+                return true;
+            }
+
+            if (_editingTextAnnotation != null)
+                return false;
+
+            if (key == VirtualKey.Enter && _hasSelection && !ctrlDown)
+            {
+                CompleteCopyToClipboard();
+                return true;
+            }
+
+            if (ctrlDown && key == VirtualKey.Z && !shiftDown)
+            {
+                if (_shortcutDedup.IsDuplicate(key, ctrlDown, shiftDown)) return true;
+                _shortcutDedup.RecordHandled(key, ctrlDown, shiftDown);
+                PerformUndo();
+                return true;
+            }
+            if (ctrlDown && ((key == VirtualKey.Z && shiftDown) || (key == VirtualKey.Y && !shiftDown)))
+            {
+                if (_shortcutDedup.IsDuplicate(key, ctrlDown, shiftDown)) return true;
+                _shortcutDedup.RecordHandled(key, ctrlDown, shiftDown);
+                PerformRedo();
+                return true;
+            }
+            if (key == VirtualKey.Delete && _selectedAnnotation != null)
+            {
+                if (ReferenceEquals(_hoveredTextAnnotation, _selectedAnnotation))
+                    _hoveredTextAnnotation = null;
+                _session.VectorAnnotations.Remove(_selectedAnnotation);
+                _selectedAnnotation = null;
+                PushSnapshot("删除标注");
+                RequestRenderAllScreens();
+                return true;
+            }
+
+            if (_activeTool == ScreenshotToolMode.ColorPicker && _lastSampledPixel != null && !wasKeyDown)
+            {
+                if (key == VirtualKey.Shift)
+                {
+                    var fmt = ColorPickerPreferences.CycleNext();
+                    _colorPickerPopup?.UpdateFormatOnly(fmt);
+                    return true;
+                }
+                if (key == VirtualKey.Tab && !ctrlDown)
+                {
+                    var peak = ColorPickerPreferences.CycleNextPeakMode();
+                    _colorDetailWindow?.SetPeakMode(peak);
+                    UpdateColorPickerAt(GetVirtualCursorPx(), Cursor.Position);
+                    return true;
+                }
+                if (key == VirtualKey.C)
+                {
+                    string txt = ctrlDown
+                        ? _lastSampledPixel.FormatLuminanceValue()
+                        : _lastSampledPixel.FormatByMode(ColorPickerPreferences.CurrentFormat);
+                    ColorDetailWindow.TrySetClipboardText(txt);
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private LoadedImageDocument ExportSelection(
+            out List<InkStroke> strokes,
+            out List<long> zOrders,
+            out List<VectorAnnotation> annotations,
+            out DisplayColorState effectiveDisplay)
+        {
+            CommitTextEditingIfActive();
+            var fullDoc = _captured.EnsureFullLinearDocument();
+            var analysis = _captured.Topology.AnalyzeSelectionRegion(_selectionVirtualPx);
+            effectiveDisplay = analysis.EffectiveDisplayState;
+
+            return _session.ExportSubRegion(
+                fullDoc,
+                _selectionVirtualPx,
+                analysis.IsPureSdrRegion,
+                _device,
+                out strokes,
+                out zOrders,
+                out annotations);
+        }
+
+        private void CompleteCopyToClipboard()
+        {
+            if (!_hasSelection || _captured == null) return;
+            using (var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out var disp))
+            {
+                ImageSaveHelper.CopyDocumentToClipboard(
+                    subDoc, strokes, zOrders, anns, subDoc.PixelWidth, subDoc.PixelHeight, disp, _device);
+            }
+            EndSession();
+        }
+
+        private async Task CompleteSaveAsync()
+        {
+            if (!_hasSelection || _captured == null) return;
+            _isSavingDialogOpen = true;
+            for (int i = 0; i < _screenWindows.Count; i++)
+            {
+                _screenWindows[i].LockZOrderBelowPopups = false;
+            }
+            try
+            {
+                using (var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out var disp))
+                {
+                    string stamp = DateTime.Now.ToString("yyyy-MM-dd_HHmmss");
+                    var res = await ImageSaveHelper.SaveDocumentInteractiveAsync(
+                        _toolbarWindow,
+                        subDoc,
+                        strokes,
+                        zOrders,
+                        anns,
+                        subDoc.PixelWidth,
+                        subDoc.PixelHeight,
+                        disp,
+                        _device,
+                        $"Screenshot_{stamp}");
+                    if (res.Saved)
+                    {
+                        EndSession();
+                    }
+                }
+            }
+            catch (Exception ex)
+            {
+                MessageBox.Show($"保存截图失败: {ex.Message}", "错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            finally
+            {
+                _isSavingDialogOpen = false;
+                if (!_isEnding && !_isDisposed)
+                {
+                    for (int i = 0; i < _screenWindows.Count; i++)
+                    {
+                        _screenWindows[i].LockZOrderBelowPopups = true;
+                    }
+                    EnsureFloatingWindowsOnTop();
+                }
+            }
+        }
+
+        private void CompleteOpenInEditor()
+        {
+            if (!_hasSelection || _captured == null) return;
+            var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out _);
+            var handler = OpenInEditorRequested;
+            EndSession();
+            handler?.Invoke(this, (subDoc, strokes, zOrders, anns));
+        }
+
+        #region 命中测试辅助
+
+        private int HitTestSelectionHandles(Point pt, double tol)
+        {
+            if (!_hasSelection) return 0;
+            var r = _selectionVirtualPx;
+            int mask = 0;
+            if (Math.Abs(pt.X - r.Left) <= tol && pt.Y >= r.Top - tol && pt.Y <= r.Bottom + tol) mask |= 1;
+            if (Math.Abs(pt.X - r.Right) <= tol && pt.Y >= r.Top - tol && pt.Y <= r.Bottom + tol) mask |= 4;
+            if (Math.Abs(pt.Y - r.Top) <= tol && pt.X >= r.Left - tol && pt.X <= r.Right + tol) mask |= 2;
+            if (Math.Abs(pt.Y - r.Bottom) <= tol && pt.X >= r.Left - tol && pt.X <= r.Right + tol) mask |= 8;
+            return mask;
+        }
+
+        private static CoreCursorType CursorForHandleMask(int mask)
+        {
+            if (mask == (1 | 2) || mask == (4 | 8)) return CoreCursorType.SizeNorthwestSoutheast;
+            if (mask == (4 | 2) || mask == (1 | 8)) return CoreCursorType.SizeNortheastSouthwest;
+            if ((mask & (1 | 4)) != 0) return CoreCursorType.SizeWestEast;
+            return CoreCursorType.SizeNorthSouth;
+        }
+
+        private static int HitTestArrowHandles(VectorAnnotation ann, Point pt, double tol)
+        {
+            var mid = ann.GetEffectiveMidPoint();
+            if (Dist(pt, new Point(ann.StartX, ann.StartY)) <= tol) return 0;
+            if (Dist(pt, mid) <= tol) return 1;
+            if (Dist(pt, new Point(ann.EndX, ann.EndY)) <= tol) return 2;
+            return -1;
+        }
+
+        private static int HitTestBoxHandles(VectorAnnotation ann, Point pt, double tol)
+        {
+            double l = ann.X, t = ann.Y, r = ann.X + ann.Width, b = ann.Y + ann.Height;
+            double mx = (l + r) * 0.5, my = (t + b) * 0.5;
+            var pts = new[] { new Point(l, t), new Point(mx, t), new Point(r, t), new Point(r, my), new Point(r, b), new Point(mx, b), new Point(l, b), new Point(l, my) };
+            for (int i = 0; i < pts.Length; i++)
+            {
+                if (Dist(pt, pts[i]) <= tol) return i;
+            }
+            return -1;
+        }
+
+        private static int HitTestRectCornerArcs(VectorAnnotation ann, Point pt, double dpiScale)
+        {
+            return AnnotationInteractionGeometry.HitTestRectCornerArcs(
+                new Rect(ann.X, ann.Y, ann.Width, ann.Height),
+                pt,
+                dpiScale);
+        }
+
+        private static double ClampMovePosition(double desired, double itemSize, double canvasSize)
+        {
+            if (itemSize <= canvasSize)
+                return Math.Max(0.0, Math.Min(canvasSize - itemSize, desired));
+            return Math.Max(canvasSize - itemSize, Math.Min(0.0, desired));
+        }
+
+        private static CoreCursorType CursorForBoxHandle(int idx) => idx switch
+        {
+            0 or 4 => CoreCursorType.SizeNorthwestSoutheast,
+            2 or 6 => CoreCursorType.SizeNortheastSouthwest,
+            1 or 5 => CoreCursorType.SizeNorthSouth,
+            _ => CoreCursorType.SizeWestEast
+        };
+
+        private VectorAnnotation FindTopAnnotationOfTool(ScreenshotToolMode tool, Point pt, double tol)
+        {
+            AnnotationKind target = tool switch
+            {
+                ScreenshotToolMode.Rectangle => AnnotationKind.Rectangle,
+                ScreenshotToolMode.Ellipse => AnnotationKind.Ellipse,
+                ScreenshotToolMode.Text => AnnotationKind.Text,
+                ScreenshotToolMode.Arrow => AnnotationKind.Arrow,
+                _ => AnnotationKind.Rectangle
+            };
+
+            for (int i = _session.VectorAnnotations.Count - 1; i >= 0; i--)
+            {
+                var a = _session.VectorAnnotations[i];
+                if (a != null && a.Kind == target && a.IntersectsSegment(pt, pt, tol))
+                    return a;
+            }
+            return null;
+        }
+
+        private static void SnapArrowAngle(double startX, double startY, ref double endX, ref double endY)
+        {
+            double dx = endX - startX;
+            double dy = endY - startY;
+            double len = Math.Sqrt(dx * dx + dy * dy);
+            if (len < 1e-3) return;
+            double angle = Math.Atan2(dy, dx);
+            double snapped = Math.Round(angle / (Math.PI / 4.0)) * (Math.PI / 4.0);
+            endX = startX + Math.Cos(snapped) * len;
+            endY = startY + Math.Sin(snapped) * len;
+        }
+
+        private static double Dist(Point a, Point b)
+        {
+            double dx = a.X - b.X;
+            double dy = a.Y - b.Y;
+            return Math.Sqrt(dx * dx + dy * dy);
+        }
+
+        #endregion
+
+        private sealed class ScreenshotKeyFilter : IMessageFilter
+        {
+            private readonly ScreenshotSessionController _owner;
+            private const int WM_KEYDOWN = 0x0100;
+            private const int WM_KEYUP = 0x0101;
+            private const int WM_SYSKEYDOWN = 0x0104;
+            private const int WM_SYSKEYUP = 0x0105;
+
+            public ScreenshotKeyFilter(ScreenshotSessionController owner) => _owner = owner;
+
+            public bool PreFilterMessage(ref Message m)
+            {
+                bool isDown = m.Msg == WM_KEYDOWN || m.Msg == WM_SYSKEYDOWN;
+                bool isUp = m.Msg == WM_KEYUP || m.Msg == WM_SYSKEYUP;
+                if (!isDown && !isUp) return false;
+
+                VirtualKey key = (int)m.WParam switch
+                {
+                    0x1B => VirtualKey.Escape,
+                    0x0D => VirtualKey.Enter,
+                    0x09 => VirtualKey.Tab,
+                    0x10 or 0xA0 or 0xA1 => VirtualKey.Shift,
+                    0x43 => VirtualKey.C,
+                    0x59 => VirtualKey.Y,
+                    0x5A => VirtualKey.Z,
+                    0x2E => VirtualKey.Delete,
+                    _ => VirtualKey.None
+                };
+                if (key == VirtualKey.None) return false;
+
+                if (isUp)
+                {
+                    _owner._shortcutDedup.NotifyKeyUp(key);
+                    return false;
+                }
+
+                if (_owner._isSavingDialogOpen)
+                    return false;
+
+                bool wasDown = (m.LParam.ToInt64() & 0x40000000L) != 0;
+                return _owner.HandleShortcutKey(key, wasDown);
+            }
+        }
+
+        public void EndSession()
+        {
+            if (_isEnding) return;
+            _isEnding = true;
+            Dispose();
+            SessionEnded?.Invoke(this, EventArgs.Empty);
+        }
+
+        public void Dispose()
+        {
+            if (_isDisposed) return;
+            _isDisposed = true;
+            _isEnding = true;
+
+            StopRenderHook();
+            _caretTimer?.Stop();
+            _caretTimer = null;
+
+            if (_keyFilter != null)
+            {
+                System.Windows.Forms.Application.RemoveMessageFilter(_keyFilter);
+                _keyFilter = null;
+            }
+
+            if (_colorDetailWindow != null)
+            {
+                if (!_colorDetailWindow.IsDisposed) _colorDetailWindow.Close();
+                _colorDetailWindow.Dispose();
+                _colorDetailWindow = null;
+            }
+
+            if (_colorPickerPopup != null)
+            {
+                if (!_colorPickerPopup.IsDisposed) _colorPickerPopup.Close();
+                _colorPickerPopup.Dispose();
+                _colorPickerPopup = null;
+            }
+
+            if (_selectionBadgeWindow != null)
+            {
+                if (!_selectionBadgeWindow.IsDisposed) _selectionBadgeWindow.Close();
+                _selectionBadgeWindow.Dispose();
+                _selectionBadgeWindow = null;
+            }
+
+            if (_toolbarWindow != null)
+            {
+                if (!_toolbarWindow.IsDisposed) _toolbarWindow.Close();
+                _toolbarWindow.Dispose();
+                _toolbarWindow = null;
+            }
+
+            _cachedSdrLinearBuffer = null;
+
+            for (int i = 0; i < _screenWindows.Count; i++)
+            {
+                var w = _screenWindows[i];
+                if (!w.IsDisposed) w.Close();
+                w.Dispose();
+            }
+            _screenWindows.Clear();
+
+            _captured?.Dispose();
+            _captured = null;
+
+            try
+            {
+                var cw = Window.Current?.CoreWindow;
+                if (cw != null)
+                {
+                    cw.PointerCursor = new CoreCursor(CoreCursorType.Arrow, 0);
+                }
+            }
+            catch { }
+        }
+    }
+}

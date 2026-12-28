@@ -64,6 +64,9 @@ namespace MicroWinUI.Rendering
         private float _cachedStaticGain = float.NaN;
         private double _cachedStaticInkW = double.NaN;
         private double _cachedStaticInkH = double.NaN;
+        private Vector2 _cachedStaticViewportOffset = Vector2.Zero;
+        private float _cachedStaticStrokeScaleX = -1.0f;
+        private float _cachedStaticStrokeScaleY = -1.0f;
         private long _dryStaticBaseStamp = 0;
 
         private bool _dryOutputInitialized = false;
@@ -626,6 +629,86 @@ namespace MicroWinUI.Rendering
         }
 
         /// <summary>
+        /// 为分屏切片纯 GPU 更新实时荧光笔滤光掩膜（笔迹以全虚拟桌面物理像素坐标系存储）
+        /// </summary>
+        public void UpdateLiveHighlighterMaskForSlice(
+            InkStroke liveStroke,
+            int targetPxW,
+            int targetPxH,
+            Vector2 viewportOffsetPx)
+        {
+            if (_disposed || liveStroke == null || targetPxW <= 0 || targetPxH <= 0)
+                return;
+
+            if (_liveMaskRt == null || _liveMaskW != targetPxW || _liveMaskH != targetPxH)
+            {
+                _liveMaskRt?.Dispose();
+                _liveMaskRt = new CanvasRenderTarget(
+                    _device,
+                    targetPxW,
+                    targetPxH,
+                    96.0f,
+                    DirectXPixelFormat.B8G8R8A8UIntNormalized,
+                    CanvasAlphaMode.Premultiplied);
+                _liveMaskW = targetPxW;
+                _liveMaskH = targetPxH;
+            }
+
+            var clone = liveStroke.Clone();
+            var attr = clone.DrawingAttributes;
+            attr.DrawAsHighlighter = false;
+            attr.Color = Color.FromArgb(255, attr.Color.R, attr.Color.G, attr.Color.B);
+            clone.DrawingAttributes = attr;
+
+            using (var ds = _liveMaskRt.CreateDrawingSession())
+            {
+                ds.Clear(Colors.Transparent);
+                ds.Transform = Matrix3x2.CreateTranslation(-viewportOffsetPx.X, -viewportOffsetPx.Y);
+                ds.DrawInk(new[] { clone });
+            }
+
+            _liveOverlayMode = LiveInkOverlayMode.HighlighterMultiply;
+        }
+
+        /// <summary>
+        /// 为分屏切片纯 GPU 更新实时圆珠笔/铅笔笔迹 sRGB 掩膜（笔迹以全虚拟桌面物理像素坐标系存储）
+        /// </summary>
+        public void UpdateLiveSourceOverInkMaskForSlice(
+            InkStroke liveStroke,
+            int targetPxW,
+            int targetPxH,
+            Vector2 viewportOffsetPx,
+            float inkWhiteGain)
+        {
+            if (_disposed || liveStroke == null || targetPxW <= 0 || targetPxH <= 0)
+                return;
+
+            if (_liveMaskRt == null || _liveMaskW != targetPxW || _liveMaskH != targetPxH)
+            {
+                _liveMaskRt?.Dispose();
+                _liveMaskRt = new CanvasRenderTarget(
+                    _device,
+                    targetPxW,
+                    targetPxH,
+                    96.0f,
+                    DirectXPixelFormat.B8G8R8A8UIntNormalized,
+                    CanvasAlphaMode.Premultiplied);
+                _liveMaskW = targetPxW;
+                _liveMaskH = targetPxH;
+            }
+
+            using (var ds = _liveMaskRt.CreateDrawingSession())
+            {
+                ds.Clear(Colors.Transparent);
+                ds.Transform = Matrix3x2.CreateTranslation(-viewportOffsetPx.X, -viewportOffsetPx.Y);
+                ds.DrawInk(new[] { liveStroke });
+            }
+
+            _liveOverlayWhiteGain = inkWhiteGain;
+            _liveOverlayMode = LiveInkOverlayMode.SourceOverLinear;
+        }
+
+        /// <summary>
         /// 清除实时荧光笔叠加滤光掩膜
         /// </summary>
         public void ClearLiveHighlighterMask()
@@ -662,7 +745,8 @@ namespace MicroWinUI.Rendering
             DisplayColorState display,
             double logicalWidth,
             double logicalHeight,
-            bool syncVBlank = true)
+            bool syncVBlank = true,
+            Action<CanvasDrawingSession, Rect, DisplayColorState, DirectXPixelFormat> afterRenderOverlay = null)
         {
             var displayBitmap = document?.ActiveDisplayGpuBitmap;
             if (_disposed || panel == null || document == null || displayBitmap == null)
@@ -671,10 +755,58 @@ namespace MicroWinUI.Rendering
             if (logicalWidth <= 0 || logicalHeight <= 0)
                 return;
 
-            DirectXPixelFormat targetFormat = SelectTargetPixelFormat(display);
-
             int maxDim = Math.Min((int)_device.MaximumBitmapSizeInPixels, 8192);
             ComputeTargetSize(document.PixelWidth, document.PixelHeight, maxDim, out int targetPxW, out int targetPxH);
+
+            // 若处于“预览 SDR 层”模式，使用临时 SDR 相对亮度描述渲染，不修改原文档 ColorInfo
+            var renderColorInfo = document.ColorInfo;
+            if (document.PreviewSdrLayer)
+            {
+                renderColorInfo = new ImageColorInfo
+                {
+                    Kind = ColorEncodingKind.Srgb,
+                    LuminanceReference = LuminanceReference.SdrRelative,
+                    IsHdr = false
+                };
+            }
+
+            RenderSliceToPanel(
+                panel,
+                displayBitmap,
+                renderColorInfo,
+                display,
+                targetPxW,
+                targetPxH,
+                logicalWidth,
+                logicalHeight,
+                drawCheckerboard: document.HasAlpha,
+                syncVBlank: syncVBlank,
+                afterRenderOverlay: afterRenderOverlay);
+        }
+
+        /// <summary>
+        /// 直接将指定切片 GPU 位图（已合成或底图）渲染到 CanvasSwapChainPanel，支持在同一会话内叠加覆盖层 UI（选区暗罩/框/把手/光标）。
+        /// </summary>
+        public void RenderSliceToPanel(
+            CanvasSwapChainPanel panel,
+            CanvasBitmap displayBitmap,
+            ImageColorInfo renderColorInfo,
+            DisplayColorState display,
+            int targetPxW,
+            int targetPxH,
+            double logicalWidth,
+            double logicalHeight,
+            bool drawCheckerboard = false,
+            bool syncVBlank = true,
+            Action<CanvasDrawingSession, Rect, DisplayColorState, DirectXPixelFormat> afterRenderOverlay = null)
+        {
+            if (_disposed || panel == null || displayBitmap == null)
+                return;
+
+            if (logicalWidth <= 0 || logicalHeight <= 0 || targetPxW <= 0 || targetPxH <= 0)
+                return;
+
+            DirectXPixelFormat targetFormat = SelectTargetPixelFormat(display);
 
             if (_swapChain == null ||
                 _currentSwapChainFormat != targetFormat ||
@@ -700,18 +832,7 @@ namespace MicroWinUI.Rendering
             // 将 SwapChain 物理像素映射到面板逻辑尺寸（SwapChainPanel 会自动叠加 CompositionScale）
             _swapChain.TransformMatrix = ComputeSwapChainTransform(logicalWidth, logicalHeight, targetPxW, targetPxH);
 
-            // 若处于“预览 SDR 层”模式，使用临时 SDR 相对亮度描述渲染，不修改原文档 ColorInfo
-            var renderColorInfo = document.ColorInfo;
-            if (document.PreviewSdrLayer)
-            {
-                renderColorInfo = new ImageColorInfo
-                {
-                    Kind = ColorEncodingKind.Srgb,
-                    LuminanceReference = LuminanceReference.SdrRelative,
-                    IsHdr = false
-                };
-            }
-
+            var destRect = new Rect(0, 0, targetPxW, targetPxH);
             using (var ds = _swapChain.CreateDrawingSession(Colors.Transparent))
             {
                 RenderToSession(
@@ -720,11 +841,13 @@ namespace MicroWinUI.Rendering
                     renderColorInfo,
                     display,
                     targetFormat,
-                    new Rect(0, 0, targetPxW, targetPxH),
-                    drawCheckerboard: document.HasAlpha,
+                    destRect,
+                    drawCheckerboard: drawCheckerboard,
                     liveHighlighterMaskBgra: _liveOverlayMode == LiveInkOverlayMode.HighlighterMultiply ? _liveMaskRt : null,
                     liveSourceOverInkBgra: _liveOverlayMode == LiveInkOverlayMode.SourceOverLinear ? _liveMaskRt : null,
                     liveSourceOverWhiteGain: _liveOverlayWhiteGain);
+
+                afterRenderOverlay?.Invoke(ds, destRect, display, targetFormat);
             }
 
             if (syncVBlank)
@@ -762,7 +885,10 @@ namespace MicroWinUI.Rendering
             IReadOnlyList<VectorAnnotation> annotations = null,
             Guid? editingTextId = null,
             long strokesVersion = -1,
-            IReadOnlyList<long> strokeZOrders = null)
+            IReadOnlyList<long> strokeZOrders = null,
+            Vector2 viewportOffsetPx = default,
+            float strokeScaleX = -1.0f,
+            float strokeScaleY = -1.0f)
         {
             if (_disposed || baseBitmap == null) return baseBitmap;
 
@@ -799,7 +925,10 @@ namespace MicroWinUI.Rendering
                     ref _dryPingPongRt,
                     _dryScratchBgra,
                     disposeIntermediatesOnFailure: false,
-                    strokeZOrders: strokeZOrders);
+                    strokeZOrders: strokeZOrders,
+                    viewportOffsetPx: viewportOffsetPx,
+                    strokeScaleX: strokeScaleX,
+                    strokeScaleY: strokeScaleY);
 
                 _dryOutputInitialized = false;
                 _dryOutputStaticRef = null;
@@ -827,7 +956,11 @@ namespace MicroWinUI.Rendering
                     _cachedStaticStrokeVersion == strokesVersion &&
                     Math.Abs(_cachedStaticGain - inkWhiteGain) < 1e-4f &&
                     Math.Abs(_cachedStaticInkW - inkCanvasWidth) < 0.01 &&
-                    Math.Abs(_cachedStaticInkH - inkCanvasHeight) < 0.01;
+                    Math.Abs(_cachedStaticInkH - inkCanvasHeight) < 0.01 &&
+                    Math.Abs(_cachedStaticViewportOffset.X - viewportOffsetPx.X) < 0.01f &&
+                    Math.Abs(_cachedStaticViewportOffset.Y - viewportOffsetPx.Y) < 0.01f &&
+                    Math.Abs(_cachedStaticStrokeScaleX - strokeScaleX) < 1e-4f &&
+                    Math.Abs(_cachedStaticStrokeScaleY - strokeScaleY) < 1e-4f;
 
                 if (!canReuseStatic)
                 {
@@ -851,13 +984,19 @@ namespace MicroWinUI.Rendering
                         ref _dryPingPongRt,
                         _dryScratchBgra,
                         disposeIntermediatesOnFailure: false,
-                        strokeZOrders: strokeZOrders);
+                        strokeZOrders: strokeZOrders,
+                        viewportOffsetPx: viewportOffsetPx,
+                        strokeScaleX: strokeScaleX,
+                        strokeScaleY: strokeScaleY);
 
                     _cachedStaticBaseSource = baseBitmap;
                     _cachedStaticStrokeVersion = strokesVersion;
                     _cachedStaticGain = inkWhiteGain;
                     _cachedStaticInkW = inkCanvasWidth;
                     _cachedStaticInkH = inkCanvasHeight;
+                    _cachedStaticViewportOffset = viewportOffsetPx;
+                    _cachedStaticStrokeScaleX = strokeScaleX;
+                    _cachedStaticStrokeScaleY = strokeScaleY;
                     _dryStaticBaseStamp++;
                     _dryOutputInitialized = false;
                     _lastVectorDirtyRect = null;
@@ -880,7 +1019,11 @@ namespace MicroWinUI.Rendering
                 ? SrgbToLinearLut
                 : BuildSrgbToLinearLut(inkWhiteGain);
 
-            Rect? curVecBounds = ComputeVisibleAnnotationsDirtyRect(annotations, editingTextId, width, height);
+            Matrix3x2 vectorTransform = (Math.Abs(viewportOffsetPx.X) > 0.001f || Math.Abs(viewportOffsetPx.Y) > 0.001f)
+                ? Matrix3x2.CreateTranslation(-viewportOffsetPx.X, -viewportOffsetPx.Y)
+                : Matrix3x2.Identity;
+
+            Rect? curVecBounds = ComputeVisibleAnnotationsDirtyRect(annotations, editingTextId, width, height, viewportOffsetPx);
             bool canIncremental =
                 _dryOutputInitialized &&
                 ReferenceEquals(_dryOutputStaticRef, staticSource) &&
@@ -897,6 +1040,7 @@ namespace MicroWinUI.Rendering
                 {
                     using (var dsOut = _dryOutputRt.CreateDrawingSession())
                     {
+                        dsOut.Blend = CanvasBlend.Copy;
                         dsOut.DrawImage(staticSource, dirty, dirty);
                     }
 
@@ -907,8 +1051,8 @@ namespace MicroWinUI.Rendering
                             dsVec.Blend = CanvasBlend.Copy;
                             dsVec.FillRectangle(dirty, Colors.Transparent);
                             dsVec.Blend = CanvasBlend.SourceOver;
-                            dsVec.Transform = Matrix3x2.Identity;
-                            using (dsVec.CreateLayer(1.0f, dirty))
+                            dsVec.Transform = vectorTransform;
+                            using (dsVec.CreateLayer(1.0f, new Rect(dirty.X + viewportOffsetPx.X, dirty.Y + viewportOffsetPx.Y, dirty.Width, dirty.Height)))
                             {
                                 VectorAnnotationRenderer.DrawAnnotations(dsVec, annotations, editingTextId);
                             }
@@ -945,7 +1089,7 @@ namespace MicroWinUI.Rendering
             using (var dsVec = _dryScratchBgra.CreateDrawingSession())
             {
                 dsVec.Clear(Colors.Transparent);
-                dsVec.Transform = Matrix3x2.Identity;
+                dsVec.Transform = vectorTransform;
                 VectorAnnotationRenderer.DrawAnnotations(dsVec, annotations, editingTextId);
             }
 
@@ -987,7 +1131,8 @@ namespace MicroWinUI.Rendering
             IReadOnlyList<VectorAnnotation> annotations,
             Guid? editingTextId,
             int width,
-            int height)
+            int height,
+            Vector2 viewportOffsetPx = default)
         {
             if (annotations == null || annotations.Count == 0)
                 return null;
@@ -1026,8 +1171,8 @@ namespace MicroWinUI.Rendering
                 }
 
                 var expanded = new Rect(
-                    b.Left - pad,
-                    b.Top - pad,
+                    b.Left - pad - viewportOffsetPx.X,
+                    b.Top - pad - viewportOffsetPx.Y,
                     b.Width + pad * 2.0,
                     b.Height + pad * 2.0);
                 union = UnionRect(union, expanded);
@@ -1125,7 +1270,10 @@ namespace MicroWinUI.Rendering
             float inkWhiteGain,
             IReadOnlyList<VectorAnnotation> annotations,
             Guid? excludeAnnotationId = null,
-            IReadOnlyList<long> strokeZOrders = null)
+            IReadOnlyList<long> strokeZOrders = null,
+            Vector2 viewportOffsetPx = default,
+            float strokeScaleX = -1.0f,
+            float strokeScaleY = -1.0f)
         {
             if (device == null) throw new ArgumentNullException(nameof(device));
             if (baseBitmap == null) throw new ArgumentNullException(nameof(baseBitmap));
@@ -1170,7 +1318,10 @@ namespace MicroWinUI.Rendering
                     ref pingPongRt,
                     scratchBgra,
                     disposeIntermediatesOnFailure: true,
-                    strokeZOrders: strokeZOrders);
+                    strokeZOrders: strokeZOrders,
+                    viewportOffsetPx: viewportOffsetPx,
+                    strokeScaleX: strokeScaleX,
+                    strokeScaleY: strokeScaleY);
             }
             finally
             {
@@ -1192,7 +1343,10 @@ namespace MicroWinUI.Rendering
             ref CanvasRenderTarget pingPongRt,
             CanvasRenderTarget scratchBgra,
             bool disposeIntermediatesOnFailure,
-            IReadOnlyList<long> strokeZOrders = null)
+            IReadOnlyList<long> strokeZOrders = null,
+            Vector2 viewportOffsetPx = default,
+            float strokeScaleX = -1.0f,
+            float strokeScaleY = -1.0f)
         {
             int width = (int)baseBitmap.SizeInPixels.Width;
             int height = (int)baseBitmap.SizeInPixels.Height;
@@ -1209,14 +1363,26 @@ namespace MicroWinUI.Rendering
                 if (batches.Count == 0)
                     return curRt;
 
-                Matrix3x2 transform = Matrix3x2.Identity;
-                if (inkCanvasWidth > 0 && inkCanvasHeight > 0)
+                Matrix3x2 scaleMat = Matrix3x2.Identity;
+                if (strokeScaleX > 0.0f && strokeScaleY > 0.0f)
+                {
+                    scaleMat = Matrix3x2.CreateScale(strokeScaleX, strokeScaleY);
+                }
+                else if (inkCanvasWidth > 0 && inkCanvasHeight > 0)
                 {
                     float sx = (float)(width / inkCanvasWidth);
                     float sy = (float)(height / inkCanvasHeight);
                     if (!float.IsNaN(sx) && !float.IsNaN(sy) && !float.IsInfinity(sx) && !float.IsInfinity(sy))
-                        transform = Matrix3x2.CreateScale(sx, sy);
+                        scaleMat = Matrix3x2.CreateScale(sx, sy);
                 }
+
+                bool hasOffset = Math.Abs(viewportOffsetPx.X) > 0.001f || Math.Abs(viewportOffsetPx.Y) > 0.001f;
+                Matrix3x2 vectorTransform = hasOffset
+                    ? Matrix3x2.CreateTranslation(-viewportOffsetPx.X, -viewportOffsetPx.Y)
+                    : Matrix3x2.Identity;
+                Matrix3x2 transform = hasOffset
+                    ? scaleMat * vectorTransform
+                    : scaleMat;
 
                 float[] penLut = Math.Abs(inkWhiteGain - 1.0f) < 1e-4f
                     ? SrgbToLinearLut
@@ -1315,7 +1481,7 @@ namespace MicroWinUI.Rendering
                         using (var dsVec = scratchBgra.CreateDrawingSession())
                         {
                             dsVec.Clear(Colors.Transparent);
-                            dsVec.Transform = Matrix3x2.Identity;
+                            dsVec.Transform = vectorTransform;
                             VectorAnnotationRenderer.DrawAnnotations(dsVec, batch.Annotations, editingTextId);
                         }
 

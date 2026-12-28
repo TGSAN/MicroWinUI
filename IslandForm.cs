@@ -53,6 +53,29 @@ namespace MicroWinUICore
 
         public bool ManageCoreWindowPosition { get; set; } = true;
 
+        /// <summary>
+        /// 将 Win32 前台激活与键盘焦点同步到 XAML Island 的子桥接窗口，确保无边框工具窗内的 TextBox 稳定接收按键与 IME 输入。
+        /// </summary>
+        public void FocusXamlIsland()
+        {
+            if (IsDisposed || !IsHandleCreated || !Visible)
+                return;
+
+            try
+            {
+                Win32API.SetForegroundWindow(Handle);
+                Activate();
+
+                if (!xamlHost.IsDisposed && xamlHost.IsHandleCreated)
+                {
+                    xamlHost.Focus();
+                    IntPtr childHwnd = Win32API.GetWindow(xamlHost.Handle, Win32API.GW_CHILD);
+                    Win32API.SetFocus(childHwnd != IntPtr.Zero ? childHwnd : xamlHost.Handle);
+                }
+            }
+            catch { }
+        }
+
         public UIElement Content
         {
             get

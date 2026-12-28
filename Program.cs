@@ -1,4 +1,5 @@
 ﻿using MicroWinUI;
+using MicroWinUI.Tray;
 using System;
 using System.Windows.Forms;
 
@@ -12,17 +13,28 @@ namespace MicroWinUICore
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
-            string initialPath = (args != null && args.Length > 0) ? args[0] : null;
+            bool openEditor = false;
+            string initialPath = null;
+            if (args != null && args.Length > 0)
+            {
+                if (string.Equals(args[0], "--editor", StringComparison.OrdinalIgnoreCase))
+                {
+                    openEditor = true;
+                    if (args.Length > 1) initialPath = args[1];
+                }
+                else
+                {
+                    openEditor = true;
+                    initialPath = args[0];
+                }
+            }
 
             App app = new();
 
-            var window = new IslandWindow();
-            window.Content = new MainPage(window, initialPath);
-            window.ClientSize = new System.Drawing.Size(1280, 720);
-            window.Text = "MicroWinUI HDR 图像编辑器";
-            window.ShowIcon = false;
-
-            Application.Run(window);
+            using (var context = new TrayApplicationContext(openEditorOnStart: openEditor, initialImagePath: initialPath))
+            {
+                Application.Run(context);
+            }
 
             app.Close();
         }

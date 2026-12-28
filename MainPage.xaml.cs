@@ -43,15 +43,22 @@ namespace MicroWinUI
         private DisplayInformation _displayInfo;
         private readonly string _initialFilePath;
 
+        // 共享编辑会话与工具样式模型（独立编辑器与跨屏截图编辑器复用同一份核心逻辑）
+        private readonly EditorDocumentSession _session = new EditorDocumentSession(50);
+        private readonly ToolSettingsModel _toolSettings = new ToolSettingsModel();
+
         // Custom Drying：将干笔迹（含荧光笔）统一合成到 Win2D HDR SwapChain，彻底避免 XAML Backdrop 荧光笔白框过曝
         private readonly InkSynchronizer _inkSynchronizer;
-        private readonly InkStrokeContainer _dryStrokeContainer = new InkStrokeContainer();
-        private readonly List<long> _dryStrokeZOrders = new List<long>();
-        private long _nextLayerZOrder = 1;
-        private long _dryStrokesVersion = 0;
+        private InkStrokeContainer _dryStrokeContainer => _session.DryStrokeContainer;
+        private List<long> _dryStrokeZOrders => _session.DryStrokeZOrders;
+        private long _dryStrokesVersion => _session.DryStrokesVersion;
         private InkToolbarStencilButton _stencilButton;
-        private readonly List<VectorAnnotation> _vectorAnnotations = new List<VectorAnnotation>();
-        private Guid? _editingAnnotationId = null;
+        private List<VectorAnnotation> _vectorAnnotations => _session.VectorAnnotations;
+        private Guid? _editingAnnotationId
+        {
+            get => _session.EditingAnnotationId;
+            set => _session.EditingAnnotationId = value;
+        }
 
         private bool _isCurrentToolHighlighter = false;
         private bool _isCurrentToolPencil = false;
@@ -95,9 +102,13 @@ namespace MicroWinUI
         private const double Friction = 0.88;
         private const double VelocityThreshold = 0.1;
 
-        // 撤销 / 还原历史栈与延迟样式合并状态
-        private readonly UndoHistoryManager<EditorStateSnapshot> _undoHistory = new UndoHistoryManager<EditorStateSnapshot>(50);
-        private ImagePixelSnapshot _currentPixelSnapshot = null;
+        // 撤销 / 还原历史栈与延迟样式合并状态（委托给共享 _session）
+        private UndoHistoryManager<EditorStateSnapshot> _undoHistory => _session.UndoHistory;
+        private ImagePixelSnapshot _currentPixelSnapshot
+        {
+            get => _session.CurrentPixelSnapshot;
+            set => _session.CurrentPixelSnapshot = value;
+        }
         private bool _eraserDidModifyDuringStroke = false;
         private DispatcherTimer _deferredUndoTimer = null;
         private string _deferredUndoActionName = null;
@@ -110,6 +121,7 @@ namespace MicroWinUI
         private ColorDetailWindow _colorDetailWindow = null;
         private readonly ShortcutKeyDeduplicator _shortcutDeduplicator = new ShortcutKeyDeduplicator();
         private HotkeyMessageFilter _hotkeyFilter = null;
+        private FlyoutDragCaptureGuard _flyoutDragGuard = null;
 
         // 连续键盘缩放动画目标追踪（快速连按 Ctrl++ / Ctrl+- 时累加目标不丢步）
         private float? _pendingZoomTarget = null;
@@ -187,47 +199,34 @@ namespace MicroWinUI
         private bool _toolMenusInitialized = false;
         private bool _isUpdatingToolSettingsUi = false;
 
-        // 矩形工具默认参数
-        private Color _rectColor = Color.FromArgb(255, 255, 59, 48);
-        private Color _rectFillColor = Color.FromArgb(255, 255, 59, 48);
-        private float _rectThickness = 4.0f;
-        private bool _rectFilled = false;
-        private float _rectCornerRatio = 0.0f;
+        // 矢量工具默认参数（转发至共享 _toolSettings）
+        private Color _rectColor { get => _toolSettings.RectColor; set => _toolSettings.RectColor = value; }
+        private Color _rectFillColor { get => _toolSettings.RectFillColor; set => _toolSettings.RectFillColor = value; }
+        private float _rectThickness { get => _toolSettings.RectThickness; set => _toolSettings.RectThickness = value; }
+        private bool _rectFilled { get => _toolSettings.RectFilled; set => _toolSettings.RectFilled = value; }
+        private float _rectCornerRatio { get => _toolSettings.RectCornerRatio; set => _toolSettings.RectCornerRatio = value; }
 
-        // 椭圆工具默认参数
-        private Color _ellipseColor = Color.FromArgb(255, 255, 59, 48);
-        private Color _ellipseFillColor = Color.FromArgb(255, 255, 59, 48);
-        private float _ellipseThickness = 4.0f;
-        private bool _ellipseFilled = false;
+        private Color _ellipseColor { get => _toolSettings.EllipseColor; set => _toolSettings.EllipseColor = value; }
+        private Color _ellipseFillColor { get => _toolSettings.EllipseFillColor; set => _toolSettings.EllipseFillColor = value; }
+        private float _ellipseThickness { get => _toolSettings.EllipseThickness; set => _toolSettings.EllipseThickness = value; }
+        private bool _ellipseFilled { get => _toolSettings.EllipseFilled; set => _toolSettings.EllipseFilled = value; }
 
-        // 文字工具默认参数
-        private string _textFontFamily = "Microsoft YaHei UI";
-        private float _textFontSize = 32.0f;
-        private Color _textColor = Color.FromArgb(255, 255, 59, 48);
-        private bool _textBold = false;
-        private bool _textItalic = false;
-        private bool _textHasOutline = false;
-        private float _textOutlineThickness = 2.0f;
-        private Color _textOutlineColor = Colors.Black;
+        private string _textFontFamily { get => _toolSettings.TextFontFamily; set => _toolSettings.TextFontFamily = value; }
+        private float _textFontSize { get => _toolSettings.TextFontSize; set => _toolSettings.TextFontSize = value; }
+        private Color _textColor { get => _toolSettings.TextColor; set => _toolSettings.TextColor = value; }
+        private bool _textBold { get => _toolSettings.TextBold; set => _toolSettings.TextBold = value; }
+        private bool _textItalic { get => _toolSettings.TextItalic; set => _toolSettings.TextItalic = value; }
+        private bool _textHasOutline { get => _toolSettings.TextHasOutline; set => _toolSettings.TextHasOutline = value; }
+        private float _textOutlineThickness { get => _toolSettings.TextOutlineThickness; set => _toolSettings.TextOutlineThickness = value; }
+        private Color _textOutlineColor { get => _toolSettings.TextOutlineColor; set => _toolSettings.TextOutlineColor = value; }
 
-        // 箭头和线段工具默认参数
-        private Color _arrowColor = Color.FromArgb(255, 255, 59, 48);
-        private float _arrowThickness = 4.0f;
-        private ArrowHeadStyle _arrowHeadStyle = ArrowHeadStyle.FilledTriangle;
-        private ArrowDirection _arrowDirection = ArrowDirection.Single;
-        private bool _arrowRounded = true;
+        private Color _arrowColor { get => _toolSettings.ArrowColor; set => _toolSettings.ArrowColor = value; }
+        private float _arrowThickness { get => _toolSettings.ArrowThickness; set => _toolSettings.ArrowThickness = value; }
+        private ArrowHeadStyle _arrowHeadStyle { get => _toolSettings.ArrowHeadStyle; set => _toolSettings.ArrowHeadStyle = value; }
+        private ArrowDirection _arrowDirection { get => _toolSettings.ArrowDirection; set => _toolSettings.ArrowDirection = value; }
+        private bool _arrowRounded { get => _toolSettings.ArrowRounded; set => _toolSettings.ArrowRounded = value; }
 
-        private static readonly Color[] PresetSwatchColors =
-        {
-            Color.FromArgb(255, 255, 59, 48),   // 红
-            Color.FromArgb(255, 255, 149, 0),   // 橙
-            Color.FromArgb(255, 255, 204, 0),   // 黄
-            Color.FromArgb(255, 52, 199, 89),   // 绿
-            Color.FromArgb(255, 0, 122, 255),   // 蓝
-            Color.FromArgb(255, 175, 82, 222),  // 紫
-            Color.FromArgb(255, 255, 255, 255), // 白
-            Color.FromArgb(255, 0, 0, 0)        // 黑
-        };
+        private static Color[] PresetSwatchColors => ToolSettingsModel.PresetSwatchColors;
 
         public MainPage(IslandWindow coreWindowHost, string initialFilePath = null)
         {
@@ -274,6 +273,7 @@ namespace MicroWinUI
             _deferredUndoTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(400) };
             _deferredUndoTimer.Tick += DeferredUndoTimer_Tick;
 
+            _flyoutDragGuard = new FlyoutDragCaptureGuard(this);
             Loaded += MainPage_Loaded;
             Unloaded += MainPage_Unloaded;
         }
@@ -283,6 +283,15 @@ namespace MicroWinUI
             InitializeToolMenusOnce();
             AttachDisplayEvents();
             AttachKeyboardEvents();
+            _flyoutDragGuard?.Attach();
+            if (SdrLayerButton?.Flyout != null)
+            {
+                SdrLayerButton.Flyout.Opened += (s, args) => _flyoutDragGuard?.NotifyPopupTreeActive();
+            }
+            if (BallpointPenButton != null) BallpointPenButton.Click += (s, args) => _flyoutDragGuard?.NotifyPopupTreeActive();
+            if (PencilButton != null) PencilButton.Click += (s, args) => _flyoutDragGuard?.NotifyPopupTreeActive();
+            if (HighlighterButton != null) HighlighterButton.Click += (s, args) => _flyoutDragGuard?.NotifyPopupTreeActive();
+            if (EraserButton != null) EraserButton.Click += (s, args) => _flyoutDragGuard?.NotifyPopupTreeActive();
             try
             {
                 var shadow = new ThemeShadow();
@@ -302,6 +311,7 @@ namespace MicroWinUI
 
         private void MainPage_Unloaded(object sender, RoutedEventArgs e)
         {
+            _flyoutDragGuard?.Dispose();
             StopInertia();
             StopLiveHighlighterRendering();
             StopCompositedRenderFrame();
@@ -592,80 +602,12 @@ namespace MicroWinUI
 
         private void RefreshColorSwatchesHighlight(StackPanel panel, Color cur)
         {
-            if (panel == null) return;
-            Brush accentBrush = null;
-            Brush normalBrush = null;
-            bool matchedPreset = false;
-            Button customBtn = null;
-
-            foreach (var child in panel.Children)
-            {
-                if (child is Button btn)
-                {
-                    if (btn.Tag is Color swColor)
-                    {
-                        bool selected = swColor.R == cur.R && swColor.G == cur.G && swColor.B == cur.B;
-                        if (selected) matchedPreset = true;
-                        double targetThickness = selected ? 2.5 : 1.0;
-                        if (Math.Abs(btn.BorderThickness.Left - targetThickness) > 0.01)
-                        {
-                            btn.BorderThickness = new Thickness(targetThickness);
-                            if (selected)
-                            {
-                                accentBrush ??= GetAccentBrush();
-                                btn.BorderBrush = accentBrush;
-                            }
-                            else
-                            {
-                                normalBrush ??= new SolidColorBrush(Color.FromArgb(140, 128, 128, 128));
-                                btn.BorderBrush = normalBrush;
-                            }
-                        }
-                    }
-                    else if (btn.Tag is string tag && tag == CustomColorButtonTag)
-                    {
-                        customBtn = btn;
-                    }
-                }
-            }
-
-            if (customBtn != null)
-            {
-                bool customSelected = !matchedPreset;
-                double targetThickness = customSelected ? 2.0 : 1.0;
-                if (Math.Abs(customBtn.BorderThickness.Left - targetThickness) > 0.01 ||
-                    (customSelected && customBtn.BorderBrush == null))
-                {
-                    customBtn.BorderThickness = new Thickness(targetThickness);
-                    if (customSelected)
-                    {
-                        accentBrush ??= GetAccentBrush();
-                        customBtn.BorderBrush = accentBrush;
-                    }
-                    else
-                    {
-                        customBtn.ClearValue(Control.BorderBrushProperty);
-                    }
-                }
-            }
+            ColorSwatchPanelHelper.RefreshHighlight(panel, cur);
         }
 
         private static void SetColorSwatchesPanelEnabled(StackPanel panel, bool enabled)
         {
-            if (panel == null) return;
-            if (panel.IsHitTestVisible != enabled)
-                panel.IsHitTestVisible = enabled;
-            double targetOpacity = enabled ? 1.0 : 0.45;
-            if (Math.Abs(panel.Opacity - targetOpacity) > 0.01)
-                panel.Opacity = targetOpacity;
-
-            foreach (var child in panel.Children)
-            {
-                if (child is Control ctrl && ctrl.IsEnabled != enabled)
-                {
-                    ctrl.IsEnabled = enabled;
-                }
-            }
+            ColorSwatchPanelHelper.SetPanelEnabled(panel, enabled);
         }
 
         private void SetTextOutlineControlsEnabled(bool hasOutline)
@@ -677,84 +619,12 @@ namespace MicroWinUI
 
         private void BuildColorSwatches(StackPanel panel, Func<Color> getter, Action<Color> setter)
         {
-            if (panel == null) return;
-            panel.Children.Clear();
-
-            foreach (var swatch in PresetSwatchColors)
-            {
-                Color captured = swatch;
-                var btn = new Button
-                {
-                    Width = 22,
-                    Height = 22,
-                    Padding = new Thickness(0),
-                    MinWidth = 0,
-                    MinHeight = 0,
-                    CornerRadius = new CornerRadius(11),
-                    Background = new SolidColorBrush(captured),
-                    Tag = captured,
-                    BorderThickness = new Thickness(1),
-                    BorderBrush = new SolidColorBrush(Color.FromArgb(140, 128, 128, 128))
-                };
-                btn.Click += (s, e) =>
-                {
-                    setter(captured);
-                    RefreshColorSwatchesHighlight(panel, getter());
-                };
-                panel.Children.Add(btn);
-            }
-
-            // 更多自定义颜色按钮（内嵌 UWP ColorPicker Flyout）
-            var customBtn = new Button
-            {
-                Width = 24,
-                Height = 22,
-                Padding = new Thickness(0),
-                MinWidth = 0,
-                MinHeight = 0,
-                CornerRadius = new CornerRadius(4),
-                BorderThickness = new Thickness(1),
-                Tag = CustomColorButtonTag,
-                Content = new FontIcon { Glyph = "\uE790", FontSize = 12 }
-            };
-            ToolTipService.SetToolTip(customBtn, "自定义颜色");
-            var picker = new ColorPicker
-            {
-                ColorSpectrumShape = ColorSpectrumShape.Box,
-                IsMoreButtonVisible = false,
-                IsColorSliderVisible = true,
-                IsColorChannelTextInputVisible = true,
-                IsHexInputVisible = true,
-                IsAlphaEnabled = false,
-                Color = getter()
-            };
-            bool isSyncingPicker = false;
-            picker.ColorChanged += (s, args) =>
-            {
-                if (isSyncingPicker || _isUpdatingToolSettingsUi) return;
-                var c = Color.FromArgb(255, args.NewColor.R, args.NewColor.G, args.NewColor.B);
-                Color existing = getter();
-                if (c.R == existing.R && c.G == existing.G && c.B == existing.B) return;
-                setter(c);
-                RefreshColorSwatchesHighlight(panel, getter());
-            };
-            var customFlyout = new Flyout { Content = picker };
-            customFlyout.Opening += (s, e) =>
-            {
-                isSyncingPicker = true;
-                try
-                {
-                    picker.Color = getter();
-                }
-                finally
-                {
-                    isSyncingPicker = false;
-                }
-            };
-            customBtn.Flyout = customFlyout;
-            panel.Children.Add(customBtn);
-
-            RefreshColorSwatchesHighlight(panel, getter());
+            ColorSwatchPanelHelper.BuildColorSwatches(
+                panel,
+                getter,
+                setter,
+                () => _isUpdatingToolSettingsUi,
+                constrainFlyoutToRootBounds: true);
         }
 
         private VectorAnnotation GetActiveStyledAnnotation(AnnotationKind kind)
@@ -949,92 +819,9 @@ namespace MicroWinUI
             }
         }
 
-        private long AllocateNextZOrder()
-        {
-            return _nextLayerZOrder++;
-        }
-
-        private void SyncDryStrokeZOrdersLength()
-        {
-            int strokeCount = _dryStrokeContainer.GetStrokes().Count;
-            if (_dryStrokeZOrders.Count > strokeCount)
-            {
-                _dryStrokeZOrders.RemoveRange(strokeCount, _dryStrokeZOrders.Count - strokeCount);
-            }
-            else
-            {
-                while (_dryStrokeZOrders.Count < strokeCount)
-                {
-                    _dryStrokeZOrders.Add(AllocateNextZOrder());
-                }
-            }
-        }
-
-        private void RecalculateNextLayerZOrder()
-        {
-            long maxZ = 0;
-            for (int i = 0; i < _dryStrokeZOrders.Count; i++)
-            {
-                if (_dryStrokeZOrders[i] > maxZ)
-                    maxZ = _dryStrokeZOrders[i];
-            }
-            for (int i = 0; i < _vectorAnnotations.Count; i++)
-            {
-                if (_vectorAnnotations[i] != null && _vectorAnnotations[i].ZOrder > maxZ)
-                    maxZ = _vectorAnnotations[i].ZOrder;
-            }
-            _nextLayerZOrder = maxZ + 1;
-        }
-
         private VectorAnnotation CreateAnnotationTemplate(AnnotationKind kind)
         {
-            long zOrder = AllocateNextZOrder();
-            return kind switch
-            {
-                AnnotationKind.Rectangle => new VectorAnnotation
-                {
-                    Kind = AnnotationKind.Rectangle,
-                    ZOrder = zOrder,
-                    StrokeColor = _rectColor,
-                    FillColor = _rectFillColor,
-                    StrokeThickness = _rectThickness,
-                    IsFilled = _rectFilled,
-                    CornerRadiusRatio = _rectCornerRatio
-                },
-                AnnotationKind.Ellipse => new VectorAnnotation
-                {
-                    Kind = AnnotationKind.Ellipse,
-                    ZOrder = zOrder,
-                    StrokeColor = _ellipseColor,
-                    FillColor = _ellipseFillColor,
-                    StrokeThickness = _ellipseThickness,
-                    IsFilled = _ellipseFilled
-                },
-                AnnotationKind.Text => new VectorAnnotation
-                {
-                    Kind = AnnotationKind.Text,
-                    ZOrder = zOrder,
-                    FontFamily = _textFontFamily,
-                    FontSize = _textFontSize,
-                    StrokeColor = _textColor,
-                    IsBold = _textBold,
-                    IsItalic = _textItalic,
-                    HasTextOutline = _textHasOutline,
-                    TextOutlineThickness = _textOutlineThickness,
-                    TextOutlineColor = _textOutlineColor
-                },
-                AnnotationKind.Arrow => new VectorAnnotation
-                {
-                    Kind = AnnotationKind.Arrow,
-                    ZOrder = zOrder,
-                    StrokeColor = _arrowColor,
-                    StrokeThickness = _arrowThickness,
-                    ArrowHeadStyle = _arrowHeadStyle,
-                    ArrowDirection = _arrowDirection,
-                    IsRounded = _arrowRounded
-                },
-                _ => new VectorAnnotation { Kind = kind, ZOrder = zOrder }
-            };
+            return _toolSettings.CreateAnnotationTemplate(kind, _session.AllocateNextZOrder());
         }
 
         private void RectSettings_Changed(object sender, RoutedEventArgs e)
@@ -1284,6 +1071,7 @@ namespace MicroWinUI
         private void VectorConfigPanel_Loaded(object sender, RoutedEventArgs e)
         {
             _isVectorSettingsFlyoutOpen = true;
+            _flyoutDragGuard?.NotifyPopupTreeActive();
             if (TryGetKindForConfigPanel(sender, out AnnotationKind kind))
             {
                 SyncToolSettingsUi(kind);
@@ -1643,13 +1431,7 @@ namespace MicroWinUI
 
                 if (clonedList.Count > 0)
                 {
-                    _dryStrokeContainer.AddStrokes(clonedList);
-                    for (int i = 0; i < clonedList.Count; i++)
-                    {
-                        _dryStrokeZOrders.Add(AllocateNextZOrder());
-                    }
-                    SyncDryStrokeZOrdersLength();
-                    _dryStrokesVersion++;
+                    _session.AddDryStrokes(clonedList);
                 }
             }
             finally
@@ -1669,12 +1451,7 @@ namespace MicroWinUI
         private void MainInkToolbar_EraseAllClicked(InkToolbar sender, object args)
         {
             bool hadContent = _dryStrokeContainer.GetStrokes().Count > 0 || _vectorAnnotations.Count > 0;
-            _dryStrokeContainer.Clear();
-            _dryStrokeZOrders.Clear();
-            _nextLayerZOrder = 1;
-            _dryStrokesVersion++;
-            _vectorAnnotations.Clear();
-            _editingAnnotationId = null;
+            _session.ClearAllContent();
             annotationOverlay.ResetAllState();
             RebuildCompositedDisplayAndRender();
             if (hadContent)
@@ -1844,29 +1621,8 @@ namespace MicroWinUI
             bool changed = false;
 
             // 1. 擦除 InkCanvas 干笔迹（同步移除被删笔迹的 ZOrder）
-            _dryStrokeContainer.SelectWithLine(p0, p1);
-            var selectedStrokes = _dryStrokeContainer.GetStrokes();
-            var selectedIndices = new List<int>();
-            for (int i = 0; i < selectedStrokes.Count; i++)
+            if (_session.EraseDryStrokesWithLine(p0, p1))
             {
-                if (selectedStrokes[i].Selected)
-                {
-                    selectedIndices.Add(i);
-                }
-            }
-            var deletedRect = _dryStrokeContainer.DeleteSelected();
-            if (selectedIndices.Count > 0 || (!deletedRect.IsEmpty && (deletedRect.Width > 0 || deletedRect.Height > 0)))
-            {
-                for (int i = selectedIndices.Count - 1; i >= 0; i--)
-                {
-                    int idx = selectedIndices[i];
-                    if (idx >= 0 && idx < _dryStrokeZOrders.Count)
-                    {
-                        _dryStrokeZOrders.RemoveAt(idx);
-                    }
-                }
-                SyncDryStrokeZOrdersLength();
-                _dryStrokesVersion++;
                 changed = true;
             }
 
@@ -1884,13 +1640,9 @@ namespace MicroWinUI
                     double invZoom = 1.0 / Math.Max(0.1, MainScrollViewer.ZoomFactor);
                     double tolPx = Math.Max(8.0, 8.0 * invZoom * Math.Max(sx, sy));
 
-                    for (int i = _vectorAnnotations.Count - 1; i >= 0; i--)
+                    if (_session.EraseAnnotationsWithSegment(px0, px1, tolPx))
                     {
-                        if (_vectorAnnotations[i].IntersectsSegment(px0, px1, tolPx))
-                        {
-                            _vectorAnnotations.RemoveAt(i);
-                            changed = true;
-                        }
+                        changed = true;
                     }
                 }
             }
@@ -2208,37 +1960,15 @@ namespace MicroWinUI
 
         private ImagePixelSnapshot GetOrCreateCurrentPixelSnapshot()
         {
-            if (_document == null) return null;
-            if (_currentPixelSnapshot == null ||
-                !ReferenceEquals(_currentPixelSnapshot.WorkingLinearRgba, _document.WorkingLinearRgba) ||
-                !ReferenceEquals(_currentPixelSnapshot.OriginalSdrBaseLinearRgba, _document.OriginalSdrBaseLinearRgba) ||
-                _currentPixelSnapshot.PixelWidth != _document.PixelWidth ||
-                _currentPixelSnapshot.PixelHeight != _document.PixelHeight)
-            {
-                _currentPixelSnapshot = new ImagePixelSnapshot(
-                    _document.PixelWidth,
-                    _document.PixelHeight,
-                    _document.WorkingLinearRgba,
-                    _document.OriginalSdrBaseLinearRgba);
-            }
-            return _currentPixelSnapshot;
+            return _session.GetOrCreatePixelSnapshot(_document);
         }
 
         private EditorStateSnapshot CaptureCurrentSnapshot(string actionName)
         {
             if (_document == null) return null;
-            SyncDryStrokeZOrdersLength();
             double logicalW = _currentLogicalWidth > 0 ? _currentLogicalWidth : DisplayCanvasPanel.Width;
             double logicalH = _currentLogicalHeight > 0 ? _currentLogicalHeight : DisplayCanvasPanel.Height;
-            return new EditorStateSnapshot(
-                GetOrCreateCurrentPixelSnapshot(),
-                logicalW,
-                logicalH,
-                _dryStrokeContainer.GetStrokes(),
-                _vectorAnnotations,
-                _document.SdrLayerSettings,
-                actionName,
-                _dryStrokeZOrders);
+            return _session.CaptureSnapshot(_document, logicalW, logicalH, actionName);
         }
 
         private void PushUndoSnapshot(string actionName)
@@ -2246,11 +1976,9 @@ namespace MicroWinUI
             if (_document == null) return;
             _deferredUndoTimer?.Stop();
             _deferredUndoActionName = null;
-            var snap = CaptureCurrentSnapshot(actionName);
-            if (snap != null)
-            {
-                _undoHistory.Push(snap);
-            }
+            double logicalW = _currentLogicalWidth > 0 ? _currentLogicalWidth : DisplayCanvasPanel.Width;
+            double logicalH = _currentLogicalHeight > 0 ? _currentLogicalHeight : DisplayCanvasPanel.Height;
+            _session.PushUndoSnapshot(_document, logicalW, logicalH, actionName);
         }
 
         private void ScheduleDeferredUndoSnapshot(string actionName)
@@ -2318,74 +2046,28 @@ namespace MicroWinUI
             }
 
             annotationOverlay.ResetAllState();
-            _editingAnnotationId = null;
 
-            _dryStrokeContainer.Clear();
-            _dryStrokeZOrders.Clear();
-
-            // 1. 若图像像素快照发生变更（如撤销/还原裁剪），恢复无损浮点像素并同步画布布局尺寸
-            bool pixelsChanged = snap.Pixels != null && (
-                !ReferenceEquals(_document.WorkingLinearRgba, snap.Pixels.WorkingLinearRgba) ||
-                !ReferenceEquals(_document.OriginalSdrBaseLinearRgba, snap.Pixels.OriginalSdrBaseLinearRgba) ||
-                _document.PixelWidth != snap.Pixels.PixelWidth ||
-                _document.PixelHeight != snap.Pixels.PixelHeight);
-
-            if (pixelsChanged)
-            {
-                _document.UpdateWorkingPixels(
-                    snap.Pixels.WorkingLinearRgba,
-                    snap.Pixels.PixelWidth,
-                    snap.Pixels.PixelHeight,
-                    _renderer.Device);
-                _document.SetOriginalSdrBase(snap.Pixels.OriginalSdrBaseLinearRgba);
-                _currentPixelSnapshot = snap.Pixels;
-                InvalidateCachedSdrBase(invalidateOriginalTexture: true);
-                UpdateLayoutSizeFromDocument();
-            }
-
-            // 2. 恢复 Ink 干笔迹（若窗口 DPI / 尺寸曾发生变化，自动按比例缩放对齐）
             double curW = _currentLogicalWidth > 0 ? _currentLogicalWidth : DisplayCanvasPanel.Width;
             double curH = _currentLogicalHeight > 0 ? _currentLogicalHeight : DisplayCanvasPanel.Height;
-            if (snap.Strokes != null && snap.Strokes.Count > 0)
-            {
-                bool needScale = snap.InkLogicalWidth > 0 && snap.InkLogicalHeight > 0 &&
-                                 curW > 0 && curH > 0 &&
-                                 (Math.Abs(curW - snap.InkLogicalWidth) > 0.5 || Math.Abs(curH - snap.InkLogicalHeight) > 0.5);
-                var scaleMat = needScale
-                    ? Matrix3x2.CreateScale((float)(curW / snap.InkLogicalWidth), (float)(curH / snap.InkLogicalHeight))
-                    : Matrix3x2.Identity;
-
-                var restoredStrokes = new List<InkStroke>(snap.Strokes.Count);
-                bool hasSavedZ = snap.StrokeZOrders != null && snap.StrokeZOrders.Count == snap.Strokes.Count;
-                for (int i = 0; i < snap.Strokes.Count; i++)
+            _session.RestoreSnapshot(
+                snap,
+                _document,
+                curW,
+                curH,
+                _renderer.Device,
+                out bool pixelsChanged,
+                out bool sdrSettingsChanged,
+                getUpdatedLogicalSize: () =>
                 {
-                    var clone = snap.Strokes[i].Clone();
-                    if (needScale)
-                    {
-                        clone.PointTransform = Matrix3x2.Multiply(clone.PointTransform, scaleMat);
-                    }
-                    restoredStrokes.Add(clone);
-                    _dryStrokeZOrders.Add(hasSavedZ ? snap.StrokeZOrders[i] : (i + 1));
-                }
-                _dryStrokeContainer.AddStrokes(restoredStrokes);
-            }
-            _dryStrokesVersion++;
+                    InvalidateCachedSdrBase(invalidateOriginalTexture: true);
+                    UpdateLayoutSizeFromDocument();
+                    double uw = _currentLogicalWidth > 0 ? _currentLogicalWidth : DisplayCanvasPanel.Width;
+                    double uh = _currentLogicalHeight > 0 ? _currentLogicalHeight : DisplayCanvasPanel.Height;
+                    return (uw, uh);
+                });
 
-            // 3. 恢复矢量标注
-            _vectorAnnotations.Clear();
-            if (snap.Annotations != null && snap.Annotations.Count > 0)
+            if (sdrSettingsChanged)
             {
-                for (int i = 0; i < snap.Annotations.Count; i++)
-                {
-                    _vectorAnnotations.Add(snap.Annotations[i].Clone(preserveId: true));
-                }
-            }
-            RecalculateNextLayerZOrder();
-
-            // 4. 恢复 Ultra HDR 独立 SDR 层调节参数
-            if (!EditorStateSnapshot.AreSdrLayerSettingsEqual(_document.SdrLayerSettings, snap.SdrLayerSettings))
-            {
-                _document.SdrLayerSettings = EditorStateSnapshot.CloneSdrLayerSettings(snap.SdrLayerSettings);
                 InvalidateCachedSdrBase();
                 SyncSdrLayerUiFromDocument();
             }
@@ -3049,7 +2731,7 @@ namespace MicroWinUI
                     {
                         stroke.PointTransform = Matrix3x2.Multiply(stroke.PointTransform, scaleMat);
                     }
-                    _dryStrokesVersion++;
+                    _session.BumpDryStrokesVersion();
                     RebuildCompositedDisplayAndRender();
                     return;
                 }
@@ -3164,13 +2846,8 @@ namespace MicroWinUI
             _document = doc;
             old?.Dispose();
 
-            _dryStrokeContainer.Clear();
-            _dryStrokeZOrders.Clear();
-            _nextLayerZOrder = 1;
-            _dryStrokesVersion++;
+            _session.ClearAllContent();
             _renderer.InvalidateDryCache();
-            _vectorAnnotations.Clear();
-            _editingAnnotationId = null;
             _eraserDidModifyDuringStroke = false;
             _deferredUndoTimer?.Stop();
             _deferredUndoActionName = null;
@@ -3198,6 +2875,49 @@ namespace MicroWinUI
             EnableHandMode();
         }
 
+        /// <summary>
+        /// 接收截图工具移交的未展平图像与全部跨屏笔迹/ZOrder/矢量标注，保持可继续编辑与撤销
+        /// </summary>
+        public void LoadSessionFromScreenshot(
+            LoadedImageDocument doc,
+            IReadOnlyList<InkStroke> strokes,
+            IReadOnlyList<long> strokeZOrders,
+            IReadOnlyList<VectorAnnotation> annotations)
+        {
+            if (doc == null) return;
+            SetActiveDocument(doc);
+
+            double scaleFactor = GetEffectiveRasterizationScale();
+            if (scaleFactor <= 0) scaleFactor = 1.0;
+
+            if (strokes != null && strokes.Count > 0)
+            {
+                var scaledStrokes = new List<InkStroke>(strokes.Count);
+                var validZ = new List<long>(strokes.Count);
+                var mat = Matrix3x2.CreateScale((float)(1.0 / scaleFactor), (float)(1.0 / scaleFactor));
+                bool hasZ = strokeZOrders != null && strokeZOrders.Count == strokes.Count;
+                for (int i = 0; i < strokes.Count; i++)
+                {
+                    if (strokes[i] == null) continue;
+                    var clone = strokes[i].Clone();
+                    clone.PointTransform = Matrix3x2.Multiply(clone.PointTransform, mat);
+                    scaledStrokes.Add(clone);
+                    validZ.Add(hasZ ? strokeZOrders[i] : (i + 1));
+                }
+                _session.AddDryStrokes(scaledStrokes, validZ);
+            }
+
+            if (annotations != null && annotations.Count > 0)
+            {
+                _session.LoadAnnotations(annotations, preserveIds: true);
+            }
+
+            annotationOverlay.RefreshOverlayVisuals();
+            RebuildCompositedDisplayAndRender();
+            _undoHistory.Reset(CaptureCurrentSnapshot("从截图导入"));
+            UpdateUndoRedoButtonStates();
+        }
+
         private async Task SaveImageAsync()
         {
             if (_document == null) return;
@@ -3207,87 +2927,23 @@ namespace MicroWinUI
                 // 确保正在编辑的文字先提交入矢量列表
                 annotationOverlay.CommitTextEditing();
 
-                var options = ImageCodecService.BuildSaveFormatOptions(_document.OriginalFormat, _document.ColorInfo.IsHdr);
-                string suggestedBase = !string.IsNullOrEmpty(_document.SourceFilePath)
-                    ? Path.GetFileNameWithoutExtension(_document.SourceFilePath) + "_edited"
-                    : "EditedImage";
-
-                string initialDir = Environment.GetFolderPath(Environment.SpecialFolder.MyPictures);
-                if (!string.IsNullOrEmpty(_document.SourceFilePath))
-                {
-                    string srcDir = Path.GetDirectoryName(_document.SourceFilePath);
-                    if (!string.IsNullOrEmpty(srcDir) && Directory.Exists(srcDir))
-                    {
-                        initialDir = srcDir;
-                    }
-                }
-
-                string savePath;
-                int filterIndex;
-                using (var dialog = new System.Windows.Forms.SaveFileDialog())
-                {
-                    dialog.Title = "保存图像";
-                    dialog.Filter = ImageCodecService.BuildSaveDialogFilter(options);
-                    dialog.FilterIndex = 1;
-                    dialog.AddExtension = true;
-                    dialog.OverwritePrompt = true;
-                    dialog.FileName = suggestedBase;
-                    dialog.InitialDirectory = initialDir;
-
-                    if (dialog.ShowDialog(_coreWindowHost) != System.Windows.Forms.DialogResult.OK)
-                        return;
-
-                    savePath = dialog.FileName;
-                    filterIndex = dialog.FilterIndex;
-                }
-
-                ImageFileFormat targetFormat = ImageCodecService.ResolveSelectedSaveFormat(
-                    options, filterIndex, savePath, _document.OriginalFormat);
-
-                var strokes = _dryStrokeContainer.GetStrokes();
                 double inkW = _currentLogicalWidth > 0 ? _currentLogicalWidth : inkCanvas.Width;
                 double inkH = _currentLogicalHeight > 0 ? _currentLogicalHeight : inkCanvas.Height;
-                float[] composited = ImageEditorPipeline.CompositeInkToLinearRgba(
+                var result = await ImageSaveHelper.SaveDocumentInteractiveAsync(
+                    _coreWindowHost,
                     _document,
-                    strokes,
+                    _dryStrokeContainer.GetStrokes(),
+                    _dryStrokeZOrders,
+                    _vectorAnnotations,
                     inkW,
                     inkH,
                     _displayState,
-                    _renderer.Device,
-                    _vectorAnnotations,
-                    _dryStrokeZOrders);
+                    _renderer.Device);
 
-                float[] explicitSdrBase = null;
-                if (targetFormat == ImageFileFormat.UltraHdrJpeg ||
-                    (targetFormat == ImageFileFormat.Jpeg && _document.ColorInfo.IsHdr) ||
-                    targetFormat == ImageFileFormat.UltraHdrPng)
+                if (result.Saved)
                 {
-                    explicitSdrBase = ImageEditorPipeline.CompositeUltraHdrSdrLayerRgba(
-                        _document,
-                        strokes,
-                        inkW,
-                        inkH,
-                        _renderer.Device,
-                        _vectorAnnotations,
-                        _displayState,
-                        _dryStrokeZOrders);
+                    ImageStatusText.Text = $"已保存: {Path.GetFileName(result.FilePath)} ({ImageCodecService.GetFormatDisplayName(result.TargetFormat)} | {_document.ColorInfo.DisplaySummary})";
                 }
-
-                await ImageCodecService.SaveToPathAsync(
-                    savePath,
-                    composited,
-                    _document.PixelWidth,
-                    _document.PixelHeight,
-                    _document.ColorInfo,
-                    targetFormat,
-                    _document.DpiX,
-                    _document.DpiY,
-                    _document.ExifBytes,
-                    _renderer.Device,
-                    jxlLossless: true,
-                    explicitSdrBaseLinearRgba: explicitSdrBase);
-
-                ImageStatusText.Text = $"已保存: {Path.GetFileName(savePath)} ({ImageCodecService.GetFormatDisplayName(targetFormat)} | {_document.ColorInfo.DisplaySummary})";
             }
             catch (Exception ex)
             {
@@ -3416,26 +3072,7 @@ namespace MicroWinUI
                 double translateX = -pixelRect.X / scaleX;
                 double translateY = -pixelRect.Y / scaleY;
 
-                var strokes = _dryStrokeContainer.GetStrokes();
-                if (strokes.Count > 0)
-                {
-                    var translation = Matrix3x2.CreateTranslation((float)translateX, (float)translateY);
-                    foreach (var stroke in strokes)
-                    {
-                        stroke.PointTransform = Matrix3x2.Multiply(stroke.PointTransform, translation);
-                    }
-                    _dryStrokesVersion++;
-                }
-
-                // 同步平移所有矢量标注，并移除完全落在裁切区域外的标注
-                for (int i = _vectorAnnotations.Count - 1; i >= 0; i--)
-                {
-                    _vectorAnnotations[i].Translate(-pixelRect.X, -pixelRect.Y);
-                    if (!_vectorAnnotations[i].IntersectsImageBounds(_document.PixelWidth, _document.PixelHeight))
-                    {
-                        _vectorAnnotations.RemoveAt(i);
-                    }
-                }
+                _session.TranslateAllAfterCrop(-pixelRect.X, -pixelRect.Y, translateX, translateY, _document.PixelWidth, _document.PixelHeight);
 
                 _currentLogicalWidth = newLogicalW;
                 _currentLogicalHeight = newLogicalH;

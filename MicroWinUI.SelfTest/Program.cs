@@ -88,6 +88,7 @@ namespace MicroWinUI.SelfTest
             RunTest("17. PolishAndRegressionTests", TestPolishAndRegression);
             RunTest("18. UndoRedoHistoryTests", TestUndoRedoHistory);
             RunTest("19. LayerZOrderTests", TestLayerZOrder);
+            RunTest("20. CrossScreenScreenshotTests", TestCrossScreenScreenshot);
         }
 
         private static void RunTest(string name, Action action)
@@ -3986,6 +3987,383 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                 "19C 还原后 StrokeZOrders 应恢复为 [10, 30, 50]");
 
             Console.WriteLine("  19A-19C 全局图层顺序合批、交错 HDR/SDR GPU-CPU 一致性、橡皮擦同步与撤销快照验证全部通过。");
+        }
+
+        private static void TestCrossScreenScreenshot()
+        {
+            // 20A. EditorDocumentSession 共享会话全链路校验
+            var session = new EditorDocumentSession(20);
+            var toolSettings = new ToolSettingsModel();
+            var penBuilder = new InkStrokeBuilder();
+            penBuilder.SetDefaultDrawingAttributes(toolSettings.CreateBallpointAttributes(1.0));
+            penBuilder.SetDefaultDrawingAttributes(new InkDrawingAttributes
+            {
+                Color = Color.FromArgb(255, 255, 0, 0),
+                Size = new Size(10, 10),
+                IgnorePressure = true,
+                DrawAsHighlighter = false
+            });
+            var hlBuilder = new InkStrokeBuilder();
+            hlBuilder.SetDefaultDrawingAttributes(new InkDrawingAttributes
+            {
+                Color = Color.FromArgb(255, 255, 255, 0),
+                Size = new Size(18, 18),
+                PenTip = PenTipShape.Rectangle,
+                IgnorePressure = true,
+                DrawAsHighlighter = true
+            });
+
+            var sCrossPen = penBuilder.CreateStroke(new[] { new Point(80, 110), new Point(240, 110) });
+            var sCrossHl = hlBuilder.CreateStroke(new[] { new Point(80, 140), new Point(240, 140) });
+            var rCross = toolSettings.CreateAnnotationTemplate(AnnotationKind.Rectangle, 0);
+            rCross.ZOrder = 1;
+            rCross.X = 100; rCross.Y = 60; rCross.Width = 120; rCross.Height = 100;
+            rCross.IsFilled = true; rCross.FillColor = Color.FromArgb(255, 0, 80, 255); rCross.StrokeColor = Color.FromArgb(255, 0, 80, 255); rCross.StrokeThickness = 2;
+
+            session.VectorAnnotations.Add(rCross);
+            session.AddDryStrokes(new[] { sCrossPen, sCrossHl }, new long[] { 2, 3 });
+            Assert(session.DryStrokeZOrders.Count == 2 && session.DryStrokeZOrders[0] == 2 && session.DryStrokeZOrders[1] == 3,
+                "20A AddDryStrokes 应同步记录 ZOrder");
+
+            // 20B. 异形双屏（屏 A HDR 160x200 + 屏 B SDR 160x160 位于 [160,40] + 右上空洞 [160,0,160,40] 全透明）
+            const int FW = 320, FH = 200;
+            float[] fullPx = new float[FW * FH * 4];
+            for (int y = 0; y < FH; y++)
+            {
+                for (int x = 0; x < FW; x++)
+                {
+                    int idx = (y * FW + x) * 4;
+                    if (x < 160)
+                    {
+                        // 屏 A (HDR)：上半 200 nits 白，左下块 1000 nits 高光
+                        float v = (x < 60 && y >= 140) ? 12.5f : 2.5f;
+                        fullPx[idx] = v; fullPx[idx + 1] = v; fullPx[idx + 2] = v; fullPx[idx + 3] = 1.0f;
+                    }
+                    else if (y >= 40)
+                    {
+                        // 屏 B (SDR)：纯白 1.0
+                        fullPx[idx] = 1.0f; fullPx[idx + 1] = 1.0f; fullPx[idx + 2] = 1.0f; fullPx[idx + 3] = 1.0f;
+                    }
+                    // else 右上空洞保持 (0,0,0,0)
+                }
+            }
+
+            var topo = new MicroWinUI.Capture.DisplayMonitorTopology
+            {
+                VirtualLeft = 0,
+                VirtualTop = 0,
+                VirtualWidth = FW,
+                VirtualHeight = FH
+            };
+            var monA = new MicroWinUI.Capture.MonitorSliceInfo
+            {
+                DeviceName = "MON_HDR", IsPrimary = true,
+                Left = 0, Top = 0, Width = 160, Height = 200,
+                SliceOffsetX = 0, SliceOffsetY = 0,
+                ColorState = DisplayColorState.CreateSimulatedHdr(200f, 1000f)
+            };
+            var monB = new MicroWinUI.Capture.MonitorSliceInfo
+            {
+                DeviceName = "MON_SDR", IsPrimary = false,
+                Left = 160, Top = 40, Width = 160, Height = 160,
+                SliceOffsetX = 160, SliceOffsetY = 40,
+                ColorState = DisplayColorState.CreateSimulatedSdr()
+            };
+            topo.Monitors.Add(monA);
+            topo.Monitors.Add(monB);
+
+            var fullColorInfo = new ImageColorInfo
+            {
+                Kind = ColorEncodingKind.ScRgbLinear,
+                LuminanceReference = LuminanceReference.HdrAbsolute80Nits,
+                IsHdr = true
+            };
+
+            using (var fullDoc = new LoadedImageDocument(ImageFileFormat.Jxr, FW, FH, fullPx, fullColorInfo, _device))
+            using (var fullRt = new CanvasRenderTarget(_device, FW, FH, 96f, DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied))
+            {
+                using (var ds = fullRt.CreateDrawingSession())
+                {
+                    ds.Clear(Colors.Transparent);
+                    ds.DrawImage(fullDoc.WorkingGpuBitmap);
+                }
+
+                using (var captured = new MicroWinUI.Capture.CapturedVirtualDesktop(_device, fullRt, topo))
+                {
+                    // 添加跨屏文字标注
+                    var tCross = toolSettings.CreateAnnotationTemplate(AnnotationKind.Text, 4);
+                    tCross.X = 135; tCross.Y = 72; tCross.Text = "跨屏"; tCross.FontSize = 24;
+                    tCross.HasTextOutline = true; tCross.TextOutlineThickness = 2; tCross.TextOutlineColor = Colors.Black;
+                    session.VectorAnnotations.Add(tCross);
+
+                    float testGain = 2.5f;
+                    var strokes = session.DryStrokeContainer.GetStrokes();
+
+                    // 全图参考 GPU 合成
+                    using (var refFull = Win2DImageRenderer.CompositeDryInkOnGpu(
+                        _device, fullRt, strokes, 0, 0, testGain, session.VectorAnnotations, null, session.DryStrokeZOrders,
+                        System.Numerics.Vector2.Zero, 1.0f, 1.0f))
+                    {
+                        float[] refPx = ColorMath.UnpackFp16PremulToLinearStraight(refFull.GetPixelBytes(), FW, FH);
+
+                        // 屏 A / 屏 B 各自切片渲染并对比接缝及内部每一像素
+                        foreach (var mon in new[] { monA, monB })
+                        {
+                            using (var sliceBase = captured.CreateMonitorSliceBitmap(mon))
+                            using (var sliceRenderer = new Win2DImageRenderer(_device))
+                            {
+                                var sliceOut = sliceRenderer.CompositeDryInkOnGpuCached(
+                                    sliceBase, strokes, 0, 0, testGain, session.VectorAnnotations, null, session.DryStrokesVersion,
+                                    session.DryStrokeZOrders, new System.Numerics.Vector2(mon.SliceOffsetX, mon.SliceOffsetY), 1.0f, 1.0f);
+                                float[] slicePx = ColorMath.UnpackFp16PremulToLinearStraight(sliceOut.GetPixelBytes(), mon.Width, mon.Height);
+
+                                double maxDiff = 0;
+                                for (int y = 0; y < mon.Height; y++)
+                                {
+                                    for (int x = 0; x < mon.Width; x++)
+                                    {
+                                        int si = (y * mon.Width + x) * 4;
+                                        int ri = ((y + mon.SliceOffsetY) * FW + (x + mon.SliceOffsetX)) * 4;
+                                        for (int c = 0; c < 4; c++)
+                                        {
+                                            double d = Math.Abs(slicePx[si + c] - refPx[ri + c]);
+                                            if (d > maxDiff) maxDiff = d;
+                                        }
+                                    }
+                                }
+                                Console.WriteLine($"  20B. 分屏切片 [{mon.DeviceName}] vs 全图参考最大误差: {maxDiff:F5}");
+                                Assert(maxDiff < 0.005, $"20B 分屏切片 {mon.DeviceName} 与全图参考差异过大: {maxDiff:F5}");
+                            }
+                        }
+                    }
+
+                    // 20C. 跨屏选区分析与 ExportSubRegion 切割导出
+                    var pureSdrAnalysis = topo.AnalyzeSelectionRegion(new Rect(180, 60, 80, 80));
+                    Assert(pureSdrAnalysis.IsPureSdrRegion && !pureSdrAnalysis.TouchesMultipleMonitors, "20C 纯 SDR 屏内选区判定错误");
+
+                    var crossSel = new Rect(40, 20, 220, 160);
+                    var crossAnalysis = topo.AnalyzeSelectionRegion(crossSel);
+                    Assert(!crossAnalysis.IsPureSdrRegion && crossAnalysis.TouchesMultipleMonitors, "20C 跨屏 HDR+SDR 选区判定错误");
+
+                    using (var subDoc = session.ExportSubRegion(fullDoc, crossSel, crossAnalysis.IsPureSdrRegion, _device,
+                        out var subStrokes, out var subZ, out var subAnns))
+                    {
+                        Assert(subDoc.PixelWidth == 220 && subDoc.PixelHeight == 160 && subDoc.ColorInfo.IsHdr, "20C 切割导出尺寸/色彩属性错误");
+                        // 空洞区域 (原 [160, 20] -> 相对 [120, 0]) 应原样保持全透明 (0,0,0,0)
+                        int holeIdx = (5 * 220 + 180) * 4;
+                        AssertNear(subDoc.WorkingLinearRgba[holeIdx + 3], 0.0, 1e-4, "20C 切割导出应原样保留 WGC 空洞像素 Alpha=0");
+                        // 1000 nits 高光区域 (原 [20, 160] 落在选区外，换 [50, 150] -> 相对 [10, 130]) 应保留 12.5
+                        int hiIdx = (130 * 220 + 10) * 4;
+                        AssertNear(subDoc.WorkingLinearRgba[hiIdx], 12.5, 1e-3, "20C 切割导出应无损保留 HDR 1000 nits 高光");
+                        Assert(subStrokes.Count == 2 && subZ.Count == 2 && subAnns.Count == 2, "20C 跨屏笔迹与标注应完整平移导出");
+                        AssertNear(subAnns[0].X, 60.0, 1e-3, "20C 矩形平移 X 应精确为 60");
+                        AssertNear(subAnns[0].Y, 40.0, 1e-3, "20C 矩形平移 Y 应精确为 40");
+                    }
+                }
+            }
+
+            // 20D. 实机多屏拓扑探测
+            var realTopo = MicroWinUI.Capture.DisplayMonitorTopology.CaptureCurrent();
+            Assert(realTopo != null && realTopo.Monitors.Count >= 1 && realTopo.VirtualWidth > 0 && realTopo.VirtualHeight > 0,
+                "20D 实机 DisplayMonitorTopology.CaptureCurrent() 应返回有效拓扑");
+            Console.WriteLine($"  20D. 实机拓扑: {realTopo.Monitors.Count} 屏, 虚拟桌面 {realTopo.VirtualWidth}x{realTopo.VirtualHeight}");
+
+            // 20E. 共享交互几何与光标规则（独立编辑器与截图编辑器单一数据源）
+            var sampleText = new VectorAnnotation
+            {
+                Kind = AnnotationKind.Text,
+                X = 100,
+                Y = 200,
+                Width = 120,
+                Height = 40,
+                HasTextOutline = true,
+                TextOutlineThickness = 3.0f
+            };
+            // 逻辑坐标下（scale=1, uiHandleScale=1）四周 pad 对称 = 5 + 3 = 8
+            var logicalFrame = AnnotationInteractionGeometry.ComputeTextVisualFrame(sampleText, 1.0, 1.0, 1.0, 1.0);
+            AssertNear(logicalFrame.Pad, 8.0, 1e-4, "20E 逻辑坐标文字对称 pad");
+            AssertNear(logicalFrame.ContentX - logicalFrame.BorderLeft, logicalFrame.BorderRight - (logicalFrame.ContentX + logicalFrame.ContentWidth), 1e-4, "20E 左右 pad 严格对称");
+            AssertNear(logicalFrame.ContentY - logicalFrame.BorderTop, logicalFrame.BorderBottom - (logicalFrame.ContentY + logicalFrame.ContentHeight), 1e-4, "20E 上下 pad 严格对称");
+
+            // 高 DPI 虚拟像素下（dpi=1.5）pad = 5 * 1.5 + 3 = 10.5
+            var dpiFrame = AnnotationInteractionGeometry.ComputeTextVisualFrame(sampleText, 1.0, 1.0, 1.5, 1.5);
+            AssertNear(dpiFrame.Pad, 10.5, 1e-4, "20E 高 DPI 虚拟像素文字对称 pad");
+
+            // 文字热区命中测试（Interior / BorderMove 四边 / None）
+            Assert(AnnotationInteractionGeometry.HitTestTextZone(sampleText, new Point(160, 220), 1.0, 1.0, 1.0) == TextHitZone.Interior,
+                "20E 文字中心应命中 Interior");
+            Assert(AnnotationInteractionGeometry.HitTestTextZone(sampleText, new Point(logicalFrame.BorderLeft, 220), 1.0, 1.0, 1.0) == TextHitZone.BorderMove,
+                "20E 左边框应命中 BorderMove");
+            Assert(AnnotationInteractionGeometry.HitTestTextZone(sampleText, new Point(logicalFrame.BorderRight, 220), 1.0, 1.0, 1.0) == TextHitZone.BorderMove,
+                "20E 右边框应命中 BorderMove");
+            Assert(AnnotationInteractionGeometry.HitTestTextZone(sampleText, new Point(160, logicalFrame.BorderTop), 1.0, 1.0, 1.0) == TextHitZone.BorderMove,
+                "20E 上边框应命中 BorderMove");
+            Assert(AnnotationInteractionGeometry.HitTestTextZone(sampleText, new Point(160, logicalFrame.BorderBottom), 1.0, 1.0, 1.0) == TextHitZone.BorderMove,
+                "20E 下边框应命中 BorderMove");
+            Assert(AnnotationInteractionGeometry.HitTestTextZone(sampleText, new Point(logicalFrame.BorderLeft - 12, 220), 1.0, 1.0, 1.0) == TextHitZone.None,
+                "20E 远离文字外缘应命中 None");
+
+            // 右下角字号把手命中测试
+            Assert(AnnotationInteractionGeometry.IsPointOverTextResizeThumb(sampleText, new Point(logicalFrame.BorderRight, logicalFrame.BorderBottom), 1.0, 1.0, 1.0),
+                "20E 右下角把手中点应命中缩放把手");
+            Assert(!AnnotationInteractionGeometry.IsPointOverTextResizeThumb(sampleText, new Point(160, 220), 1.0, 1.0, 1.0),
+                "20E 文字内部不应误命中缩放把手");
+
+            // 默认墨迹 / 橡皮光标规范
+            Assert(AnnotationInteractionGeometry.GetDefaultInkOrEraserCursor() == Windows.UI.Core.CoreCursorType.Arrow,
+                "20E 画笔与橡皮默认光标应为 Arrow 而非 Cross");
+
+            // 矩形 4 角外部弧线圆角手柄命中测试
+            var sampleRect = new Rect(50, 60, 100, 80);
+            var arcCenters = AnnotationInteractionGeometry.GetRectCornerArcCenters(sampleRect, 1.25);
+            for (int cIdx = 0; cIdx < 4; cIdx++)
+            {
+                Assert(AnnotationInteractionGeometry.HitTestRectCornerArcs(sampleRect, arcCenters[cIdx], 1.25) == cIdx,
+                    $"20E 矩形圆角弧线手柄 {cIdx} 应精确命中");
+            }
+            Assert(AnnotationInteractionGeometry.HitTestRectCornerArcs(sampleRect, new Point(100, 100), 1.25) == -1,
+                "20E 矩形中心不应命中圆角弧线手柄");
+
+            // 20F. 透明底增量局部脏区文字放大/缩小/移动无残影 + 4K 连续调字号耗时基准
+            const int tw = 256, th = 192;
+            using (var transparentBase = new CanvasRenderTarget(_device, tw, th, 96.0f, DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied))
+            using (var renderer = new Win2DImageRenderer(_device))
+            {
+                using (var ds = transparentBase.CreateDrawingSession())
+                {
+                    ds.Clear(Colors.Transparent);
+                }
+
+                var animText = new VectorAnnotation
+                {
+                    Kind = AnnotationKind.Text,
+                    Text = "残影Test",
+                    FontFamily = "Microsoft YaHei UI",
+                    FontSize = 42,
+                    StrokeColor = Colors.White,
+                    HasTextOutline = true,
+                    TextOutlineThickness = 2.0f,
+                    TextOutlineColor = Colors.Red,
+                    X = 20,
+                    Y = 24
+                };
+                var sz0 = VectorAnnotationRenderer.MeasureTextSize(_device, animText, tw);
+                animText.Width = sz0.Width;
+                animText.Height = sz0.Height;
+                var list = new List<VectorAnnotation> { animText };
+
+                // 帧 1: 大字号
+                renderer.CompositeDryInkOnGpuCached(transparentBase, new InkStroke[0], 0, 0, 1.0f, list, animText.Id, 1);
+
+                // 帧 2: 缩小并移动位置（触发增量局部脏区 CanvasBlend.Copy 恢复透明背景）
+                animText.FontSize = 18;
+                animText.X = 110;
+                animText.Y = 120;
+                var sz1 = VectorAnnotationRenderer.MeasureTextSize(_device, animText, tw);
+                animText.Width = sz1.Width;
+                animText.Height = sz1.Height;
+                var incBmp = renderer.CompositeDryInkOnGpuCached(transparentBase, new InkStroke[0], 0, 0, 1.0f, list, animText.Id, 1);
+                var incPx = ColorMath.UnpackFp16PremulToLinearStraight(incBmp.GetPixelBytes(), tw, th);
+
+                using (var refRt = Win2DImageRenderer.CompositeDryInkOnGpu(_device, transparentBase, new InkStroke[0], 0, 0, 1.0f, list))
+                {
+                    var refPx = ColorMath.UnpackFp16PremulToLinearStraight(refRt.GetPixelBytes(), tw, th);
+                    double maxGhostDiff = 0;
+                    for (int i = 0; i < refPx.Length; i++)
+                    {
+                        double d = Math.Abs(incPx[i] - refPx[i]);
+                        if (d > maxGhostDiff) maxGhostDiff = d;
+                    }
+                    Console.WriteLine($"  20F. 透明底增量文字缩放/移动 vs 全图参考最大误差: {maxGhostDiff:F5}");
+                    Assert(maxGhostDiff < 0.005, $"20F 透明底增量局部脏区存在旧字残影或偏差: {maxGhostDiff:F5}");
+                }
+            }
+
+            // 4K 画面连续 30 帧调整文字字号基准
+            const int bw4k = 3840, bh4k = 2160;
+            using (var base4k = new CanvasRenderTarget(_device, bw4k, bh4k, 96.0f, DirectXPixelFormat.R16G16B16A16Float, CanvasAlphaMode.Premultiplied))
+            using (var renderer4k = new Win2DImageRenderer(_device))
+            {
+                using (var ds = base4k.CreateDrawingSession())
+                {
+                    ds.Clear(Color.FromArgb(255, 32, 36, 42));
+                }
+                var t4k = new VectorAnnotation
+                {
+                    Kind = AnnotationKind.Text,
+                    Text = "跨屏HDR文字缩放",
+                    FontFamily = "Microsoft YaHei UI",
+                    FontSize = 36,
+                    StrokeColor = Colors.White,
+                    HasTextOutline = true,
+                    TextOutlineThickness = 2.0f,
+                    TextOutlineColor = Colors.Black,
+                    X = 200,
+                    Y = 200
+                };
+                var sInit = VectorAnnotationRenderer.MeasureTextSize(_device, t4k, bw4k - 200);
+                t4k.Width = sInit.Width;
+                t4k.Height = sInit.Height;
+                var l4k = new List<VectorAnnotation> { t4k };
+
+                // 预热
+                renderer4k.CompositeDryInkOnGpuCached(base4k, new InkStroke[0], 0, 0, 1.0f, l4k, t4k.Id, 1);
+
+                var sw = Stopwatch.StartNew();
+                for (int frame = 0; frame < 30; frame++)
+                {
+                    t4k.FontSize = 36 + frame * 4;
+                    var sz = VectorAnnotationRenderer.MeasureTextSize(_device, t4k, bw4k - 200);
+                    t4k.Width = sz.Width;
+                    t4k.Height = sz.Height;
+                    renderer4k.CompositeDryInkOnGpuCached(base4k, new InkStroke[0], 0, 0, 1.0f, l4k, t4k.Id, 1);
+                }
+                sw.Stop();
+                double avgMs = sw.Elapsed.TotalMilliseconds / 30.0;
+                Console.WriteLine($"  20F. 4K (3840x2160) 截图文字连续 30 帧调字号平均耗时: {avgMs:F2} ms/帧");
+            }
+
+            // 20G. 悬浮工具栏与左上角分辨率/HDR-SDR 栏防重叠避让与上方垂直堆叠验证
+            var mon1080 = new Rect(0, 0, 1920, 1080);
+            double bW = 700, bH = 48, mgn = 8, gap = 6;
+            var avoidCases = new (string Name, Rect Sel, Rect Avoid, string Expect)[]
+            {
+                ("贴底高选区-上方充裕",       new Rect(400, 140, 800, 920), new Rect(400, 96, 220, 36),  "aboveAvoid"),
+                ("底部极矮贴底选区",         new Rect(0, 1020, 1920, 60),  new Rect(8, 976, 220, 36),   "aboveAvoid"),
+                ("贴底窄选区-上方充裕",       new Rect(100, 200, 300, 860), new Rect(100, 156, 220, 36), "aboveAvoid"),
+                ("贴底大选区-顶部仅够分辨率栏", new Rect(400, 70, 800, 990),  new Rect(400, 26, 220, 36),  "belowAvoid"),
+                ("贴底选区",                 new Rect(400, 100, 800, 960), new Rect(400, 56, 220, 36),  "none"),
+                ("全屏选区",                 new Rect(0, 0, 1920, 1080),   new Rect(8, 8, 220, 36),     "none"),
+                ("顶部极矮全宽选区",         new Rect(0, 0, 1920, 60),     new Rect(8, 8, 220, 36),     "none")
+            };
+            foreach (var c in avoidCases)
+            {
+                var placed = AnnotationInteractionGeometry.ComputeNonOverlappingToolbarRect(c.Sel, mon1080, bW, bH, mgn, c.Avoid, gap);
+                Assert(placed.Left >= mon1080.Left + mgn - 0.5 &&
+                       placed.Top >= mon1080.Top + mgn - 0.5 &&
+                       placed.Right <= mon1080.Right - mgn + 0.5 &&
+                       placed.Bottom <= mon1080.Bottom - mgn + 0.5,
+                    $"20G [{c.Name}] 工具栏应严格位于显示器可用区内: {placed}");
+                double ovL = Math.Max(placed.Left, c.Avoid.Left);
+                double ovT = Math.Max(placed.Top, c.Avoid.Top);
+                double ovR = Math.Min(placed.Right, c.Avoid.Right);
+                double ovB = Math.Min(placed.Bottom, c.Avoid.Bottom);
+                Assert(!(ovR > ovL && ovB > ovT),
+                    $"20G [{c.Name}] 工具栏 {placed} 不得与分辨率栏 {c.Avoid} 重叠");
+                if (c.Expect == "aboveAvoid")
+                {
+                    Assert(placed.Bottom <= c.Avoid.Top - gap + 0.5,
+                        $"20G [{c.Name}] 工具栏应垂直堆叠在分辨率栏正上方（不在同一行）: placed={placed}, avoid={c.Avoid}");
+                }
+                else if (c.Expect == "belowAvoid")
+                {
+                    Assert(placed.Top >= c.Avoid.Bottom - 0.5,
+                        $"20G [{c.Name}] 上方仅够分辨率栏时工具栏应退至选区底部内侧（不与分辨率栏同排）: placed={placed}, avoid={c.Avoid}");
+                }
+            }
+            Console.WriteLine("  20G. 7 种边界场景工具栏与分辨率/HDR-SDR 栏全部零重叠，且上方避让严格垂直堆叠。");
+
+            Console.WriteLine("  20A-20G 共享会话、异形双屏切片、切割导出、实机拓扑、共享交互几何、文字增量无残影与防重叠避让全部通过。");
         }
 
         #endregion

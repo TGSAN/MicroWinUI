@@ -118,6 +118,18 @@
         threadingModel="both"
         xmlns="urn:schemas-microsoft-com:winrt.v1" />
     <activatableClass
+        name="Microsoft.Graphics.Canvas.Effects.GaussianBlurEffect"
+        threadingModel="both"
+        xmlns="urn:schemas-microsoft-com:winrt.v1" />
+    <activatableClass
+        name="Microsoft.Graphics.Canvas.Effects.ColorSourceEffect"
+        threadingModel="both"
+        xmlns="urn:schemas-microsoft-com:winrt.v1" />
+    <activatableClass
+        name="Microsoft.Graphics.Canvas.Effects.BlendEffect"
+        threadingModel="both"
+        xmlns="urn:schemas-microsoft-com:winrt.v1" />
+    <activatableClass
         name="Microsoft.Graphics.Canvas.Effects.PremultiplyEffect"
         threadingModel="both"
         xmlns="urn:schemas-microsoft-com:winrt.v1" />

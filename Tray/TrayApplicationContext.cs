@@ -1,0 +1,237 @@
+using MicroWinUI.Rendering;
+using MicroWinUI.Screenshot;
+using MicroWinUICore;
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
+using System.Windows.Forms;
+using Windows.UI.Input.Inking;
+
+namespace MicroWinUI.Tray
+{
+    /// <summary>
+    /// 应用常驻系统托盘上下文：通过托盘图标 + XAML Island 现代化右键菜单启动跨屏截图、独立编辑工具与退出。
+    /// </summary>
+    public sealed class TrayApplicationContext : ApplicationContext
+    {
+        private readonly NotifyIcon _notifyIcon;
+        private readonly Icon _trayIcon;
+        private readonly TrayContextMenuWindow _menuWindow;
+        private readonly Timer _screenshotDelayTimer;
+
+        private IslandWindow _editorWindow;
+        private MainPage _editorPage;
+        private ScreenshotSessionController _screenshotSession;
+        private bool _isExiting;
+
+        [DllImport("user32.dll")]
+        private static extern bool DestroyIcon(IntPtr handle);
+
+        public TrayApplicationContext(bool openEditorOnStart = false, string initialImagePath = null)
+        {
+            _trayIcon = CreateModernTrayIcon();
+
+            _menuWindow = new TrayContextMenuWindow();
+            _menuWindow.ScreenshotRequested += (s, e) => ScheduleScreenshotStart();
+            _menuWindow.OpenEditorRequested += (s, e) => OpenOrActivateEditor(null);
+            _menuWindow.ExitRequested += (s, e) => ExitApplication();
+
+            _screenshotDelayTimer = new Timer { Interval = 140 };
+            _screenshotDelayTimer.Tick += async (s, e) =>
+            {
+                _screenshotDelayTimer.Stop();
+                await StartScreenshotSessionAsync();
+            };
+
+            _notifyIcon = new NotifyIcon
+            {
+                Icon = _trayIcon,
+                Text = "MicroWinUI HDR 截图工具",
+                Visible = true
+            };
+            _notifyIcon.MouseUp += NotifyIcon_MouseUp;
+            _notifyIcon.DoubleClick += (s, e) => OpenOrActivateEditor(null);
+
+            if (openEditorOnStart)
+            {
+                OpenOrActivateEditor(initialImagePath);
+            }
+        }
+
+        private void NotifyIcon_MouseUp(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Right)
+            {
+                _menuWindow.ShowAtCursor(Cursor.Position);
+            }
+        }
+
+        private void ScheduleScreenshotStart()
+        {
+            if (_isExiting) return;
+            if (_screenshotSession != null && _screenshotSession.IsActive) return;
+            _screenshotDelayTimer.Stop();
+            _screenshotDelayTimer.Start();
+        }
+
+        private async Task StartScreenshotSessionAsync()
+        {
+            if (_isExiting) return;
+            if (_screenshotSession != null && _screenshotSession.IsActive) return;
+
+            try
+            {
+                _screenshotSession = new ScreenshotSessionController();
+                _screenshotSession.OpenInEditorRequested += (s, payload) =>
+                {
+                    OpenOrActivateEditor(null);
+                    _editorPage?.LoadSessionFromScreenshot(
+                        payload.Doc,
+                        payload.Strokes,
+                        payload.ZOrders,
+                        payload.Annotations);
+                };
+                _screenshotSession.SessionEnded += (s, e) =>
+                {
+                    _screenshotSession = null;
+                };
+                await _screenshotSession.StartAsync();
+            }
+            catch (Exception ex)
+            {
+                _screenshotSession?.Dispose();
+                _screenshotSession = null;
+                MessageBox.Show($"启动跨屏 HDR 截图失败:\n{ex.Message}", "截图错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+        }
+
+        public void OpenOrActivateEditor(string initialImagePath)
+        {
+            if (_isExiting) return;
+
+            if (_editorWindow != null && !_editorWindow.IsDisposed)
+            {
+                if (_editorWindow.WindowState == FormWindowState.Minimized)
+                {
+                    _editorWindow.WindowState = FormWindowState.Normal;
+                }
+                _editorWindow.Show();
+                _editorWindow.Activate();
+                _editorWindow.BringToFront();
+
+                if (!string.IsNullOrEmpty(initialImagePath))
+                {
+                    _ = _editorPage?.OpenImageFromPathAsync(initialImagePath);
+                }
+                return;
+            }
+
+            _editorWindow = new IslandWindow();
+            _editorPage = new MainPage(_editorWindow, initialImagePath);
+            _editorWindow.Content = _editorPage;
+            _editorWindow.ClientSize = new Size(1280, 720);
+            _editorWindow.Text = "MicroWinUI HDR 图像编辑器";
+            _editorWindow.Icon = _trayIcon;
+            _editorWindow.ShowIcon = true;
+            _editorWindow.FormClosed += (s, e) =>
+            {
+                _editorPage = null;
+                _editorWindow = null;
+            };
+            _editorWindow.Show();
+            _editorWindow.Activate();
+        }
+
+        private void ExitApplication()
+        {
+            if (_isExiting) return;
+            _isExiting = true;
+
+            _screenshotDelayTimer.Stop();
+            _screenshotDelayTimer.Dispose();
+
+            if (_screenshotSession != null)
+            {
+                _screenshotSession.EndSession();
+                _screenshotSession = null;
+            }
+
+            if (_editorWindow != null && !_editorWindow.IsDisposed)
+            {
+                _editorWindow.Close();
+                _editorWindow.Dispose();
+                _editorWindow = null;
+                _editorPage = null;
+            }
+
+            _notifyIcon.Visible = false;
+            _notifyIcon.Dispose();
+
+            if (!_menuWindow.IsDisposed)
+            {
+                _menuWindow.Close();
+                _menuWindow.Dispose();
+            }
+
+            _trayIcon?.Dispose();
+            ExitThread();
+        }
+
+        private static Icon CreateModernTrayIcon()
+        {
+            using (var bmp = new Bitmap(32, 32))
+            using (var g = Graphics.FromImage(bmp))
+            {
+                g.SmoothingMode = SmoothingMode.AntiAlias;
+                g.Clear(Color.Transparent);
+
+                // 圆角蓝底卡片
+                using (var bgBrush = new LinearGradientBrush(new Rectangle(0, 0, 32, 32), Color.FromArgb(0, 145, 255), Color.FromArgb(0, 95, 210), 45f))
+                using (var path = CreateRoundedRect(new Rectangle(2, 2, 28, 28), 7))
+                {
+                    g.FillPath(bgBrush, path);
+                }
+
+                // 四角取景框线条
+                using (var pen = new Pen(Color.White, 2.2f) { StartCap = LineCap.Round, EndCap = LineCap.Round })
+                {
+                    g.DrawLine(pen, 8, 12, 8, 8); g.DrawLine(pen, 8, 8, 12, 8);
+                    g.DrawLine(pen, 20, 8, 24, 8); g.DrawLine(pen, 24, 8, 24, 12);
+                    g.DrawLine(pen, 8, 20, 8, 24); g.DrawLine(pen, 8, 24, 12, 24);
+                    g.DrawLine(pen, 20, 24, 24, 24); g.DrawLine(pen, 24, 24, 24, 20);
+                }
+
+                // 中心亮星/高光圆点寓意 HDR
+                using (var dotBrush = new SolidBrush(Color.FromArgb(255, 232, 120)))
+                {
+                    g.FillEllipse(dotBrush, 13, 13, 6, 6);
+                }
+
+                IntPtr hIcon = bmp.GetHicon();
+                try
+                {
+                    return (Icon)Icon.FromHandle(hIcon).Clone();
+                }
+                finally
+                {
+                    DestroyIcon(hIcon);
+                }
+            }
+        }
+
+        private static GraphicsPath CreateRoundedRect(Rectangle r, int radius)
+        {
+            var path = new GraphicsPath();
+            int d = radius * 2;
+            path.AddArc(r.Left, r.Top, d, d, 180, 90);
+            path.AddArc(r.Right - d, r.Top, d, d, 270, 90);
+            path.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            path.AddArc(r.Left, r.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+    }
+}

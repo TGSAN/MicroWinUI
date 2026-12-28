@@ -460,13 +460,6 @@ namespace MicroWinUI
             return null;
         }
 
-        private enum TextHitZone
-        {
-            None,
-            Interior,
-            BorderMove
-        }
-
         private void GetTextVisualFrame(
             VectorAnnotation textItem,
             out double x,
@@ -475,68 +468,51 @@ namespace MicroWinUI
             out double contentH,
             out double pad)
         {
-            double invZ = InvZoom;
-            x = PxToUiX(textItem.X);
-            y = PxToUiY(textItem.Y);
-            contentW = Math.Max(12.0, PxToUiX(textItem.Width));
-            contentH = Math.Max(12.0, PxToUiY(textItem.Height));
-            double outlinePadUi = textItem.HasTextOutline ? PxToUiX(textItem.TextOutlineThickness) : 0.0;
-            pad = 5.0 * invZ + outlinePadUi;
+            var frame = AnnotationInteractionGeometry.ComputeTextVisualFrame(
+                textItem,
+                _logicalWidth / _pixelWidth,
+                _logicalHeight / _pixelHeight,
+                InvZoom,
+                contentMinScale: 1.0);
+            x = frame.ContentX;
+            y = frame.ContentY;
+            contentW = frame.ContentWidth;
+            contentH = frame.ContentHeight;
+            pad = frame.Pad;
         }
 
         private TextHitZone HitTestTextZone(VectorAnnotation textItem, Point uiPos)
         {
-            if (textItem == null) return TextHitZone.None;
-            double invZ = InvZoom;
-            GetTextVisualFrame(textItem, out double x, out double y, out double contentW, out double contentH, out double pad);
-            double borderL = x - pad;
-            double borderT = y - pad;
-            double borderR = x + contentW + pad;
-            double borderB = y + contentH + pad;
-            double borderW = borderR - borderL;
-            double borderH = borderB - borderT;
-
-            double outerTol = 6.0 * invZ;
-            double innerTol = Math.Max(3.5, Math.Min(6.0 * invZ, Math.Min(borderW, borderH) * 0.22));
-
-            bool inOuter = uiPos.X >= borderL - outerTol && uiPos.X <= borderR + outerTol &&
-                           uiPos.Y >= borderT - outerTol && uiPos.Y <= borderB + outerTol;
-            if (!inOuter) return TextHitZone.None;
-
-            bool inInterior = uiPos.X > borderL + innerTol && uiPos.X < borderR - innerTol &&
-                              uiPos.Y > borderT + innerTol && uiPos.Y < borderB - innerTol;
-            return inInterior ? TextHitZone.Interior : TextHitZone.BorderMove;
+            return AnnotationInteractionGeometry.HitTestTextZone(
+                textItem,
+                uiPos,
+                _logicalWidth / _pixelWidth,
+                _logicalHeight / _pixelHeight,
+                InvZoom,
+                contentMinScale: 1.0);
         }
 
         private bool IsPointOverTextResizeThumb(VectorAnnotation textItem, Point uiPos)
         {
-            if (textItem == null || textItem.Kind != AnnotationKind.Text) return false;
-            double invZ = InvZoom;
-            GetTextVisualFrame(textItem, out double x, out double y, out double contentW, out double contentH, out double pad);
-            double cx = x + contentW + pad;
-            double cy = y + contentH + pad;
-            double hitRadius = (ThumbSize * 0.5 + 2.0) * invZ;
-            double dx = uiPos.X - cx;
-            double dy = uiPos.Y - cy;
-            return (dx * dx + dy * dy) <= (hitRadius * hitRadius);
+            return AnnotationInteractionGeometry.IsPointOverTextResizeThumb(
+                textItem,
+                uiPos,
+                _logicalWidth / _pixelWidth,
+                _logicalHeight / _pixelHeight,
+                InvZoom,
+                contentMinScale: 1.0);
         }
 
         private VectorAnnotation FindTopTextHit(Point uiPos, out TextHitZone zone)
         {
-            zone = TextHitZone.None;
-            if (_annotations == null) return null;
-            for (int i = _annotations.Count - 1; i >= 0; i--)
-            {
-                var item = _annotations[i];
-                if (item == null || item.Kind != AnnotationKind.Text) continue;
-                var z = HitTestTextZone(item, uiPos);
-                if (z != TextHitZone.None)
-                {
-                    zone = z;
-                    return item;
-                }
-            }
-            return null;
+            return AnnotationInteractionGeometry.FindTopTextHit(
+                _annotations,
+                uiPos,
+                _logicalWidth / _pixelWidth,
+                _logicalHeight / _pixelHeight,
+                InvZoom,
+                out zone,
+                contentMinScale: 1.0);
         }
 
         public void RefreshOverlayVisuals()
@@ -867,14 +843,12 @@ namespace MicroWinUI
                     return;
                 }
 
-                // 点击空白处：创建新的文本框并立即进入编辑模式
+                // 点击空白处：创建新的文本框并立即进入编辑模式（直接使用 MeasureTextSize 保证创建与拖动后形状一致）
                 var newText = _templateFactory(AnnotationKind.Text);
                 newText.X = Math.Max(0, Math.Min(_pixelWidth - 40, px));
                 newText.Y = Math.Max(0, Math.Min(_pixelHeight - 24, py));
                 newText.Text = string.Empty;
-                var initSize = VectorAnnotationRenderer.MeasureTextSize(_canvasDevice, newText, Math.Max(120f, (float)(_pixelWidth - newText.X)));
-                newText.Width = Math.Max(100.0, initSize.Width);
-                newText.Height = initSize.Height;
+                UpdateTextBoundsFromContent(newText);
 
                 _annotations.Add(newText);
                 _selectedAnnotation = newText;

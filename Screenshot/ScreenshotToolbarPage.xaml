@@ -1,0 +1,234 @@
+<Page
+    x:Class="MicroWinUI.Screenshot.ScreenshotToolbarPage"
+    xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+    xmlns:d="http://schemas.microsoft.com/expression/blend/2008"
+    xmlns:mc="http://schemas.openxmlformats.org/markup-compatibility/2006"
+    mc:Ignorable="d"
+    Background="Transparent">
+
+    <Grid>
+        <!-- 隐藏虚拟 InkCanvas：供原生 InkToolbar 绑定以呈现动态着色笔图标与原生参数 Flyout（不参与工具栏尺寸测量） -->
+        <InkCanvas x:Name="HiddenInkCanvas"
+                   Width="1"
+                   Height="1"
+                   Opacity="0"
+                   IsHitTestVisible="False"
+                   HorizontalAlignment="Left"
+                   VerticalAlignment="Top"/>
+
+        <Grid HorizontalAlignment="Left" VerticalAlignment="Top">
+            <Border x:Name="AcrylicBackdropHost" IsHitTestVisible="False"/>
+            <Border x:Name="ToolbarRootBorder"
+            HorizontalAlignment="Left"
+            VerticalAlignment="Top"
+            Padding="4,4,6,4"
+            CornerRadius="8"
+            BorderThickness="1"
+            BorderBrush="{ThemeResource SurfaceStrokeColorFlyoutBrush}"
+            Background="Transparent"
+            SizeChanged="ToolbarRootBorder_SizeChanged">
+        <StackPanel x:Name="ToolbarItemsPanel" Orientation="Horizontal" VerticalAlignment="Center" Spacing="0">
+            <!-- 左侧 6 点拖动抓手（2 列 × 3 行紧凑圆点，悬停不变色，增大左右边距便于抓取） -->
+            <Grid x:Name="DragGripArea"
+                  Width="22"
+                  Height="36"
+                  Margin="6,0,4,0"
+                  Background="Transparent"
+                  PointerEntered="DragGripArea_PointerEntered"
+                  PointerExited="DragGripArea_PointerExited"
+                  PointerPressed="DragGripArea_PointerPressed"
+                  PointerMoved="DragGripArea_PointerMoved"
+                  PointerReleased="DragGripArea_PointerReleased"
+                  PointerCaptureLost="DragGripArea_PointerCaptureLost"
+                  ToolTipService.ToolTip="拖动工具栏">
+                <Grid HorizontalAlignment="Center" VerticalAlignment="Center" RowSpacing="3" ColumnSpacing="3">
+                    <Grid.RowDefinitions>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                        <RowDefinition Height="Auto"/>
+                    </Grid.RowDefinitions>
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Ellipse x:Name="GripDot0" Grid.Row="0" Grid.Column="0" Width="2.2" Height="2.2" Fill="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    <Ellipse x:Name="GripDot1" Grid.Row="0" Grid.Column="1" Width="2.2" Height="2.2" Fill="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    <Ellipse x:Name="GripDot2" Grid.Row="1" Grid.Column="0" Width="2.2" Height="2.2" Fill="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    <Ellipse x:Name="GripDot3" Grid.Row="1" Grid.Column="1" Width="2.2" Height="2.2" Fill="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    <Ellipse x:Name="GripDot4" Grid.Row="2" Grid.Column="0" Width="2.2" Height="2.2" Fill="{ThemeResource TextFillColorTertiaryBrush}"/>
+                    <Ellipse x:Name="GripDot5" Grid.Row="2" Grid.Column="1" Width="2.2" Height="2.2" Fill="{ThemeResource TextFillColorTertiaryBrush}"/>
+                </Grid>
+            </Grid>
+
+            <!-- 撤销 / 还原（紧跟抓手右侧，对齐独立编辑器顺序；禁用态无底色且保持 4 DIP 均匀间距） -->
+            <Button x:Name="UndoButton" Style="{StaticResource SunValleyToolbarActionButtonStyle}" IsEnabled="False" Click="UndoButton_Click" ToolTipService.ToolTip="撤销 (Ctrl+Z)">
+                <FontIcon Glyph="&#xE7A7;" FontSize="16"/>
+            </Button>
+            <Button x:Name="RedoButton" Style="{StaticResource SunValleyToolbarActionButtonStyle}" IsEnabled="False" Click="RedoButton_Click" ToolTipService.ToolTip="还原 (Ctrl+Y)">
+                <FontIcon Glyph="&#xE7A6;" FontSize="16"/>
+            </Button>
+
+            <Border Width="1" Height="20" Margin="4,0" VerticalAlignment="Center" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+
+            <!-- 选区/移动工具 -->
+            <ToggleButton x:Name="SelectToolButton" Style="{StaticResource SunValleyToolbarToggleButtonStyle}" Click="ToolButton_Click" ToolTipService.ToolTip="选区 / 移动">
+                <FontIcon Glyph="&#xE8B0;" FontSize="16"/>
+            </ToggleButton>
+
+            <!-- 文字工具 -->
+            <ToggleButton x:Name="TextToolButton" Style="{StaticResource SunValleyToolbarToggleButtonWithFlyoutStyle}" Tag="Text" Click="ToolButton_Click" ToolTipService.ToolTip="文字工具">
+                <FontIcon Glyph="&#xE8C1;" FontSize="16"/>
+                <FlyoutBase.AttachedFlyout>
+                    <Flyout Placement="Bottom" ShouldConstrainToRootBounds="False" FlyoutPresenterStyle="{StaticResource VectorToolFlyoutPresenterStyle}">
+                        <StackPanel x:Name="TextToolPanel" Width="292" Spacing="8" Padding="14,12" Loaded="ConfigPanel_Loaded" Unloaded="ConfigPanel_Unloaded">
+                            <TextBlock Text="文字工具参数" FontWeight="SemiBold" FontSize="14"/>
+                            <TextBlock Text="字体" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <ComboBox x:Name="TextFontComboBox" HorizontalAlignment="Stretch" SelectionChanged="TextSettings_Changed"/>
+                            <Grid>
+                                <TextBlock Text="字号" FontSize="12"/>
+                                <TextBlock x:Name="TextFontSizeValueText" Text="32 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </Grid>
+                            <Slider x:Name="TextFontSizeSlider" Minimum="8" Maximum="400" StepFrequency="1" Value="32" ValueChanged="TextSettings_Changed"/>
+                            <TextBlock Text="文字颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel x:Name="TextColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+                            <StackPanel Orientation="Horizontal" Spacing="16">
+                                <CheckBox x:Name="TextBoldCheckBox" Content="加粗" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
+                                <CheckBox x:Name="TextItalicCheckBox" Content="斜体" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
+                            </StackPanel>
+                            <CheckBox x:Name="TextOutlineCheckBox" Content="文字描边" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
+                            <Grid>
+                                <TextBlock Text="描边粗细" FontSize="12"/>
+                                <TextBlock x:Name="TextOutlineThicknessValueText" Text="2 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </Grid>
+                            <Slider x:Name="TextOutlineThicknessSlider" Minimum="1" Maximum="12" StepFrequency="0.5" Value="2" IsEnabled="False" ValueChanged="TextSettings_Changed"/>
+                            <TextBlock Text="描边颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel x:Name="TextOutlineColorSwatchesPanel" Orientation="Horizontal" Spacing="6" IsHitTestVisible="False" Opacity="0.45"/>
+                        </StackPanel>
+                    </Flyout>
+                </FlyoutBase.AttachedFlyout>
+            </ToggleButton>
+
+            <!-- 矩形工具 -->
+            <ToggleButton x:Name="RectToolButton" Style="{StaticResource SunValleyToolbarToggleButtonWithFlyoutStyle}" Tag="Rectangle" Click="ToolButton_Click" ToolTipService.ToolTip="矩形工具">
+                <FontIcon Glyph="&#xE739;" FontSize="16"/>
+                <FlyoutBase.AttachedFlyout>
+                    <Flyout Placement="Bottom" ShouldConstrainToRootBounds="False" FlyoutPresenterStyle="{StaticResource VectorToolFlyoutPresenterStyle}">
+                        <StackPanel x:Name="RectToolPanel" Width="292" Spacing="10" Padding="14,12" Loaded="ConfigPanel_Loaded" Unloaded="ConfigPanel_Unloaded">
+                            <TextBlock Text="矩形工具参数" FontWeight="SemiBold" FontSize="14"/>
+                            <Grid>
+                                <TextBlock Text="线条粗细" FontSize="12"/>
+                                <TextBlock x:Name="RectThicknessValueText" Text="4 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </Grid>
+                            <Slider x:Name="RectThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="RectSettings_Changed"/>
+                            <TextBlock Text="线条颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel x:Name="RectColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+                            <Grid>
+                                <TextBlock Text="圆角大小" FontSize="12"/>
+                                <TextBlock x:Name="RectCornerValueText" Text="0%" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </Grid>
+                            <Slider x:Name="RectCornerSlider" Minimum="0" Maximum="100" StepFrequency="1" Value="0" ValueChanged="RectSettings_Changed"/>
+                            <CheckBox x:Name="RectFilledCheckBox" Content="填充矩形" Checked="RectSettings_Changed" Unchecked="RectSettings_Changed"/>
+                            <TextBlock Text="填充颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel x:Name="RectFillColorSwatchesPanel" Orientation="Horizontal" Spacing="6" IsHitTestVisible="False" Opacity="0.45"/>
+                        </StackPanel>
+                    </Flyout>
+                </FlyoutBase.AttachedFlyout>
+            </ToggleButton>
+
+            <!-- 椭圆工具 -->
+            <ToggleButton x:Name="EllipseToolButton" Style="{StaticResource SunValleyToolbarToggleButtonWithFlyoutStyle}" Tag="Ellipse" Click="ToolButton_Click" ToolTipService.ToolTip="椭圆工具">
+                <FontIcon Glyph="&#xEA3A;" FontSize="16"/>
+                <FlyoutBase.AttachedFlyout>
+                    <Flyout Placement="Bottom" ShouldConstrainToRootBounds="False" FlyoutPresenterStyle="{StaticResource VectorToolFlyoutPresenterStyle}">
+                        <StackPanel x:Name="EllipseToolPanel" Width="292" Spacing="10" Padding="14,12" Loaded="ConfigPanel_Loaded" Unloaded="ConfigPanel_Unloaded">
+                            <TextBlock Text="椭圆工具参数" FontWeight="SemiBold" FontSize="14"/>
+                            <Grid>
+                                <TextBlock Text="线条粗细" FontSize="12"/>
+                                <TextBlock x:Name="EllipseThicknessValueText" Text="4 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </Grid>
+                            <Slider x:Name="EllipseThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="EllipseSettings_Changed"/>
+                            <TextBlock Text="线条颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel x:Name="EllipseColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+                            <CheckBox x:Name="EllipseFilledCheckBox" Content="填充图形" Checked="EllipseSettings_Changed" Unchecked="EllipseSettings_Changed"/>
+                            <TextBlock Text="填充颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel x:Name="EllipseFillColorSwatchesPanel" Orientation="Horizontal" Spacing="6" IsHitTestVisible="False" Opacity="0.45"/>
+                        </StackPanel>
+                    </Flyout>
+                </FlyoutBase.AttachedFlyout>
+            </ToggleButton>
+
+            <!-- 箭头工具 -->
+            <ToggleButton x:Name="ArrowToolButton" Style="{StaticResource SunValleyToolbarToggleButtonWithFlyoutStyle}" Tag="Arrow" Click="ToolButton_Click" ToolTipService.ToolTip="箭头和线段工具">
+                <FontIcon Glyph="&#xE8AD;" FontSize="16"/>
+                <FlyoutBase.AttachedFlyout>
+                    <Flyout Placement="Bottom" ShouldConstrainToRootBounds="False" FlyoutPresenterStyle="{StaticResource VectorToolFlyoutPresenterStyle}">
+                        <StackPanel x:Name="ArrowToolPanel" Width="292" Spacing="10" Padding="14,12" Loaded="ConfigPanel_Loaded" Unloaded="ConfigPanel_Unloaded">
+                            <TextBlock Text="箭头和线段参数" FontWeight="SemiBold" FontSize="14"/>
+                            <Grid>
+                                <TextBlock Text="线条粗细" FontSize="12"/>
+                                <TextBlock x:Name="ArrowThicknessValueText" Text="4 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            </Grid>
+                            <Slider x:Name="ArrowThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="ArrowSettings_Changed"/>
+                            <TextBlock Text="颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel x:Name="ArrowColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+                            <TextBlock Text="箭头样式" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <ComboBox x:Name="ArrowStyleComboBox" HorizontalAlignment="Stretch" SelectedIndex="2" SelectionChanged="ArrowSettings_Changed">
+                                <ComboBoxItem Content="尖括号箭头" Tag="Chevron"/>
+                                <ComboBoxItem Content="三角镂空箭头" Tag="HollowTriangle"/>
+                                <ComboBoxItem Content="三角填充箭头" Tag="FilledTriangle"/>
+                            </ComboBox>
+                            <TextBlock Text="箭头方向" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <ComboBox x:Name="ArrowDirectionComboBox" HorizontalAlignment="Stretch" SelectedIndex="0" SelectionChanged="ArrowSettings_Changed">
+                                <ComboBoxItem Content="单向箭头" Tag="Single"/>
+                                <ComboBoxItem Content="双向箭头" Tag="Double"/>
+                                <ComboBoxItem Content="无箭头（纯线段）" Tag="None"/>
+                            </ComboBox>
+                            <CheckBox x:Name="ArrowRoundedCheckBox" Content="线条和箭头圆角" IsChecked="True" Checked="ArrowSettings_Changed" Unchecked="ArrowSettings_Changed"/>
+                        </StackPanel>
+                    </Flyout>
+                </FlyoutBase.AttachedFlyout>
+            </ToggleButton>
+
+            <!-- 原生 UWP InkToolbar：圆珠笔、铅笔、荧光笔、橡皮擦（与独立编辑器 100% 一致的动态着色图标与原生参数菜单） -->
+            <InkToolbar x:Name="ScreenshotInkToolbar"
+                        TargetInkCanvas="{x:Bind HiddenInkCanvas}"
+                        InitialControls="None"
+                        Margin="-2,0,-2,0"
+                        VerticalAlignment="Center"
+                        ActiveToolChanged="ScreenshotInkToolbar_ActiveToolChanged"
+                        InkDrawingAttributesChanged="ScreenshotInkToolbar_InkDrawingAttributesChanged"
+                        EraseAllClicked="ScreenshotInkToolbar_EraseAllClicked">
+                <InkToolbarBallpointPenButton x:Name="BallpointPenButton"/>
+                <InkToolbarPencilButton x:Name="PencilButton"/>
+                <InkToolbarHighlighterButton x:Name="HighlighterButton"/>
+                <InkToolbarEraserButton x:Name="EraserButton"/>
+                <!-- 隐藏占位按钮：选中外部工具时用于取消 InkToolbar 内部工具的选中底色 -->
+                <InkToolbarCustomToolButton x:Name="ExternalToolPlaceholderButton" Visibility="Collapsed" IsTabStop="False"/>
+            </InkToolbar>
+
+            <!-- 取色工具 -->
+            <ToggleButton x:Name="ColorPickerToolButton" Style="{StaticResource SunValleyToolbarToggleButtonStyle}" Click="ToolButton_Click" ToolTipService.ToolTip="取色工具">
+                <FontIcon Glyph="&#xEF3C;" FontSize="16"/>
+            </ToggleButton>
+
+            <Border Width="1" Height="20" Margin="4,0" VerticalAlignment="Center" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
+
+            <!-- 在编辑器中打开 / 保存 / 取消 / 完成 -->
+            <Button x:Name="OpenInEditorButton" Style="{StaticResource SunValleyToolbarActionButtonStyle}" Click="OpenInEditorButton_Click" ToolTipService.ToolTip="在编辑器中打开">
+                <FontIcon Glyph="&#xE70F;" FontSize="15"/>
+            </Button>
+            <Button x:Name="SaveButton" Style="{StaticResource SunValleyToolbarActionButtonStyle}" Click="SaveButton_Click" ToolTipService.ToolTip="保存">
+                <FontIcon Glyph="&#xE74E;" FontSize="15"/>
+            </Button>
+            <Button x:Name="CancelButton" Style="{StaticResource SunValleyToolbarActionButtonStyle}" Click="CancelButton_Click" ToolTipService.ToolTip="取消 (Esc)">
+                <FontIcon Glyph="&#xE711;" FontSize="14"/>
+            </Button>
+            <Button x:Name="CompleteButton" Style="{StaticResource SunValleyToolbarActionButtonStyle}" Click="CompleteButton_Click" ToolTipService.ToolTip="完成并复制 (Enter)">
+                <FontIcon Glyph="&#xE73E;" FontSize="15" Foreground="{ThemeResource SystemAccentColorLight2}"/>
+            </Button>
+        </StackPanel>
+        </Border>
+        </Grid>
+    </Grid>
+</Page>

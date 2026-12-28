@@ -24,8 +24,9 @@
 	</ItemGroup>
 
 	<ItemGroup>
-		<Compile Include="..\Imaging\*.cs" Link="Imaging\%(Filename)%(Extension)" />
+		<Compile Include="..\Imaging\*.cs" Exclude="..\Imaging\ImageSaveHelper.cs" Link="Imaging\%(Filename)%(Extension)" />
 		<Compile Include="..\Rendering\*.cs" Link="Rendering\%(Filename)%(Extension)" />
+		<Compile Include="..\Capture\*.cs" Link="Capture\%(Filename)%(Extension)" />
 	</ItemGroup>
 
 	<Target Name="CopyNativeAssets" AfterTargets="Build">
