@@ -89,7 +89,7 @@ namespace MicroWinUI.Tray
                 act?.Invoke();
             };
 
-            _screenshotDelayTimer = new Timer { Interval = 140 };
+            _screenshotDelayTimer = new Timer { Interval = 35 };
             _screenshotDelayTimer.Tick += async (s, e) =>
             {
                 _screenshotDelayTimer.Stop();
@@ -128,7 +128,7 @@ namespace MicroWinUI.Tray
                 return _menuWindow;
 
             _menuWindow = new TrayContextMenuWindow(IsRunningAsAdministrator());
-            _menuWindow.ScreenshotRequested += (s, e) => ScheduleScreenshotStart();
+            _menuWindow.ScreenshotRequested += (s, e) => ScheduleScreenshotStart(fromMenu: true);
             _menuWindow.PinRequested += (s, e) => ScheduleDeferredAction(() => { _ = PinFromClipboardSafeAsync(); });
             _menuWindow.OpenEditorRequested += (s, e) => ScheduleDeferredAction(() => OpenOrActivateEditor(null));
             _menuWindow.SettingsRequested += (s, e) => ScheduleDeferredAction(OpenOrActivateSettings);
@@ -198,10 +198,24 @@ namespace MicroWinUI.Tray
             _deferredActionTimer.Start();
         }
 
-        private void ScheduleScreenshotStart()
+        private void ScheduleScreenshotStart(bool fromMenu = false)
         {
             if (_isExiting) return;
             if (_screenshotSession != null && _screenshotSession.IsActive) return;
+
+            bool menuVisible = _menuWindow != null && !_menuWindow.IsDisposed && _menuWindow.Visible;
+            if (!fromMenu && !menuVisible)
+            {
+                // 全局快捷键触发且无可见菜单时 0ms 直接启动截图
+                _screenshotDelayTimer.Stop();
+                _ = StartScreenshotSessionAsync();
+                return;
+            }
+
+            if (menuVisible)
+            {
+                try { _menuWindow.Hide(); } catch { }
+            }
             _screenshotDelayTimer.Stop();
             _screenshotDelayTimer.Start();
         }

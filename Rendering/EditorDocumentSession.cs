@@ -358,7 +358,8 @@ namespace MicroWinUI.Rendering
             CanvasDevice device,
             out List<InkStroke> outStrokes,
             out List<long> outZOrders,
-            out List<VectorAnnotation> outAnnotations)
+            out List<VectorAnnotation> outAnnotations,
+            bool createGpuBitmap = true)
         {
             if (fullDoc == null) throw new ArgumentNullException(nameof(fullDoc));
 
@@ -400,7 +401,14 @@ namespace MicroWinUI.Rendering
                 };
             }
 
-            var subDoc = new LoadedImageDocument(outFormat, w, h, dst, outColorInfo, device);
+            var subDoc = new LoadedImageDocument(
+                outFormat,
+                w,
+                h,
+                dst,
+                outColorInfo,
+                createGpuBitmap ? device : null,
+                calculateLuminanceStats: createGpuBitmap);
 
             // 若源全图带有原 SDR 层（少见，主要用于自测或编辑回传），同步裁切
             if (fullDoc.OriginalSdrBaseLinearRgba != null && fullDoc.OriginalSdrBaseLinearRgba.Length == srcW * srcH * 4)

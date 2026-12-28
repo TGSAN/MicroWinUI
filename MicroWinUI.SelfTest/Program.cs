@@ -4953,7 +4953,62 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             Console.WriteLine($"  23C. LOH 回收测试: before={beforeBytes / (1024 * 1024)} MB, after={afterBytes / (1024 * 1024)} MB, freed={freedMb} MB");
             Assert(freedMb >= 80, $"23C IdleMemoryTrimmer 应回收至少 80 MB LOH 垃圾，实际 {freedMb} MB");
 
-            Console.WriteLine("  23A-23C 文档释放置空、全屏重复 GPU 纹理消除与空闲 LOH/工作集回收全部通过。");
+            // 23D. 4K FP16 解包与 1080p HDR 剪贴板载荷并行编码性能基准
+            const int bw = 3840, bh = 2160;
+            byte[] fp16Bench = new byte[bw * bh * 8];
+            for (int i = 0; i < fp16Bench.Length; i += 8)
+            {
+                // 1.0 (0x3C00), 0.5 (0x3800), 2.0 (0x4000), 1.0 (0x3C00)
+                fp16Bench[i] = 0x00; fp16Bench[i + 1] = 0x3C;
+                fp16Bench[i + 2] = 0x00; fp16Bench[i + 3] = 0x38;
+                fp16Bench[i + 4] = 0x00; fp16Bench[i + 5] = 0x40;
+                fp16Bench[i + 6] = 0x00; fp16Bench[i + 7] = 0x3C;
+            }
+            var swUnpack = Stopwatch.StartNew();
+            float[] unpacked = ColorMath.UnpackFp16PremulToLinearStraight(fp16Bench, bw, bh);
+            swUnpack.Stop();
+            AssertNear(unpacked[0], 1.0, 1e-4, "23D 4K 解包 R");
+            AssertNear(unpacked[1], 0.5, 1e-4, "23D 4K 解包 G");
+            AssertNear(unpacked[2], 2.0, 1e-4, "23D 4K 解包 B");
+            AssertNear(unpacked[3], 1.0, 1e-4, "23D 4K 解包 A");
+            Console.WriteLine($"  23D. 4K (3840x2160) FP16 并行 LUT 解包耗时: {swUnpack.Elapsed.TotalMilliseconds:F1} ms");
+            Assert(swUnpack.Elapsed.TotalMilliseconds < 120.0, $"23D 4K 解包耗时过高: {swUnpack.Elapsed.TotalMilliseconds:F1} ms");
+
+            const int cw = 1920, ch = 1080;
+            float[] clipHdr = new float[cw * ch * 4];
+            for (int y = 0; y < ch; y++)
+            {
+                int rowBase = y * cw * 4;
+                for (int x = 0; x < cw; x++)
+                {
+                    int idx = rowBase + x * 4;
+                    float t = (float)x / cw;
+                    clipHdr[idx] = t * 4.0f;
+                    clipHdr[idx + 1] = 0.2f + 0.5f * (float)y / ch;
+                    clipHdr[idx + 2] = (1.0f - t) * 2.0f;
+                    clipHdr[idx + 3] = 1.0f;
+                }
+            }
+            using (var clipDoc = new LoadedImageDocument(ImageFileFormat.Jxr, cw, ch, clipHdr, info, device: null, calculateLuminanceStats: false))
+            {
+                var disp = DisplayColorState.CreateSimulatedHdr();
+                var swPngOnly = Stopwatch.StartNew();
+                var pPng = ClipboardImagePayloadBuilder.BuildAsync(
+                    clipDoc, Array.Empty<InkStroke>(), Array.Empty<long>(), Array.Empty<VectorAnnotation>(),
+                    cw, ch, disp, _device, includeUltraHdrJpeg: false).GetAwaiter().GetResult();
+                swPngOnly.Stop();
+                Assert(pPng.PngBytes != null && pPng.PngBytes.Length > 1024 && pPng.SdrBgraPixels.Length == cw * ch * 4, "23D 1080p HDR PNG 剪贴板载荷有效");
+
+                var swPngJpg = Stopwatch.StartNew();
+                var pBoth = ClipboardImagePayloadBuilder.BuildAsync(
+                    clipDoc, Array.Empty<InkStroke>(), Array.Empty<long>(), Array.Empty<VectorAnnotation>(),
+                    cw, ch, disp, _device, includeUltraHdrJpeg: true).GetAwaiter().GetResult();
+                swPngJpg.Stop();
+                Assert(pBoth.PngBytes != null && pBoth.JpegBytes != null && pBoth.JpegBytes.Length > 1024, "23D 1080p HDR PNG+JPG 剪贴板载荷有效");
+                Console.WriteLine($"  23D. 1080p HDR 剪贴板载荷耗时: Ultra HDR PNG={swPngOnly.Elapsed.TotalMilliseconds:F0} ms, PNG+JPEG={swPngJpg.Elapsed.TotalMilliseconds:F0} ms");
+            }
+
+            Console.WriteLine("  23A-23D 文档释放置空、全屏重复 GPU 纹理消除、空闲回收与并行编码基准全部通过。");
         }
 
         #endregion

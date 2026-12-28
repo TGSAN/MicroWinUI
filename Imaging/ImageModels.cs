@@ -604,17 +604,23 @@ namespace MicroWinUI.Imaging
             int height,
             float[] linearStraightRgba,
             ImageColorInfo colorInfo,
-            CanvasDevice device)
+            CanvasDevice device,
+            bool calculateLuminanceStats = true)
         {
             OriginalFormat = format;
             ColorInfo = colorInfo ?? new ImageColorInfo();
-            UpdateWorkingPixels(linearStraightRgba, width, height, device);
+            UpdateWorkingPixels(linearStraightRgba, width, height, device, calculateLuminanceStats);
         }
 
         /// <summary>
-        /// 更新工作空间像素缓冲、重建 GPU 纹理并重算峰值亮度/MaxCLL/MaxFALL
+        /// 更新工作空间像素缓冲、重建 GPU 纹理并可选重算峰值亮度/MaxCLL/MaxFALL
         /// </summary>
-        public void UpdateWorkingPixels(float[] linearStraightRgba, int width, int height, CanvasDevice device)
+        public void UpdateWorkingPixels(
+            float[] linearStraightRgba,
+            int width,
+            int height,
+            CanvasDevice device,
+            bool calculateLuminanceStats = true)
         {
             if (linearStraightRgba == null) throw new ArgumentNullException(nameof(linearStraightRgba));
             if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException("图像尺寸必须大于 0");
@@ -630,7 +636,10 @@ namespace MicroWinUI.Imaging
             PreviewGpuBitmap = null;
             _ownsPreviewGpuBitmap = true;
 
-            RecalculateLuminanceStats();
+            if (calculateLuminanceStats)
+            {
+                RecalculateLuminanceStats();
+            }
 
             if (device != null)
             {

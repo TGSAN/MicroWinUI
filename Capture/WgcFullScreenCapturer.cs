@@ -95,7 +95,8 @@ namespace MicroWinUI.Capture
                     LuminanceReference = LuminanceReference.HdrAbsolute80Nits,
                     IsHdr = true
                 },
-                device: null);
+                device: null,
+                calculateLuminanceStats: false);
             return _lazyFullDocument;
         }
 
@@ -405,31 +406,50 @@ namespace MicroWinUI.Capture
                 {
                     var capturedRt = await CaptureSingleItemFrameAsync(device, item, primaryFormat, timeoutMs).ConfigureAwait(false);
 
-                    // 混合多屏环境：全屏 FP16 保留了 HDR 屏高光与空洞填充；再对各 SDR 屏单独用 BGRA8 补抓覆盖，避免 160 nits 过曝
+                    // 混合多屏环境：全屏 FP16 保留了 HDR 屏高光与空洞填充；并发对各 SDR 屏单独用 BGRA8 补抓覆盖，避免 160 nits 过曝
                     if (hasAnyHdrMonitor)
                     {
+                        var sdrTasks = new System.Collections.Generic.List<Task<(MonitorSliceInfo Mon, CanvasRenderTarget Rt)>>();
                         for (int i = 0; i < topology.Monitors.Count; i++)
                         {
                             var mon = topology.Monitors[i];
                             if (mon == null || mon.HMonitor == IntPtr.Zero) continue;
                             if (mon.ColorState != null && mon.ColorState.IsHdrDisplay) continue;
 
-                            try
+                            sdrTasks.Add(Task.Run(async () =>
                             {
-                                var monItem = CreateItemForMonitor(mon.HMonitor);
-                                if (monItem == null) continue;
-                                using (var sdrMonRt = await CaptureSingleItemFrameAsync(device, monItem, DirectXPixelFormat.B8G8R8A8UIntNormalized, timeoutMs).ConfigureAwait(false))
-                                using (var ds = capturedRt.CreateDrawingSession())
+                                try
                                 {
-                                    ds.Blend = CanvasBlend.Copy;
-                                    var srcRect = new Rect(0, 0, sdrMonRt.SizeInPixels.Width, sdrMonRt.SizeInPixels.Height);
-                                    var dstRect = new Rect(mon.SliceOffsetX, mon.SliceOffsetY, mon.Width, mon.Height);
-                                    ds.DrawImage(sdrMonRt, dstRect, srcRect, 1.0f, CanvasImageInterpolation.NearestNeighbor);
+                                    var monItem = CreateItemForMonitor(mon.HMonitor);
+                                    if (monItem == null) return (mon, (CanvasRenderTarget)null);
+                                    var rt = await CaptureSingleItemFrameAsync(device, monItem, DirectXPixelFormat.B8G8R8A8UIntNormalized, timeoutMs).ConfigureAwait(false);
+                                    return (mon, rt);
                                 }
-                            }
-                            catch (Exception monEx)
+                                catch (Exception monEx)
+                                {
+                                    System.Diagnostics.Debug.WriteLine($"混合多屏 SDR 补抓失败 ({mon.DeviceName}): {monEx.Message}");
+                                    return (mon, (CanvasRenderTarget)null);
+                                }
+                            }));
+                        }
+
+                        if (sdrTasks.Count > 0)
+                        {
+                            var results = await Task.WhenAll(sdrTasks).ConfigureAwait(false);
+                            using (var ds = capturedRt.CreateDrawingSession())
                             {
-                                System.Diagnostics.Debug.WriteLine($"混合多屏 SDR 补抓失败 ({mon.DeviceName}): {monEx.Message}");
+                                ds.Blend = CanvasBlend.Copy;
+                                for (int r = 0; r < results.Length; r++)
+                                {
+                                    var mon = results[r].Mon;
+                                    using (var sdrMonRt = results[r].Rt)
+                                    {
+                                        if (sdrMonRt == null) continue;
+                                        var srcRect = new Rect(0, 0, sdrMonRt.SizeInPixels.Width, sdrMonRt.SizeInPixels.Height);
+                                        var dstRect = new Rect(mon.SliceOffsetX, mon.SliceOffsetY, mon.Width, mon.Height);
+                                        ds.DrawImage(sdrMonRt, dstRect, srcRect, 1.0f, CanvasImageInterpolation.NearestNeighbor);
+                                    }
+                                }
                             }
                         }
                     }

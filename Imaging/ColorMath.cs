@@ -1,5 +1,7 @@
 using System;
 using System.Runtime.CompilerServices;
+using System.Runtime.InteropServices;
+using System.Threading.Tasks;
 
 namespace MicroWinUI.Imaging
 {
@@ -240,6 +242,52 @@ namespace MicroWinUI.Imaging
             return sign * res;
         }
 
+        private const int LinearToSrgbLutSize = 4096;
+        private static readonly float[] LinearToSrgbLut = BuildLinearToSrgbLut();
+        private static readonly float[] HalfToFloatLut = BuildHalfToFloatLut();
+
+        [StructLayout(LayoutKind.Explicit)]
+        private struct FloatUInt32Union
+        {
+            [FieldOffset(0)] public float FloatValue;
+            [FieldOffset(0)] public uint UIntValue;
+        }
+
+        private static float[] BuildLinearToSrgbLut()
+        {
+            var lut = new float[LinearToSrgbLutSize];
+            double invMax = 1.0 / (LinearToSrgbLutSize - 1);
+            for (int i = 0; i < LinearToSrgbLutSize; i++)
+            {
+                lut[i] = (float)LinearToSrgb(i * invMax);
+            }
+            return lut;
+        }
+
+        private static float[] BuildHalfToFloatLut()
+        {
+            var lut = new float[65536];
+            for (int i = 0; i < 65536; i++)
+            {
+                lut[i] = ComputeHalfToFloatCore((ushort)i);
+            }
+            return lut;
+        }
+
+        /// <summary>
+        /// 快速 sRGB OETF（[0, 1] 走 4096 项线性插值 LUT，范围外回退精确公式）
+        /// </summary>
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public static double LinearToSrgbFast(double v)
+        {
+            if (v <= 0.0) return v == 0.0 ? 0.0 : LinearToSrgb(v);
+            if (v >= 1.0) return v == 1.0 ? 1.0 : LinearToSrgb(v);
+            double fIdx = v * (LinearToSrgbLutSize - 1);
+            int idx = (int)fIdx;
+            double frac = fIdx - idx;
+            return LinearToSrgbLut[idx] + (LinearToSrgbLut[idx + 1] - LinearToSrgbLut[idx]) * frac;
+        }
+
         /// <summary>
         /// sRGB OETF（支持负值与超1.0扩展范围）
         /// </summary>
@@ -456,6 +504,48 @@ namespace MicroWinUI.Imaging
             bool clampOutput = true)
         {
             float[] dst = new float[pixelCount * 4];
+            // 最常见标准 sRGB 线性 -> sRGB 快速通道（免矩阵乘法 + 4096 LUT + 多核并行）
+            if (cicp.ColorPrimaries == 1 && cicp.TransferCharacteristics == 13 && srcRef != LuminanceReference.HdrAbsolute80Nits)
+            {
+                void ConvertSrgbSlice(int startPixel, int endPixel)
+                {
+                    for (int p = startPixel; p < endPixel; p++)
+                    {
+                        int i = p * 4;
+                        double er = LinearToSrgbFast(workingRgba[i]);
+                        double eg = LinearToSrgbFast(workingRgba[i + 1]);
+                        double eb = LinearToSrgbFast(workingRgba[i + 2]);
+                        if (clampOutput)
+                        {
+                            er = Clamp01(er);
+                            eg = Clamp01(eg);
+                            eb = Clamp01(eb);
+                        }
+                        dst[i] = (float)er;
+                        dst[i + 1] = (float)eg;
+                        dst[i + 2] = (float)eb;
+                        dst[i + 3] = Clamp01(workingRgba[i + 3]);
+                    }
+                }
+
+                if (pixelCount >= 65536)
+                {
+                    const int chunk = 16384;
+                    int chunks = (pixelCount + chunk - 1) / chunk;
+                    Parallel.For(0, chunks, c =>
+                    {
+                        int s = c * chunk;
+                        int e = Math.Min(pixelCount, s + chunk);
+                        ConvertSrgbSlice(s, e);
+                    });
+                }
+                else
+                {
+                    ConvertSrgbSlice(0, pixelCount);
+                }
+                return dst;
+            }
+
             Matrix3x3D mat = GetBt709ToCicpPrimaries(cicp.ColorPrimaries);
             bool isPq = cicp.TransferCharacteristics == 16;
             bool isHlg = cicp.TransferCharacteristics == 18;
@@ -659,10 +749,15 @@ namespace MicroWinUI.Imaging
         }
 
         /// <summary>
-        /// 半精度浮点转单精度浮点（IEEE 754 binary16）
+        /// 半精度浮点转单精度浮点（IEEE 754 binary16，65536 项静态 LUT O(1) 查表）
         /// </summary>
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         public static float HalfToFloat(ushort half)
+        {
+            return HalfToFloatLut[half];
+        }
+
+        private static float ComputeHalfToFloatCore(ushort half)
         {
             uint sign = (uint)(half & 0x8000) << 16;
             int exp = (half >> 10) & 0x1F;
@@ -734,28 +829,47 @@ namespace MicroWinUI.Imaging
         {
             int pixelCount = width * height;
             float[] dst = new float[pixelCount * 4];
-            for (int p = 0; p < pixelCount; p++)
+            var lut = HalfToFloatLut;
+
+            void UnpackRow(int row)
             {
-                int si = p * 8;
-                int di = p * 4;
-                float r = HalfToFloat((ushort)(fp16Bytes[si] | (fp16Bytes[si + 1] << 8)));
-                float g = HalfToFloat((ushort)(fp16Bytes[si + 2] | (fp16Bytes[si + 3] << 8)));
-                float b = HalfToFloat((ushort)(fp16Bytes[si + 4] | (fp16Bytes[si + 5] << 8)));
-                float a = HalfToFloat((ushort)(fp16Bytes[si + 6] | (fp16Bytes[si + 7] << 8)));
-                if (a > 1e-6f && a < 1.0f)
+                int rowStart = row * width;
+                int rowEnd = rowStart + width;
+                for (int p = rowStart; p < rowEnd; p++)
                 {
-                    float invA = 1.0f / a;
-                    dst[di] = r * invA;
-                    dst[di + 1] = g * invA;
-                    dst[di + 2] = b * invA;
+                    int si = p * 8;
+                    int di = p * 4;
+                    float r = lut[fp16Bytes[si] | (fp16Bytes[si + 1] << 8)];
+                    float g = lut[fp16Bytes[si + 2] | (fp16Bytes[si + 3] << 8)];
+                    float b = lut[fp16Bytes[si + 4] | (fp16Bytes[si + 5] << 8)];
+                    float a = lut[fp16Bytes[si + 6] | (fp16Bytes[si + 7] << 8)];
+                    if (a > 1e-6f && a < 1.0f)
+                    {
+                        float invA = 1.0f / a;
+                        dst[di] = r * invA;
+                        dst[di + 1] = g * invA;
+                        dst[di + 2] = b * invA;
+                    }
+                    else
+                    {
+                        dst[di] = a <= 1e-6f ? 0f : r;
+                        dst[di + 1] = a <= 1e-6f ? 0f : g;
+                        dst[di + 2] = a <= 1e-6f ? 0f : b;
+                    }
+                    dst[di + 3] = Clamp01(a);
                 }
-                else
+            }
+
+            if (pixelCount >= 65536)
+            {
+                Parallel.For(0, height, UnpackRow);
+            }
+            else
+            {
+                for (int row = 0; row < height; row++)
                 {
-                    dst[di] = a <= 1e-6f ? 0f : r;
-                    dst[di + 1] = a <= 1e-6f ? 0f : g;
-                    dst[di + 2] = a <= 1e-6f ? 0f : b;
+                    UnpackRow(row);
                 }
-                dst[di + 3] = Clamp01(a);
             }
             return dst;
         }
@@ -763,13 +877,15 @@ namespace MicroWinUI.Imaging
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static uint FloatToUInt32Bits(float value)
         {
-            return BitConverter.ToUInt32(BitConverter.GetBytes(value), 0);
+            var u = new FloatUInt32Union { FloatValue = value };
+            return u.UIntValue;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
         private static float UInt32BitsToFloat(uint bits)
         {
-            return BitConverter.ToSingle(BitConverter.GetBytes(bits), 0);
+            var u = new FloatUInt32Union { UIntValue = bits };
+            return u.FloatValue;
         }
 
         #endregion

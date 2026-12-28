@@ -45,120 +45,171 @@ namespace MicroWinUI.Imaging
             bool isHdr = document.ColorInfo?.IsHdr ?? false;
             int w = document.PixelWidth;
             int h = document.PixelHeight;
+            bool hasEdits = LayerOrderHelper.BuildBatches(strokes, strokeZOrders, annotations).Count > 0;
 
             float[] sdrLinear;
             float[] hdrLinear = null;
 
             if (isHdr)
             {
-                sdrLinear = ImageEditorPipeline.CompositeUltraHdrSdrLayerRgba(
-                    document,
-                    strokes,
-                    inkLogicalWidth,
-                    inkLogicalHeight,
-                    device,
-                    annotations,
-                    displayState,
-                    strokeZOrders);
-
-                hdrLinear = ImageEditorPipeline.CompositeInkToLinearRgba(
-                    document,
-                    strokes,
-                    inkLogicalWidth,
-                    inkLogicalHeight,
-                    displayState,
-                    device,
-                    annotations,
-                    strokeZOrders);
-            }
-            else
-            {
-                sdrLinear = ImageEditorPipeline.CompositeInkToLinearRgba(
-                    document,
-                    strokes,
-                    inkLogicalWidth,
-                    inkLogicalHeight,
-                    displayState,
-                    device,
-                    annotations,
-                    strokeZOrders);
-            }
-
-            byte[] bgra = ConvertLinearToSdrBgra(sdrLinear, w, h);
-
-            byte[] pngBytes;
-            byte[] jpegBytes = null;
-
-            if (isHdr)
-            {
-                pngBytes = await ImageCodecService.EncodeToBytesAsync(
-                    hdrLinear,
-                    w,
-                    h,
-                    document.ColorInfo,
-                    ImageFileFormat.UltraHdrPng,
-                    document.DpiX,
-                    document.DpiY,
-                    document.ExifBytes,
-                    device,
-                    jxlLossless: true,
-                    explicitSdrBaseLinearRgba: sdrLinear);
-
-                if (includeUltraHdrJpeg)
+                if (hasEdits)
                 {
-                    jpegBytes = await ImageCodecService.EncodeToBytesAsync(
-                        hdrLinear,
-                        w,
-                        h,
-                        document.ColorInfo,
-                        ImageFileFormat.UltraHdrJpeg,
-                        document.DpiX,
-                        document.DpiY,
-                        document.ExifBytes,
+                    sdrLinear = ImageEditorPipeline.CompositeUltraHdrSdrLayerRgba(
+                        document,
+                        strokes,
+                        inkLogicalWidth,
+                        inkLogicalHeight,
                         device,
-                        jxlLossless: true,
-                        explicitSdrBaseLinearRgba: sdrLinear);
+                        annotations,
+                        displayState,
+                        strokeZOrders);
+
+                    hdrLinear = ImageEditorPipeline.CompositeInkToLinearRgba(
+                        document,
+                        strokes,
+                        inkLogicalWidth,
+                        inkLogicalHeight,
+                        displayState,
+                        device,
+                        annotations,
+                        strokeZOrders);
+                }
+                else
+                {
+                    hdrLinear = document.WorkingLinearRgba;
+                    sdrLinear = await Task.Run(() =>
+                        ImageEditorPipeline.BuildUltraHdrSdrBaseLinearRgba(document, document.SdrLayerSettings, displayState))
+                        .ConfigureAwait(false);
                 }
             }
             else
             {
-                pngBytes = await ImageCodecService.EncodeToBytesAsync(
-                    sdrLinear,
+                sdrLinear = hasEdits
+                    ? ImageEditorPipeline.CompositeInkToLinearRgba(
+                        document,
+                        strokes,
+                        inkLogicalWidth,
+                        inkLogicalHeight,
+                        displayState,
+                        device,
+                        annotations,
+                        strokeZOrders)
+                    : document.WorkingLinearRgba;
+            }
+
+            if (isHdr)
+            {
+                // 仅计算一次 Gain Map，然后并发执行 SDR BGRA 转换、Ultra HDR PNG 与可选 Ultra HDR JPEG 编码
+                var gmResult = await Task.Run(() => GainMapHelper.BuildSdrAndGainMap(
+                    hdrLinear, w, h, document.ColorInfo, device, sdrLinear)).ConfigureAwait(false);
+
+                var bgraTask = Task.Run(() => ConvertLinearToSdrBgra(sdrLinear, w, h));
+                var pngTask = Task.Run(() => PngMetadataCodec.EncodeAsync(
+                    hdrLinear,
                     w,
                     h,
                     document.ColorInfo,
-                    ImageFileFormat.Png,
                     document.DpiX,
                     document.DpiY,
                     document.ExifBytes,
                     device,
-                    jxlLossless: true);
-            }
+                    forceUltraHdr: true,
+                    explicitSdrBaseLinearRgba: sdrLinear,
+                    precomputedGainMap: gmResult));
 
-            return new ClipboardImagePayloads
+                Task<byte[]> jpgTask = includeUltraHdrJpeg
+                    ? Task.Run(() => UltraHdrJpegCodec.EncodeAsync(
+                        hdrLinear,
+                        w,
+                        h,
+                        document.ColorInfo,
+                        document.DpiX,
+                        document.DpiY,
+                        document.ExifBytes,
+                        device,
+                        forceUltraHdr: true,
+                        explicitSdrBaseLinearRgba: sdrLinear,
+                        precomputedGainMap: gmResult))
+                    : null;
+
+                if (jpgTask != null)
+                {
+                    await Task.WhenAll(bgraTask, pngTask, jpgTask).ConfigureAwait(false);
+                }
+                else
+                {
+                    await Task.WhenAll(bgraTask, pngTask).ConfigureAwait(false);
+                }
+
+                return new ClipboardImagePayloads
+                {
+                    Width = w,
+                    Height = h,
+                    IsHdr = true,
+                    SdrBgraPixels = bgraTask.Result,
+                    PngBytes = pngTask.Result,
+                    JpegBytes = jpgTask?.Result
+                };
+            }
+            else
             {
-                Width = w,
-                Height = h,
-                IsHdr = isHdr,
-                SdrBgraPixels = bgra,
-                PngBytes = pngBytes,
-                JpegBytes = jpegBytes
-            };
+                var bgraTask = Task.Run(() => ConvertLinearToSdrBgra(sdrLinear, w, h));
+                var pngTask = Task.Run(() => PngMetadataCodec.EncodeAsync(
+                    sdrLinear,
+                    w,
+                    h,
+                    document.ColorInfo,
+                    document.DpiX,
+                    document.DpiY,
+                    document.ExifBytes,
+                    device,
+                    forceUltraHdr: false));
+                await Task.WhenAll(bgraTask, pngTask).ConfigureAwait(false);
+
+                return new ClipboardImagePayloads
+                {
+                    Width = w,
+                    Height = h,
+                    IsHdr = false,
+                    SdrBgraPixels = bgraTask.Result,
+                    PngBytes = pngTask.Result,
+                    JpegBytes = null
+                };
+            }
         }
 
         public static byte[] ConvertLinearToSdrBgra(float[] sdrLinear, int width, int height)
         {
-            byte[] bgra = new byte[width * height * 4];
-            for (int i = 0; i < width * height * 4; i += 4)
+            int pixelCount = width * height;
+            byte[] bgra = new byte[pixelCount * 4];
+
+            void ConvertRow(int row)
             {
-                byte r = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(ColorMath.LinearToSrgb(ColorMath.Clamp01(sdrLinear[i])) * 255.0)));
-                byte g = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(ColorMath.LinearToSrgb(ColorMath.Clamp01(sdrLinear[i + 1])) * 255.0)));
-                byte b = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(ColorMath.LinearToSrgb(ColorMath.Clamp01(sdrLinear[i + 2])) * 255.0)));
-                byte a = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(ColorMath.Clamp01(sdrLinear[i + 3]) * 255.0)));
-                bgra[i] = b;
-                bgra[i + 1] = g;
-                bgra[i + 2] = r;
-                bgra[i + 3] = a;
+                int start = row * width * 4;
+                int end = start + width * 4;
+                for (int i = start; i < end; i += 4)
+                {
+                    int r = (int)(ColorMath.LinearToSrgbFast(ColorMath.Clamp01(sdrLinear[i])) * 255.0 + 0.5);
+                    int g = (int)(ColorMath.LinearToSrgbFast(ColorMath.Clamp01(sdrLinear[i + 1])) * 255.0 + 0.5);
+                    int b = (int)(ColorMath.LinearToSrgbFast(ColorMath.Clamp01(sdrLinear[i + 2])) * 255.0 + 0.5);
+                    int a = (int)(ColorMath.Clamp01(sdrLinear[i + 3]) * 255.0 + 0.5);
+                    bgra[i] = (byte)(b <= 0 ? 0 : (b >= 255 ? 255 : b));
+                    bgra[i + 1] = (byte)(g <= 0 ? 0 : (g >= 255 ? 255 : g));
+                    bgra[i + 2] = (byte)(r <= 0 ? 0 : (r >= 255 ? 255 : r));
+                    bgra[i + 3] = (byte)(a <= 0 ? 0 : (a >= 255 ? 255 : a));
+                }
+            }
+
+            if (pixelCount >= 65536)
+            {
+                Parallel.For(0, height, ConvertRow);
+            }
+            else
+            {
+                for (int row = 0; row < height; row++)
+                {
+                    ConvertRow(row);
+                }
             }
             return bgra;
         }

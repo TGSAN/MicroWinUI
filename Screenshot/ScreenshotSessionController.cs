@@ -149,80 +149,7 @@ namespace MicroWinUI.Screenshot
                 _screenWindows.Add(win);
             }
 
-            // 创建选区左上角放大版分辨率与 HDR/SDR 层预览切换栏
-            _selectionBadgeWindow = new ScreenshotSelectionBadgeWindow(_captured.Topology);
-            _selectionBadgeWindow.PreviewSdrLayerChanged += (s, previewSdr) =>
-            {
-                _previewSdrLayer = previewSdr;
-                if ((_activeTool == ScreenshotToolMode.ColorPicker || IsAutoColorPickerPreviewActive()) &&
-                    _colorPickerPopup != null && !_colorPickerPopup.IsDisposed && _colorPickerPopup.Visible)
-                {
-                    bool isDedicated = _activeTool == ScreenshotToolMode.ColorPicker;
-                    UpdateColorPickerAt(GetVirtualCursorPx(), Cursor.Position, showDetail: false, showClickForDetailHint: isDedicated);
-                }
-                RequestRenderAllScreens();
-            };
-            _selectionBadgeWindow.BoundsUpdated += (s, e) =>
-            {
-                if (_hasSelection && _toolbarWindow != null && !_toolbarWindow.IsDisposed && _toolbarWindow.Visible)
-                {
-                    _toolbarWindow.PositionNearSelection(_selectionVirtualPx);
-                }
-            };
-            _selectionBadgeWindow.PointerHovered += (s, e) =>
-            {
-                if (_dragMode != DragMode.ResizingSelection && _dragMode != DragMode.SelectingRegion)
-                    HideColorPickerPopupOnly();
-            };
-
-            // 创建独立悬浮工具栏（选定选区后弹出）
-            _toolbarWindow = new ScreenshotToolbarWindow(_captured.Topology, _toolSettings, GetSelectedAnnotationOfKind)
-            {
-                GetAvoidScreenBounds = () => _selectionBadgeWindow?.CurrentScreenBounds
-            };
-            var tp = _toolbarWindow.ToolbarPage;
-            tp.PointerHovered += (s, e) =>
-            {
-                if (_dragMode != DragMode.ResizingSelection && _dragMode != DragMode.SelectingRegion)
-                    HideColorPickerPopupOnly();
-            };
-            tp.ToolChanged += (s, tool) => SwitchTool(tool);
-            tp.ActiveAnnotationStyleEdited += (s, ann) =>
-            {
-                if (ann.Kind == AnnotationKind.Text)
-                {
-                    var sz = VectorAnnotationRenderer.MeasureTextSize(_device, ann, (float)Math.Max(120, _captured.PixelWidth - ann.X));
-                    ann.Width = sz.Width;
-                    ann.Height = sz.Height;
-                }
-                RequestRenderAllScreens();
-            };
-            tp.EraseAllRequested += (s, e) =>
-            {
-                CommitTextEditingIfActive();
-                if (_session.DryStrokeContainer.GetStrokes().Count > 0 || _session.VectorAnnotations.Count > 0)
-                {
-                    _session.ClearAllContent();
-                    _selectedAnnotation = null;
-                    _hoveredTextAnnotation = null;
-                    PushSnapshot("清除全部");
-                    RequestRenderAllScreens();
-                }
-            };
-            tp.UndoRequested += (s, e) => PerformUndo();
-            tp.RedoRequested += (s, e) => PerformRedo();
-            tp.PinRequested += (s, e) => CompletePinToScreen();
-            tp.OpenInEditorRequested += (s, e) => CompleteOpenInEditor();
-            tp.SaveRequested += async (s, e) => await CompleteSaveAsync();
-            tp.CancelRequested += (s, e) => DeferEndSession();
-            tp.CompleteRequested += (s, e) => { _ = CompleteCopyToClipboardAsync(); };
-            tp.TextConfigPanelClosed += (s, e) =>
-            {
-                if (_editingTextAnnotation != null)
-                {
-                    _activeImeWindow?.FocusImeIfVisible();
-                }
-            };
+            // 延迟到拉选区/选定选区后再按需创建 _selectionBadgeWindow 与 _toolbarWindow，大幅缩短截图首帧启动耗时
 
             // 初始快照
             _session.ResetForDocument(
@@ -1320,7 +1247,7 @@ namespace MicroWinUI.Screenshot
                     _selectionVirtualPx = new Rect(l, t, w, h);
                     if (w >= 2 || h >= 2)
                     {
-                        _selectionBadgeWindow?.UpdateSelection(_selectionVirtualPx);
+                        EnsureSelectionBadgeWindow()?.UpdateSelection(_selectionVirtualPx);
                     }
                     UpdateColorPickerAt(vPt, screenPt, showDetail: false, showClickForDetailHint: false);
                     RequestRenderAllScreens();
@@ -1771,15 +1698,105 @@ namespace MicroWinUI.Screenshot
             }
         }
 
+        private ScreenshotSelectionBadgeWindow EnsureSelectionBadgeWindow()
+        {
+            if (_captured == null || _isDisposed || _isEnding) return null;
+            if (_selectionBadgeWindow != null && !_selectionBadgeWindow.IsDisposed)
+                return _selectionBadgeWindow;
+
+            _selectionBadgeWindow = new ScreenshotSelectionBadgeWindow(_captured.Topology);
+            _selectionBadgeWindow.PreviewSdrLayerChanged += (s, previewSdr) =>
+            {
+                _previewSdrLayer = previewSdr;
+                if ((_activeTool == ScreenshotToolMode.ColorPicker || IsAutoColorPickerPreviewActive()) &&
+                    _colorPickerPopup != null && !_colorPickerPopup.IsDisposed && _colorPickerPopup.Visible)
+                {
+                    bool isDedicated = _activeTool == ScreenshotToolMode.ColorPicker;
+                    UpdateColorPickerAt(GetVirtualCursorPx(), Cursor.Position, showDetail: false, showClickForDetailHint: isDedicated);
+                }
+                RequestRenderAllScreens();
+            };
+            _selectionBadgeWindow.BoundsUpdated += (s, e) =>
+            {
+                if (_hasSelection && _toolbarWindow != null && !_toolbarWindow.IsDisposed && _toolbarWindow.Visible)
+                {
+                    _toolbarWindow.PositionNearSelection(_selectionVirtualPx);
+                }
+            };
+            _selectionBadgeWindow.PointerHovered += (s, e) =>
+            {
+                if (_dragMode != DragMode.ResizingSelection && _dragMode != DragMode.SelectingRegion)
+                    HideColorPickerPopupOnly();
+            };
+            return _selectionBadgeWindow;
+        }
+
+        private ScreenshotToolbarWindow EnsureToolbarWindow()
+        {
+            if (_captured == null || _isDisposed || _isEnding) return null;
+            if (_toolbarWindow != null && !_toolbarWindow.IsDisposed)
+                return _toolbarWindow;
+
+            _toolbarWindow = new ScreenshotToolbarWindow(_captured.Topology, _toolSettings, GetSelectedAnnotationOfKind)
+            {
+                GetAvoidScreenBounds = () => _selectionBadgeWindow?.CurrentScreenBounds
+            };
+            var tp = _toolbarWindow.ToolbarPage;
+            tp.PointerHovered += (s, e) =>
+            {
+                if (_dragMode != DragMode.ResizingSelection && _dragMode != DragMode.SelectingRegion)
+                    HideColorPickerPopupOnly();
+            };
+            tp.ToolChanged += (s, tool) => SwitchTool(tool);
+            tp.ActiveAnnotationStyleEdited += (s, ann) =>
+            {
+                if (ann.Kind == AnnotationKind.Text)
+                {
+                    var sz = VectorAnnotationRenderer.MeasureTextSize(_device, ann, (float)Math.Max(120, _captured.PixelWidth - ann.X));
+                    ann.Width = sz.Width;
+                    ann.Height = sz.Height;
+                }
+                RequestRenderAllScreens();
+            };
+            tp.EraseAllRequested += (s, e) =>
+            {
+                CommitTextEditingIfActive();
+                if (_session.DryStrokeContainer.GetStrokes().Count > 0 || _session.VectorAnnotations.Count > 0)
+                {
+                    _session.ClearAllContent();
+                    _selectedAnnotation = null;
+                    _hoveredTextAnnotation = null;
+                    PushSnapshot("清除全部");
+                    RequestRenderAllScreens();
+                }
+            };
+            tp.UndoRequested += (s, e) => PerformUndo();
+            tp.RedoRequested += (s, e) => PerformRedo();
+            tp.PinRequested += (s, e) => CompletePinToScreen();
+            tp.OpenInEditorRequested += (s, e) => CompleteOpenInEditor();
+            tp.SaveRequested += async (s, e) => await CompleteSaveAsync();
+            tp.CancelRequested += (s, e) => DeferEndSession();
+            tp.CompleteRequested += (s, e) => { _ = CompleteCopyToClipboardAsync(); };
+            tp.TextConfigPanelClosed += (s, e) =>
+            {
+                if (_editingTextAnnotation != null)
+                {
+                    _activeImeWindow?.FocusImeIfVisible();
+                }
+            };
+            return _toolbarWindow;
+        }
+
         private void ShowToolbarForSelection()
         {
-            _selectionBadgeWindow?.UpdateSelection(_selectionVirtualPx);
-            if (_toolbarWindow == null || _toolbarWindow.IsDisposed) return;
-            if (!_toolbarWindow.Visible)
+            EnsureSelectionBadgeWindow()?.UpdateSelection(_selectionVirtualPx);
+            var tb = EnsureToolbarWindow();
+            if (tb == null || tb.IsDisposed) return;
+            if (!tb.Visible)
             {
-                _toolbarWindow.Show();
+                tb.Show();
             }
-            _toolbarWindow.PositionNearSelection(_selectionVirtualPx, force: true);
+            tb.PositionNearSelection(_selectionVirtualPx, force: true);
             for (int i = 0; i < _screenWindows.Count; i++)
             {
                 _screenWindows[i].LockZOrderBelowPopups = true;
@@ -2169,7 +2186,8 @@ namespace MicroWinUI.Screenshot
             out List<InkStroke> strokes,
             out List<long> zOrders,
             out List<VectorAnnotation> annotations,
-            out DisplayColorState effectiveDisplay)
+            out DisplayColorState effectiveDisplay,
+            bool createGpuBitmap = true)
         {
             CommitTextEditingIfActive();
             var fullDoc = _captured.EnsureFullLinearDocument();
@@ -2183,7 +2201,8 @@ namespace MicroWinUI.Screenshot
                 _device,
                 out strokes,
                 out zOrders,
-                out annotations);
+                out annotations,
+                createGpuBitmap);
         }
 
         private async Task CompleteCopyToClipboardAsync()
@@ -2198,8 +2217,21 @@ namespace MicroWinUI.Screenshot
 
             try
             {
-                using (var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out var disp))
+                using (var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out var disp, createGpuBitmap: false))
                 {
+                    // 先行隐藏全部覆盖窗并恢复光标，使用户瞬间脱离冻结画面回到桌面，再后台完成编码与写剪贴板
+                    for (int i = 0; i < _screenWindows.Count; i++)
+                    {
+                        try
+                        {
+                            var w = _screenWindows[i];
+                            w.LockZOrderBelowPopups = false;
+                            w.SetCursorType(CoreCursorType.Arrow);
+                            if (!w.IsDisposed && w.Visible) w.Hide();
+                        }
+                        catch { }
+                    }
+
                     await ImageSaveHelper.CopyDocumentToClipboardAsync(
                         subDoc, strokes, zOrders, anns, subDoc.PixelWidth, subDoc.PixelHeight, disp, _device);
                 }
@@ -2232,7 +2264,7 @@ namespace MicroWinUI.Screenshot
                 int sh = Math.Max(1, (int)Math.Round(_selectionVirtualPx.Height));
                 screenBounds = new System.Drawing.Rectangle(sx, sy, sw, sh);
 
-                using (var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out var disp))
+                using (var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out var disp, createGpuBitmap: false))
                 {
                     float[] hdrOrMain = ImageEditorPipeline.CompositeInkToLinearRgba(
                         subDoc, strokes, subDoc.PixelWidth, subDoc.PixelHeight, disp, _device, anns, zOrders);
@@ -2287,7 +2319,7 @@ namespace MicroWinUI.Screenshot
             }
             try
             {
-                using (var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out var disp))
+                using (var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out var disp, createGpuBitmap: false))
                 {
                     string stamp = DateTime.Now.ToString("yyyy-MM-dd_HHmmss");
                     var res = await ImageSaveHelper.SaveDocumentInteractiveAsync(

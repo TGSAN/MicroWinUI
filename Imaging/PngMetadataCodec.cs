@@ -449,7 +449,8 @@ namespace MicroWinUI.Imaging
             byte[] exifBytes,
             CanvasDevice device,
             bool forceUltraHdr = false,
-            float[] explicitSdrBaseLinearRgba = null)
+            float[] explicitSdrBaseLinearRgba = null,
+            GainMapHelper.EncodedGainMapResult precomputedGainMap = null)
         {
             int pixelCount = width * height;
             var targetColor = sourceColorInfo ?? new ImageColorInfo();
@@ -458,7 +459,7 @@ namespace MicroWinUI.Imaging
             bool saveAsUltraHdrPng = forceUltraHdr || (explicitSdrBaseLinearRgba != null && targetColor.IsHdr);
             if (saveAsUltraHdrPng)
             {
-                var gmResult = GainMapHelper.BuildSdrAndGainMap(
+                var gmResult = precomputedGainMap ?? GainMapHelper.BuildSdrAndGainMap(
                     workingLinearStraightRgba, width, height, targetColor, device, explicitSdrBaseLinearRgba);
 
                 if (gmResult.EffectivePrimaryIcc != null && gmResult.EffectivePrimaryIcc.RawBytes != null)
@@ -492,11 +493,12 @@ namespace MicroWinUI.Imaging
                     chunksToInject.Add(new PngChunk { Type = "eXIf", Data = exifBytes });
                 }
 
-                // 编码外层 8-bit SDR PNG（无损，保留 Alpha）
-                byte[] rawPrimaryPng = await EncodePngPixelsAsync(gmResult.SdrEncodedRgba, width, height, use16Bit: false, dpiX, dpiY);
-
-                // 编码内嵌 8-bit Gain Map PNG（无损）并在其头部注入完整 ISO 21496-1 gmAP 元数据
-                byte[] rawGainMapPng = await EncodePngPixelsAsync(gmResult.GainMapRgba, width, height, use16Bit: false, dpiX: 96f, dpiY: 96f);
+                // 并行编码外层 8-bit SDR PNG 与内嵌 8-bit Gain Map PNG（无损）
+                var primaryTask = EncodePngPixelsAsync(gmResult.SdrEncodedRgba, width, height, use16Bit: false, dpiX, dpiY);
+                var gainMapTask = EncodePngPixelsAsync(gmResult.GainMapRgba, width, height, use16Bit: false, dpiX: 96f, dpiY: 96f);
+                await Task.WhenAll(primaryTask, gainMapTask).ConfigureAwait(false);
+                byte[] rawPrimaryPng = primaryTask.Result;
+                byte[] rawGainMapPng = gainMapTask.Result;
                 byte[] fullIsoPayload = UltraHdrJpegCodec.SerializeIso21496Metadata(gmResult.Metadata, versionOnly: false);
                 byte[] finalGainMapPng = InjectChunks(
                     rawGainMapPng,
@@ -706,27 +708,55 @@ namespace MicroWinUI.Imaging
             {
                 pixelFormat = BitmapPixelFormat.Rgba16;
                 encodedBytes = new byte[pixelCount * 8];
-                for (int p = 0; p < pixelCount; p++)
+                void QuantizeRow16(int row)
                 {
-                    int si = p * 4;
-                    int di = p * 8;
-                    ushort r = (ushort)Math.Max(0, Math.Min(65535, Math.Round(encodedFloat[si] * 65535.0f)));
-                    ushort g = (ushort)Math.Max(0, Math.Min(65535, Math.Round(encodedFloat[si + 1] * 65535.0f)));
-                    ushort b = (ushort)Math.Max(0, Math.Min(65535, Math.Round(encodedFloat[si + 2] * 65535.0f)));
-                    ushort a = (ushort)Math.Max(0, Math.Min(65535, Math.Round(encodedFloat[si + 3] * 65535.0f)));
-                    encodedBytes[di] = (byte)(r & 0xFF); encodedBytes[di + 1] = (byte)(r >> 8);
-                    encodedBytes[di + 2] = (byte)(g & 0xFF); encodedBytes[di + 3] = (byte)(g >> 8);
-                    encodedBytes[di + 4] = (byte)(b & 0xFF); encodedBytes[di + 5] = (byte)(b >> 8);
-                    encodedBytes[di + 6] = (byte)(a & 0xFF); encodedBytes[di + 7] = (byte)(a >> 8);
+                    int pStart = row * width;
+                    int pEnd = pStart + width;
+                    for (int p = pStart; p < pEnd; p++)
+                    {
+                        int si = p * 4;
+                        int di = p * 8;
+                        ushort r = (ushort)Math.Max(0, Math.Min(65535, Math.Round(encodedFloat[si] * 65535.0f)));
+                        ushort g = (ushort)Math.Max(0, Math.Min(65535, Math.Round(encodedFloat[si + 1] * 65535.0f)));
+                        ushort b = (ushort)Math.Max(0, Math.Min(65535, Math.Round(encodedFloat[si + 2] * 65535.0f)));
+                        ushort a = (ushort)Math.Max(0, Math.Min(65535, Math.Round(encodedFloat[si + 3] * 65535.0f)));
+                        encodedBytes[di] = (byte)(r & 0xFF); encodedBytes[di + 1] = (byte)(r >> 8);
+                        encodedBytes[di + 2] = (byte)(g & 0xFF); encodedBytes[di + 3] = (byte)(g >> 8);
+                        encodedBytes[di + 4] = (byte)(b & 0xFF); encodedBytes[di + 5] = (byte)(b >> 8);
+                        encodedBytes[di + 6] = (byte)(a & 0xFF); encodedBytes[di + 7] = (byte)(a >> 8);
+                    }
+                }
+                if (pixelCount >= 65536)
+                {
+                    Parallel.For(0, height, QuantizeRow16);
+                }
+                else
+                {
+                    for (int row = 0; row < height; row++) QuantizeRow16(row);
                 }
             }
             else
             {
                 pixelFormat = BitmapPixelFormat.Rgba8;
                 encodedBytes = new byte[pixelCount * 4];
-                for (int i = 0; i < pixelCount * 4; i++)
+                void QuantizeRow8(int row)
                 {
-                    encodedBytes[i] = (byte)Math.Max(0, Math.Min(255, Math.Round(encodedFloat[i] * 255.0f)));
+                    int start = row * width * 4;
+                    int end = start + width * 4;
+                    for (int i = start; i < end; i++)
+                    {
+                        float v = encodedFloat[i] * 255.0f;
+                        int q = (int)(v + 0.5f);
+                        encodedBytes[i] = (byte)(q <= 0 ? 0 : (q >= 255 ? 255 : q));
+                    }
+                }
+                if (pixelCount >= 65536)
+                {
+                    Parallel.For(0, height, QuantizeRow8);
+                }
+                else
+                {
+                    for (int row = 0; row < height; row++) QuantizeRow8(row);
                 }
             }
 

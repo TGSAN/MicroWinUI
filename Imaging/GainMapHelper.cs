@@ -1,6 +1,7 @@
 using Microsoft.Graphics.Canvas;
 using System;
 using System.Text;
+using System.Threading.Tasks;
 
 namespace MicroWinUI.Imaging
 {
@@ -83,49 +84,66 @@ namespace MicroWinUI.Imaging
             float[] hdrRel = new float[pixelCount * 4];
             float[] sdrLin = new float[pixelCount * 4];
 
-            for (int i = 0; i < pixelCount * 4; i += 4)
+            void BuildRow(int row)
             {
-                double r = workingLinearStraightRgba[i] * toRelative;
-                double g = workingLinearStraightRgba[i + 1] * toRelative;
-                double b = workingLinearStraightRgba[i + 2] * toRelative;
-
-                if (workInBaseSpace)
+                int rowStart = row * width * 4;
+                int rowEnd = rowStart + width * 4;
+                for (int i = rowStart; i < rowEnd; i += 4)
                 {
-                    primaryIcc.FromBt709.Transform(r, g, b, out r, out g, out b);
-                }
+                    double r = workingLinearStraightRgba[i] * toRelative;
+                    double g = workingLinearStraightRgba[i + 1] * toRelative;
+                    double b = workingLinearStraightRgba[i + 2] * toRelative;
 
-                r = Math.Max(0.0, r);
-                g = Math.Max(0.0, g);
-                b = Math.Max(0.0, b);
-
-                float alpha = ColorMath.Clamp01(hasExplicitSdr ? explicitSdrBaseLinearRgba[i + 3] : workingLinearStraightRgba[i + 3]);
-
-                hdrRel[i] = (float)r;
-                hdrRel[i + 1] = (float)g;
-                hdrRel[i + 2] = (float)b;
-                hdrRel[i + 3] = alpha;
-
-                if (hasExplicitSdr)
-                {
-                    double er = explicitSdrBaseLinearRgba[i];
-                    double eg = explicitSdrBaseLinearRgba[i + 1];
-                    double eb = explicitSdrBaseLinearRgba[i + 2];
                     if (workInBaseSpace)
                     {
-                        primaryIcc.FromBt709.Transform(er, eg, eb, out er, out eg, out eb);
+                        primaryIcc.FromBt709.Transform(r, g, b, out r, out g, out b);
                     }
-                    sdrLin[i] = (float)ColorMath.Clamp01(er);
-                    sdrLin[i + 1] = (float)ColorMath.Clamp01(eg);
-                    sdrLin[i + 2] = (float)ColorMath.Clamp01(eb);
-                    sdrLin[i + 3] = alpha;
+
+                    r = Math.Max(0.0, r);
+                    g = Math.Max(0.0, g);
+                    b = Math.Max(0.0, b);
+
+                    float alpha = ColorMath.Clamp01(hasExplicitSdr ? explicitSdrBaseLinearRgba[i + 3] : workingLinearStraightRgba[i + 3]);
+
+                    hdrRel[i] = (float)r;
+                    hdrRel[i + 1] = (float)g;
+                    hdrRel[i + 2] = (float)b;
+                    hdrRel[i + 3] = alpha;
+
+                    if (hasExplicitSdr)
+                    {
+                        double er = explicitSdrBaseLinearRgba[i];
+                        double eg = explicitSdrBaseLinearRgba[i + 1];
+                        double eb = explicitSdrBaseLinearRgba[i + 2];
+                        if (workInBaseSpace)
+                        {
+                            primaryIcc.FromBt709.Transform(er, eg, eb, out er, out eg, out eb);
+                        }
+                        sdrLin[i] = (float)ColorMath.Clamp01(er);
+                        sdrLin[i + 1] = (float)ColorMath.Clamp01(eg);
+                        sdrLin[i + 2] = (float)ColorMath.Clamp01(eb);
+                        sdrLin[i + 3] = alpha;
+                    }
+                    else
+                    {
+                        ColorMath.ToneMapHighlightRollOff(r, g, b, out double sr, out double sg, out double sb);
+                        sdrLin[i] = (float)sr;
+                        sdrLin[i + 1] = (float)sg;
+                        sdrLin[i + 2] = (float)sb;
+                        sdrLin[i + 3] = alpha;
+                    }
                 }
-                else
+            }
+
+            if (pixelCount >= 65536)
+            {
+                Parallel.For(0, height, BuildRow);
+            }
+            else
+            {
+                for (int row = 0; row < height; row++)
                 {
-                    ColorMath.ToneMapHighlightRollOff(r, g, b, out double sr, out double sg, out double sb);
-                    sdrLin[i] = (float)sr;
-                    sdrLin[i + 1] = (float)sg;
-                    sdrLin[i + 2] = (float)sb;
-                    sdrLin[i + 3] = alpha;
+                    BuildRow(row);
                 }
             }
 
@@ -150,70 +168,144 @@ namespace MicroWinUI.Imaging
                 sdrEncoded[i] = sdrLin[i];
             }
 
-            // 3. 反算 Gain Map（log2((hdr + offset) / (sdr + offset))），默认单通道亮度增益；
-            // 若全图任意有效像素通道增益差异 > 0.05（如调节了 SDR 饱和度/对比度或叠加彩色笔迹），自动启用 3 通道 Gain Map 精准还原 HDR 色彩
+            // 3. 反算 Gain Map（log2((hdr + offset) / (sdr + offset))），单遍多核并行消除双重 Math.Log
             const double offset = 1.0 / 64.0;
+            const double InvLn2 = 1.44269504088896340736;
             bool useMultiChannel = colorInfo.GainMap?.IsMultiChannel ?? false;
             float[] logBoosts = new float[pixelCount * 3];
             double[] minLog = { double.PositiveInfinity, double.PositiveInfinity, double.PositiveInfinity };
             double[] maxLog = { double.NegativeInfinity, double.NegativeInfinity, double.NegativeInfinity };
+            double globalMaxDiff = 0.0;
+            object reduceLock = new object();
+
+            void ComputeLogRowRange(int startRow, int endRow, bool trackChannelDiff)
+            {
+                double lMin0 = double.PositiveInfinity, lMin1 = double.PositiveInfinity, lMin2 = double.PositiveInfinity;
+                double lMax0 = double.NegativeInfinity, lMax1 = double.NegativeInfinity, lMax2 = double.NegativeInfinity;
+                double lMaxDiff = 0.0;
+
+                for (int row = startRow; row < endRow; row++)
+                {
+                    int pStart = row * width;
+                    int pEnd = pStart + width;
+                    for (int p = pStart; p < pEnd; p++)
+                    {
+                        int i = p * 4;
+                        int li = p * 3;
+                        if (sdrLin[i + 3] <= 1e-4f)
+                        {
+                            logBoosts[li] = logBoosts[li + 1] = logBoosts[li + 2] = 0f;
+                            continue;
+                        }
+
+                        double lr = Math.Log((hdrRel[i] + offset) / (sdrLin[i] + offset)) * InvLn2;
+                        double lg = Math.Log((hdrRel[i + 1] + offset) / (sdrLin[i + 1] + offset)) * InvLn2;
+                        double lb = Math.Log((hdrRel[i + 2] + offset) / (sdrLin[i + 2] + offset)) * InvLn2;
+
+                        logBoosts[li] = (float)lr;
+                        logBoosts[li + 1] = (float)lg;
+                        logBoosts[li + 2] = (float)lb;
+
+                        if (lr < lMin0) lMin0 = lr; if (lr > lMax0) lMax0 = lr;
+                        if (lg < lMin1) lMin1 = lg; if (lg > lMax1) lMax1 = lg;
+                        if (lb < lMin2) lMin2 = lb; if (lb > lMax2) lMax2 = lb;
+
+                        if (trackChannelDiff)
+                        {
+                            double diff = Math.Max(Math.Abs(lr - lg), Math.Max(Math.Abs(lg - lb), Math.Abs(lr - lb)));
+                            if (diff > lMaxDiff) lMaxDiff = diff;
+                        }
+                    }
+                }
+
+                lock (reduceLock)
+                {
+                    if (lMin0 < minLog[0]) minLog[0] = lMin0; if (lMax0 > maxLog[0]) maxLog[0] = lMax0;
+                    if (lMin1 < minLog[1]) minLog[1] = lMin1; if (lMax1 > maxLog[1]) maxLog[1] = lMax1;
+                    if (lMin2 < minLog[2]) minLog[2] = lMin2; if (lMax2 > maxLog[2]) maxLog[2] = lMax2;
+                    if (lMaxDiff > globalMaxDiff) globalMaxDiff = lMaxDiff;
+                }
+            }
+
+            if (pixelCount >= 65536)
+            {
+                const int rowsPerChunk = 64;
+                int chunks = (height + rowsPerChunk - 1) / rowsPerChunk;
+                Parallel.For(0, chunks, c =>
+                {
+                    int r0 = c * rowsPerChunk;
+                    int r1 = Math.Min(height, r0 + rowsPerChunk);
+                    ComputeLogRowRange(r0, r1, !useMultiChannel);
+                });
+            }
+            else
+            {
+                ComputeLogRowRange(0, height, !useMultiChannel);
+            }
 
             if (!useMultiChannel)
             {
-                double maxChannelDiff = 0.0;
-                for (int p = 0; p < pixelCount; p++)
+                if (globalMaxDiff > 0.05)
                 {
-                    int i = p * 4;
-                    if (sdrLin[i + 3] <= 1e-4f)
-                    {
-                        logBoosts[p * 3] = logBoosts[p * 3 + 1] = logBoosts[p * 3 + 2] = 0f;
-                        continue;
-                    }
-
-                    double hy = Math.Max(0.0, 0.2126 * hdrRel[i] + 0.7152 * hdrRel[i + 1] + 0.0722 * hdrRel[i + 2]);
-                    double sy = Math.Max(0.0, 0.2126 * sdrLin[i] + 0.7152 * sdrLin[i + 1] + 0.0722 * sdrLin[i + 2]);
-                    double lb = Math.Log((hy + offset) / (sy + offset), 2.0);
-                    logBoosts[p * 3] = logBoosts[p * 3 + 1] = logBoosts[p * 3 + 2] = (float)lb;
-                    if (lb < minLog[0]) minLog[0] = lb;
-                    if (lb > maxLog[0]) maxLog[0] = lb;
-
-                    double lr = Math.Log((hdrRel[i] + offset) / (sdrLin[i] + offset), 2.0);
-                    double lg = Math.Log((hdrRel[i + 1] + offset) / (sdrLin[i + 1] + offset), 2.0);
-                    double lbl = Math.Log((hdrRel[i + 2] + offset) / (sdrLin[i + 2] + offset), 2.0);
-                    double diff = Math.Max(Math.Abs(lr - lg), Math.Max(Math.Abs(lg - lbl), Math.Abs(lr - lbl)));
-                    if (diff > maxChannelDiff) maxChannelDiff = diff;
-                }
-                if (maxChannelDiff > 0.05)
-                {
+                    // 已直接填充 3 通道 logBoosts 与 minLog/maxLog，零重算！
                     useMultiChannel = true;
                 }
                 else
                 {
-                    minLog[1] = minLog[2] = minLog[0];
-                    maxLog[1] = maxLog[2] = maxLog[0];
-                }
-            }
+                    // 单通道亮度增益足够时，覆盖为统一亮度对数增益
+                    double sMin = double.PositiveInfinity;
+                    double sMax = double.NegativeInfinity;
+                    object sLock = new object();
 
-            if (useMultiChannel)
-            {
-                minLog[0] = minLog[1] = minLog[2] = double.PositiveInfinity;
-                maxLog[0] = maxLog[1] = maxLog[2] = double.NegativeInfinity;
-                for (int p = 0; p < pixelCount; p++)
-                {
-                    int i = p * 4;
-                    if (sdrLin[i + 3] <= 1e-4f)
+                    void ComputeLumaRowRange(int startRow, int endRow)
                     {
-                        logBoosts[p * 3] = logBoosts[p * 3 + 1] = logBoosts[p * 3 + 2] = 0f;
-                        continue;
+                        double lMin = double.PositiveInfinity;
+                        double lMax = double.NegativeInfinity;
+                        for (int row = startRow; row < endRow; row++)
+                        {
+                            int pStart = row * width;
+                            int pEnd = pStart + width;
+                            for (int p = pStart; p < pEnd; p++)
+                            {
+                                int i = p * 4;
+                                int li = p * 3;
+                                if (sdrLin[i + 3] <= 1e-4f)
+                                {
+                                    logBoosts[li] = logBoosts[li + 1] = logBoosts[li + 2] = 0f;
+                                    continue;
+                                }
+                                double hy = Math.Max(0.0, 0.2126 * hdrRel[i] + 0.7152 * hdrRel[i + 1] + 0.0722 * hdrRel[i + 2]);
+                                double sy = Math.Max(0.0, 0.2126 * sdrLin[i] + 0.7152 * sdrLin[i + 1] + 0.0722 * sdrLin[i + 2]);
+                                double lb = Math.Log((hy + offset) / (sy + offset)) * InvLn2;
+                                logBoosts[li] = logBoosts[li + 1] = logBoosts[li + 2] = (float)lb;
+                                if (lb < lMin) lMin = lb;
+                                if (lb > lMax) lMax = lb;
+                            }
+                        }
+                        lock (sLock)
+                        {
+                            if (lMin < sMin) sMin = lMin;
+                            if (lMax > sMax) sMax = lMax;
+                        }
                     }
 
-                    for (int c = 0; c < 3; c++)
+                    if (pixelCount >= 65536)
                     {
-                        double lb = Math.Log((hdrRel[i + c] + offset) / (sdrLin[i + c] + offset), 2.0);
-                        logBoosts[p * 3 + c] = (float)lb;
-                        if (lb < minLog[c]) minLog[c] = lb;
-                        if (lb > maxLog[c]) maxLog[c] = lb;
+                        const int rowsPerChunk = 64;
+                        int chunks = (height + rowsPerChunk - 1) / rowsPerChunk;
+                        Parallel.For(0, chunks, c =>
+                        {
+                            int r0 = c * rowsPerChunk;
+                            int r1 = Math.Min(height, r0 + rowsPerChunk);
+                            ComputeLumaRowRange(r0, r1);
+                        });
                     }
+                    else
+                    {
+                        ComputeLumaRowRange(0, height);
+                    }
+                    minLog[0] = minLog[1] = minLog[2] = sMin;
+                    maxLog[0] = maxLog[1] = maxLog[2] = sMax;
                 }
             }
 
@@ -248,17 +340,36 @@ namespace MicroWinUI.Imaging
             };
 
             float[] gmRgba = new float[pixelCount * 4];
-            for (int p = 0; p < pixelCount; p++)
+            double invRange0 = 1.0 / (maxLog[0] - minLog[0]);
+            double invRange1 = 1.0 / (maxLog[1] - minLog[1]);
+            double invRange2 = 1.0 / (maxLog[2] - minLog[2]);
+            double mn0 = minLog[0], mn1 = minLog[1], mn2 = minLog[2];
+
+            void NormalizeRow(int row)
             {
-                int si = p * 3;
-                int di = p * 4;
-                for (int c = 0; c < 3; c++)
+                int pStart = row * width;
+                int pEnd = pStart + width;
+                for (int p = pStart; p < pEnd; p++)
                 {
-                    double range = maxLog[c] - minLog[c];
-                    double norm = (logBoosts[si + c] - minLog[c]) / range;
-                    gmRgba[di + c] = (float)ColorMath.Clamp01(norm);
+                    int si = p * 3;
+                    int di = p * 4;
+                    gmRgba[di] = (float)ColorMath.Clamp01((logBoosts[si] - mn0) * invRange0);
+                    gmRgba[di + 1] = (float)ColorMath.Clamp01((logBoosts[si + 1] - mn1) * invRange1);
+                    gmRgba[di + 2] = (float)ColorMath.Clamp01((logBoosts[si + 2] - mn2) * invRange2);
+                    gmRgba[di + 3] = 1.0f;
                 }
-                gmRgba[di + 3] = 1.0f;
+            }
+
+            if (pixelCount >= 65536)
+            {
+                Parallel.For(0, height, NormalizeRow);
+            }
+            else
+            {
+                for (int row = 0; row < height; row++)
+                {
+                    NormalizeRow(row);
+                }
             }
 
             return new EncodedGainMapResult

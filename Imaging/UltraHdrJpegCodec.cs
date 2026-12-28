@@ -175,7 +175,8 @@ namespace MicroWinUI.Imaging
             byte[] exifBytes,
             CanvasDevice device,
             bool forceUltraHdr = false,
-            float[] explicitSdrBaseLinearRgba = null)
+            float[] explicitSdrBaseLinearRgba = null,
+            GainMapHelper.EncodedGainMapResult precomputedGainMap = null)
         {
             var colorInfo = sourceColorInfo ?? new ImageColorInfo();
             bool saveAsUltraHdr = forceUltraHdr || colorInfo.IsHdr || colorInfo.GainMap != null;
@@ -207,13 +208,16 @@ namespace MicroWinUI.Imaging
             }
 
             // 构建 SDR 底图编码像素、Gain Map 像素及 ISO 21496-1 元数据（共享 GainMapHelper）
-            var gmResult = GainMapHelper.BuildSdrAndGainMap(
+            var gmResult = precomputedGainMap ?? GainMapHelper.BuildSdrAndGainMap(
                 workingLinearStraightRgba, width, height, colorInfo, device, explicitSdrBaseLinearRgba);
             var outMeta = gmResult.Metadata;
             outPrimaryIccBytes = gmResult.EffectivePrimaryIcc?.RawBytes;
 
-            byte[] primaryBaseJpeg = await EncodeJpegPixelsAsync(gmResult.SdrEncodedRgba, width, height, dpiX, dpiY, 1.0f);
-            byte[] secondaryBaseJpeg = await EncodeJpegPixelsAsync(gmResult.GainMapRgba, width, height, 96f, 96f, 1.0f);
+            var primaryTask = EncodeJpegPixelsAsync(gmResult.SdrEncodedRgba, width, height, dpiX, dpiY, 1.0f);
+            var secondaryTask = EncodeJpegPixelsAsync(gmResult.GainMapRgba, width, height, 96f, 96f, 1.0f);
+            await Task.WhenAll(primaryTask, secondaryTask).ConfigureAwait(false);
+            byte[] primaryBaseJpeg = primaryTask.Result;
+            byte[] secondaryBaseJpeg = secondaryTask.Result;
 
             // 4. 给 Secondary Gain Map 注入 XMP hdrgm:* 与 ISO 21496-1 APP2
             byte[] secIsoPayload = SerializeIso21496Metadata(outMeta, versionOnly: false);
@@ -929,13 +933,29 @@ namespace MicroWinUI.Imaging
         {
             int count = width * height;
             byte[] rgba8 = new byte[count * 4];
-            for (int p = 0; p < count; p++)
+            void QuantizeJpegRow(int row)
             {
-                int i = p * 4;
-                rgba8[i] = (byte)Math.Max(0, Math.Min(255, Math.Round(rgba[i] * 255.0f)));
-                rgba8[i + 1] = (byte)Math.Max(0, Math.Min(255, Math.Round(rgba[i + 1] * 255.0f)));
-                rgba8[i + 2] = (byte)Math.Max(0, Math.Min(255, Math.Round(rgba[i + 2] * 255.0f)));
-                rgba8[i + 3] = 255;
+                int pStart = row * width;
+                int pEnd = pStart + width;
+                for (int p = pStart; p < pEnd; p++)
+                {
+                    int i = p * 4;
+                    int r = (int)(rgba[i] * 255.0f + 0.5f);
+                    int g = (int)(rgba[i + 1] * 255.0f + 0.5f);
+                    int b = (int)(rgba[i + 2] * 255.0f + 0.5f);
+                    rgba8[i] = (byte)(r <= 0 ? 0 : (r >= 255 ? 255 : r));
+                    rgba8[i + 1] = (byte)(g <= 0 ? 0 : (g >= 255 ? 255 : g));
+                    rgba8[i + 2] = (byte)(b <= 0 ? 0 : (b >= 255 ? 255 : b));
+                    rgba8[i + 3] = 255;
+                }
+            }
+            if (count >= 65536)
+            {
+                Parallel.For(0, height, QuantizeJpegRow);
+            }
+            else
+            {
+                for (int row = 0; row < height; row++) QuantizeJpegRow(row);
             }
 
             var props = new BitmapPropertySet
