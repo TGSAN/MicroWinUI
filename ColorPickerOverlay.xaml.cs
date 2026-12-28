@@ -126,6 +126,55 @@ namespace MicroWinUI
             }
         }
 
+        public void UpdateSelectionBoundary(MagnifierSelectionBoundaryOverlay? overlay)
+        {
+            if (SelectionBoundaryLeft == null || SelectionBoundaryRight == null ||
+                SelectionBoundaryTop == null || SelectionBoundaryBottom == null)
+            {
+                return;
+            }
+
+            if (!overlay.HasValue || !overlay.Value.HasAny)
+            {
+                SelectionBoundaryLeft.Visibility = Windows.UI.Xaml.Visibility.Collapsed;
+                SelectionBoundaryRight.Visibility = Windows.UI.Xaml.Visibility.Collapsed;
+                SelectionBoundaryTop.Visibility = Windows.UI.Xaml.Visibility.Collapsed;
+                SelectionBoundaryBottom.Visibility = Windows.UI.Xaml.Visibility.Collapsed;
+                return;
+            }
+
+            var b = overlay.Value;
+            ApplyBoundaryEdge(SelectionBoundaryLeft, b.HasLeft, b.LeftEdge);
+            ApplyBoundaryEdge(SelectionBoundaryRight, b.HasRight, b.RightEdge);
+            ApplyBoundaryEdge(SelectionBoundaryTop, b.HasTop, b.TopEdge);
+            ApplyBoundaryEdge(SelectionBoundaryBottom, b.HasBottom, b.BottomEdge);
+        }
+
+        private static void ApplyBoundaryEdge(Windows.UI.Xaml.Controls.Border edge, bool visible, Windows.Foundation.Rect rect)
+        {
+            if (!visible || rect.Width <= 0 || rect.Height <= 0)
+            {
+                edge.Visibility = Windows.UI.Xaml.Visibility.Collapsed;
+                return;
+            }
+
+            Windows.UI.Xaml.Controls.Canvas.SetLeft(edge, rect.X);
+            Windows.UI.Xaml.Controls.Canvas.SetTop(edge, rect.Y);
+            edge.Width = rect.Width;
+            edge.Height = rect.Height;
+            edge.Visibility = Windows.UI.Xaml.Visibility.Visible;
+        }
+
+        public void SetClickForDetailHintVisible(bool visible)
+        {
+            if (ClickDetailHintText == null) return;
+            var target = visible ? Windows.UI.Xaml.Visibility.Visible : Windows.UI.Xaml.Visibility.Collapsed;
+            if (ClickDetailHintText.Visibility != target)
+            {
+                ClickDetailHintText.Visibility = target;
+            }
+        }
+
         public void DisposeResources()
         {
             if (_magnifierRenderer != null)

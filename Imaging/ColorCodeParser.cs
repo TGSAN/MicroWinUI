@@ -1,10 +1,20 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using System.Text.RegularExpressions;
 using Windows.UI;
 
 namespace MicroWinUI.Imaging
 {
+    /// <summary>
+    /// 色号右键菜单中的单个复制项
+    /// </summary>
+    public sealed class ColorCopyFormatEntry
+    {
+        public string Label { get; set; } = string.Empty;
+        public string CopyValue { get; set; } = string.Empty;
+    }
+
     /// <summary>
     /// 解析后的色号信息（兼容 8-bit SDR 色号与 32-bit scRGB HDR 浮点色号）
     /// </summary>
@@ -23,6 +33,42 @@ namespace MicroWinUI.Imaging
         public string RgbText { get; set; } = string.Empty;
         public string HslText { get; set; } = string.Empty;
         public string FloatScRgbText { get; set; } = string.Empty;
+
+        public string RgbCsvText { get; set; } = string.Empty;
+        public string RgbFloatNormalizedText { get; set; } = string.Empty;
+        public string HsvCsvText { get; set; } = string.Empty;
+        public string HslCsvText { get; set; } = string.Empty;
+        public string Cmyk255CsvText { get; set; } = string.Empty;
+        public string HexNoHashText { get; set; } = string.Empty;
+        public string HexWithHashText { get; set; } = string.Empty;
+
+        public List<ColorCopyFormatEntry> GetCopyFormatEntries()
+        {
+            var entries = new List<ColorCopyFormatEntry>(IsHdrColor ? 9 : 7);
+            if (IsHdrColor)
+            {
+                string lumText = $"{LuminanceNits.ToString("0.#", CultureInfo.InvariantCulture)} nits";
+                entries.Add(new ColorCopyFormatEntry
+                {
+                    Label = $"复制 scRGB: {FloatScRgbText}",
+                    CopyValue = FloatScRgbText
+                });
+                entries.Add(new ColorCopyFormatEntry
+                {
+                    Label = $"复制亮度: {lumText}",
+                    CopyValue = lumText
+                });
+            }
+
+            entries.Add(new ColorCopyFormatEntry { Label = $"复制 RGB: {RgbCsvText}", CopyValue = RgbCsvText });
+            entries.Add(new ColorCopyFormatEntry { Label = $"复制 RGB: {RgbFloatNormalizedText}", CopyValue = RgbFloatNormalizedText });
+            entries.Add(new ColorCopyFormatEntry { Label = $"复制 HSV: {HsvCsvText}", CopyValue = HsvCsvText });
+            entries.Add(new ColorCopyFormatEntry { Label = $"复制 HSL: {HslCsvText}", CopyValue = HslCsvText });
+            entries.Add(new ColorCopyFormatEntry { Label = $"复制 CMYK: {Cmyk255CsvText}", CopyValue = Cmyk255CsvText });
+            entries.Add(new ColorCopyFormatEntry { Label = $"复制 HEX:  {HexNoHashText}", CopyValue = HexNoHashText });
+            entries.Add(new ColorCopyFormatEntry { Label = $"复制 HEX:  {HexWithHashText}", CopyValue = HexWithHashText });
+            return entries;
+        }
     }
 
     /// <summary>
@@ -186,7 +232,7 @@ namespace MicroWinUI.Imaging
                 ? string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}", r, g, b)
                 : string.Format(CultureInfo.InvariantCulture, "#{0:X2}{1:X2}{2:X2}{3:X2}", a, r, g, b);
 
-            return new ParsedColorCode
+            var info = new ParsedColorCode
             {
                 OriginalText = original,
                 SdrColor = Color.FromArgb(a, r, g, b),
@@ -201,6 +247,8 @@ namespace MicroWinUI.Imaging
                 HslText = string.Format(CultureInfo.InvariantCulture, "hsl({0:0}, {1:0}%, {2:0}%)", h, s * 100.0, l * 100.0),
                 FloatScRgbText = FormatScRgbTriplet(lr, lg, lb)
             };
+            PopulateDerivedFormats(info, a, r, g, b);
+            return info;
         }
 
         private static ParsedColorCode BuildFromLinearScRgb(string original, float lr, float lg, float lb, float alpha)
@@ -214,7 +262,7 @@ namespace MicroWinUI.Imaging
             byte a = (byte)Math.Max(0, Math.Min(255, (int)Math.Round(ColorMath.Clamp01(alpha) * 255.0)));
             RgbToHsl(r, g, b, out double h, out double s, out double l);
 
-            return new ParsedColorCode
+            var info = new ParsedColorCode
             {
                 OriginalText = original,
                 SdrColor = Color.FromArgb(a, r, g, b),
@@ -229,6 +277,68 @@ namespace MicroWinUI.Imaging
                 HslText = string.Format(CultureInfo.InvariantCulture, "hsl({0:0}, {1:0}%, {2:0}%)", h, s * 100.0, l * 100.0),
                 FloatScRgbText = FormatScRgbTriplet(lr, lg, lb)
             };
+            PopulateDerivedFormats(info, a, r, g, b);
+            return info;
+        }
+
+        private static void PopulateDerivedFormats(ParsedColorCode info, byte a, byte r, byte g, byte b)
+        {
+            info.RgbCsvText = string.Format(CultureInfo.InvariantCulture, "{0},{1},{2}", r, g, b);
+            info.RgbFloatNormalizedText = string.Format(CultureInfo.InvariantCulture, "{0:0.000},{1:0.000},{2:0.000}", r / 255.0, g / 255.0, b / 255.0);
+
+            RgbToHsl(r, g, b, out double hL, out double sL, out double lL);
+            int hlInt = ((int)Math.Round(hL)) % 360;
+            info.HslCsvText = string.Format(CultureInfo.InvariantCulture, "{0},{1},{2}", hlInt, (int)Math.Round(sL * 100.0), (int)Math.Round(lL * 100.0));
+
+            RgbToHsv(r, g, b, out double hV, out double sV, out double vV);
+            int hvInt = ((int)Math.Round(hV)) % 360;
+            info.HsvCsvText = string.Format(CultureInfo.InvariantCulture, "{0},{1},{2}", hvInt, (int)Math.Round(sV * 100.0), (int)Math.Round(vV * 100.0));
+
+            RgbToCmyk255(r, g, b, out int c255, out int m255, out int y255, out int k255);
+            info.Cmyk255CsvText = string.Format(CultureInfo.InvariantCulture, "{0},{1},{2},{3}", c255, m255, y255, k255);
+
+            info.HexNoHashText = a == 255
+                ? string.Format(CultureInfo.InvariantCulture, "{0:X2}{1:X2}{2:X2}", r, g, b)
+                : string.Format(CultureInfo.InvariantCulture, "{0:X2}{1:X2}{2:X2}{3:X2}", a, r, g, b);
+            info.HexWithHashText = "#" + info.HexNoHashText;
+            info.HexText = info.HexWithHashText;
+        }
+
+        private static void RgbToHsv(byte r8, byte g8, byte b8, out double h, out double s, out double v)
+        {
+            double rf = r8 / 255.0, gf = g8 / 255.0, bf = b8 / 255.0;
+            double max = Math.Max(rf, Math.Max(gf, bf));
+            double min = Math.Min(rf, Math.Min(gf, bf));
+            double d = max - min;
+            v = max;
+            s = max < 1e-6 ? 0.0 : d / max;
+            if (d < 1e-6)
+            {
+                h = 0;
+                return;
+            }
+            if (Math.Abs(max - rf) < 1e-6) h = ((gf - bf) / d + (gf < bf ? 6.0 : 0.0)) * 60.0;
+            else if (Math.Abs(max - gf) < 1e-6) h = ((bf - rf) / d + 2.0) * 60.0;
+            else h = ((rf - gf) / d + 4.0) * 60.0;
+        }
+
+        private static void RgbToCmyk255(byte r8, byte g8, byte b8, out int c255, out int m255, out int y255, out int k255)
+        {
+            double rf = r8 / 255.0, gf = g8 / 255.0, bf = b8 / 255.0;
+            double max = Math.Max(rf, Math.Max(gf, bf));
+            if (max < 1e-6)
+            {
+                c255 = 0;
+                m255 = 0;
+                y255 = 0;
+                k255 = 255;
+                return;
+            }
+            double k = 1.0 - max;
+            c255 = (int)Math.Round(((max - rf) / max) * 255.0);
+            m255 = (int)Math.Round(((max - gf) / max) * 255.0);
+            y255 = (int)Math.Round(((max - bf) / max) * 255.0);
+            k255 = (int)Math.Round(k * 255.0);
         }
 
         private static string FormatScRgbTriplet(float r, float g, float b)

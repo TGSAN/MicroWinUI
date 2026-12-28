@@ -33,6 +33,7 @@
 		<Compile Include="..\Capture\*.cs" Link="Capture\%(Filename)%(Extension)" />
 		<Compile Include="..\Settings\AppSettingsModels.cs" Link="Settings\AppSettingsModels.cs" />
 		<Compile Include="..\Settings\AppSettingsStore.cs" Link="Settings\AppSettingsStore.cs" />
+		<Compile Include="..\Pin\PinModels.cs" Link="Pin\PinModels.cs" />
 	</ItemGroup>
 
 	<Target Name="CopyNativeAssets" AfterTargets="Build">

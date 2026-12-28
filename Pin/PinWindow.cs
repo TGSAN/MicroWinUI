@@ -952,11 +952,11 @@ namespace MicroWinUI.Pin
             copyImg.Click += async (s, e) => await CopyImageAsync();
             menu.Items.Add(copyImg);
 
-            if (_payload.Kind == PinContentKind.Text || _payload.Kind == PinContentKind.ColorSwatch)
+            if (_payload.Kind == PinContentKind.Text || (_payload.Kind == PinContentKind.Image && _payload.HasTextContent))
             {
                 var copyTxt = new MenuFlyoutItem
                 {
-                    Text = _payload.Kind == PinContentKind.ColorSwatch ? "复制色号" : "复制文本",
+                    Text = "复制文本",
                     Icon = new FontIcon { Glyph = "\uE8C1" }
                 };
                 copyTxt.Click += (s, e) => CopyTextOrColor();
@@ -981,6 +981,28 @@ namespace MicroWinUI.Pin
                 };
                 editItem.Click += (s, e) => OpenInEditor();
                 menu.Items.Add(editItem);
+            }
+
+            if (_payload.Kind == PinContentKind.ColorSwatch && _payload.ColorInfo != null)
+            {
+                menu.Items.Add(new MenuFlyoutSeparator());
+                foreach (var entry in _payload.ColorInfo.GetCopyFormatEntries())
+                {
+                    string val = entry.CopyValue;
+                    var item = new MenuFlyoutItem
+                    {
+                        Text = entry.Label
+                    };
+                    item.Click += (s, e) =>
+                    {
+                        if (!string.IsNullOrEmpty(val))
+                        {
+                            ColorDetailWindow.TrySetClipboardText(val);
+                            ShowHud($"已复制 {val}");
+                        }
+                    };
+                    menu.Items.Add(item);
+                }
             }
 
             menu.Items.Add(new MenuFlyoutSeparator());

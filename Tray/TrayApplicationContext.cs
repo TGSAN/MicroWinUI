@@ -104,7 +104,7 @@ namespace MicroWinUI.Tray
             _notifyIcon = new NotifyIcon
             {
                 Icon = _trayIcon,
-                Text = "MicroWinUI HDR 截图工具",
+                Text = "WinPtrSc",
                 Visible = true
             };
             _notifyIcon.MouseUp += NotifyIcon_MouseUp;
@@ -364,7 +364,7 @@ namespace MicroWinUI.Tray
                 _editorPage = new MainPage(_editorWindow, initialImagePath);
                 _editorWindow.Content = _editorPage;
                 _editorWindow.ClientSize = new Size(1280, 720);
-                _editorWindow.Text = "MicroWinUI HDR 图像编辑器";
+                _editorWindow.Text = "HDR Image Editor - WinPtrSc";
                 _editorWindow.Icon = _trayIcon;
                 _editorWindow.ShowIcon = true;
                 _editorWindow.FormClosed += (s, e) =>

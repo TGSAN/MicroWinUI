@@ -35,13 +35,15 @@ namespace MicroWinUI.Pin
             var snap = CaptureClipboardSnapshotOnSta();
             if (snap == null) return null;
 
+            string associatedText = PinPayload.NormalizeAssociatedText(snap.Text);
+
             // 1. 纯内存 "PNG"（支持 Ultra HDR PNG / 16-bit HDR PNG / 带 Alpha SDR PNG）
             if (snap.PngBytes != null && snap.PngBytes.Length > 8)
             {
                 try
                 {
                     var doc = await ImageCodecService.LoadFromBytesAsync(snap.PngBytes, device, "clipboard.png");
-                    if (doc != null) return PinPayload.FromImage(doc);
+                    if (doc != null) return PinPayload.FromImage(doc, associatedText);
                 }
                 catch (Exception ex)
                 {
@@ -55,7 +57,7 @@ namespace MicroWinUI.Pin
                 try
                 {
                     var doc = await ImageCodecService.LoadFromBytesAsync(snap.JpegBytes, device, "clipboard.jpg");
-                    if (doc != null) return PinPayload.FromImage(doc);
+                    if (doc != null) return PinPayload.FromImage(doc, associatedText);
                 }
                 catch (Exception ex)
                 {
@@ -72,7 +74,7 @@ namespace MicroWinUI.Pin
                     try
                     {
                         var doc = await ImageCodecService.LoadFromPathAsync(snap.FilePath, device);
-                        if (doc != null) return PinPayload.FromImage(doc);
+                        if (doc != null) return PinPayload.FromImage(doc, associatedText);
                     }
                     catch (Exception ex)
                     {
@@ -86,7 +88,7 @@ namespace MicroWinUI.Pin
                         using (var bmp = new Bitmap(snap.FilePath))
                         {
                             var doc = CreateDocumentFromBitmap(bmp, device);
-                            if (doc != null) return PinPayload.FromImage(doc);
+                            if (doc != null) return PinPayload.FromImage(doc, associatedText);
                         }
                     }
                     catch (Exception ex)
@@ -102,7 +104,7 @@ namespace MicroWinUI.Pin
                 try
                 {
                     var doc = CreateDocumentFromBgra(snap.BitmapBgra, snap.BitmapWidth, snap.BitmapHeight, device);
-                    if (doc != null) return PinPayload.FromImage(doc);
+                    if (doc != null) return PinPayload.FromImage(doc, associatedText);
                 }
                 catch (Exception ex)
                 {
@@ -188,21 +190,19 @@ namespace MicroWinUI.Pin
                 catch { }
             }
 
-            if (snap.PngBytes == null && snap.JpegBytes == null && snap.BitmapBgra == null)
+            // 始终尝试读取伴随文本，以支持复合剪贴板内容（图片 + 文本）在右键菜单中额外复制文本
+            try
             {
-                try
+                if (Clipboard.ContainsText(TextDataFormat.UnicodeText))
                 {
-                    if (Clipboard.ContainsText(TextDataFormat.UnicodeText))
-                    {
-                        snap.Text = Clipboard.GetText(TextDataFormat.UnicodeText);
-                    }
-                    else if (Clipboard.ContainsText())
-                    {
-                        snap.Text = Clipboard.GetText();
-                    }
+                    snap.Text = Clipboard.GetText(TextDataFormat.UnicodeText);
                 }
-                catch { }
+                else if (Clipboard.ContainsText())
+                {
+                    snap.Text = Clipboard.GetText();
+                }
             }
+            catch { }
 
             return snap;
         }

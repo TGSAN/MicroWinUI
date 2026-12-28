@@ -333,14 +333,14 @@
                                         <FontIcon Glyph="&#xE7A8;" FontSize="24" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
                                     <StackPanel Spacing="4" VerticalAlignment="Center">
-                                        <TextBlock Text="MicroWinUI HDR 截图与图像编辑器" FontSize="18" FontWeight="SemiBold"/>
-                                        <TextBlock Text="版本 0.1.0-preview (x64 · .NET Framework 4.8)" FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        <TextBlock Text="WinPtrSc" FontSize="18" FontWeight="SemiBold"/>
+                                        <TextBlock Text="版本 DEV" FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                     </StackPanel>
                                 </StackPanel>
 
                                 <Border Height="1" Background="{ThemeResource DividerStrokeColorDefaultBrush}"/>
 
-                                <TextBlock Text="面向 Windows HDR / SDR 混合多屏环境的跨屏截图与图像标注工具，支持 Windows Graphics Capture 全虚拟桌面 HDR 捕获、Win2D FP16 实时合成渲染以及多种 HDR/广色域图像格式保真保存。"
+                                <TextBlock Text="基于 WinRT API 的 Windows HDR/SDR 截图和贴图工具"
                                            FontSize="13"
                                            TextWrapping="Wrap"
                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
@@ -357,13 +357,13 @@
                                         <RowDefinition Height="Auto"/>
                                     </Grid.RowDefinitions>
                                     <TextBlock Grid.Row="0" Grid.Column="0" Text="UI 框架" FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                    <TextBlock Grid.Row="0" Grid.Column="1" Text="Mile.Xaml (UWP XAML Island · SunValley / Fluent Design 2)" FontSize="12.5"/>
+                                    <TextBlock Grid.Row="0" Grid.Column="1" Text="UWP XAML Island" FontSize="12.5"/>
                                     <TextBlock Grid.Row="1" Grid.Column="0" Text="图形渲染" FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="Win2D (Microsoft.Graphics.Canvas) · FP16 scRGB" FontSize="12.5"/>
+                                    <TextBlock Grid.Row="1" Grid.Column="1" Text="Win2D" FontSize="12.5"/>
                                     <TextBlock Grid.Row="2" Grid.Column="0" Text="图像格式" FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                     <TextBlock Grid.Row="2" Grid.Column="1" Text="JXR / PNG (cICP) / Ultra HDR PNG / JPEG / Ultra HDR JPEG / JXL (libjxl)" FontSize="12.5"/>
                                     <TextBlock Grid.Row="3" Grid.Column="0" Text="版权信息" FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                    <TextBlock Grid.Row="3" Grid.Column="1" Text="© 2026 MicroWinUI（临时占位信息）" FontSize="12.5"/>
+                                    <TextBlock Grid.Row="3" Grid.Column="1" Text="© 2026 CloudMoe Network" FontSize="12.5"/>
                                 </Grid>
                             </StackPanel>
                         </Border>

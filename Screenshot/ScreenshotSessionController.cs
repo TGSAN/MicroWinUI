@@ -92,6 +92,7 @@ namespace MicroWinUI.Screenshot
         private Point _dragStartVirtualPx;
         private Rect _dragOrigSelection;
         private int _selectionHandleMask = 0; // bit0=L, bit1=T, bit2=R, bit3=B
+        private bool _hasResizingSelectionMoved = false;
         private VectorAnnotation _dragTargetVector = null;
         private double _dragOrigX, _dragOrigY, _dragOrigW, _dragOrigH;
         private double _dragOrigStartX, _dragOrigStartY, _dragOrigEndX, _dragOrigEndY, _dragOrigMidX, _dragOrigMidY;
@@ -153,10 +154,11 @@ namespace MicroWinUI.Screenshot
             _selectionBadgeWindow.PreviewSdrLayerChanged += (s, previewSdr) =>
             {
                 _previewSdrLayer = previewSdr;
-                if (_activeTool == ScreenshotToolMode.ColorPicker &&
+                if ((_activeTool == ScreenshotToolMode.ColorPicker || IsAutoColorPickerPreviewActive()) &&
                     _colorPickerPopup != null && !_colorPickerPopup.IsDisposed && _colorPickerPopup.Visible)
                 {
-                    UpdateColorPickerAt(GetVirtualCursorPx(), Cursor.Position);
+                    bool isDedicated = _activeTool == ScreenshotToolMode.ColorPicker;
+                    UpdateColorPickerAt(GetVirtualCursorPx(), Cursor.Position, showDetail: false, showClickForDetailHint: isDedicated);
                 }
                 RequestRenderAllScreens();
             };
@@ -167,7 +169,11 @@ namespace MicroWinUI.Screenshot
                     _toolbarWindow.PositionNearSelection(_selectionVirtualPx);
                 }
             };
-            _selectionBadgeWindow.PointerHovered += (s, e) => HideColorPickerPopupOnly();
+            _selectionBadgeWindow.PointerHovered += (s, e) =>
+            {
+                if (_dragMode != DragMode.ResizingSelection && _dragMode != DragMode.SelectingRegion)
+                    HideColorPickerPopupOnly();
+            };
 
             // 创建独立悬浮工具栏（选定选区后弹出）
             _toolbarWindow = new ScreenshotToolbarWindow(_captured.Topology, _toolSettings, GetSelectedAnnotationOfKind)
@@ -175,7 +181,11 @@ namespace MicroWinUI.Screenshot
                 GetAvoidScreenBounds = () => _selectionBadgeWindow?.CurrentScreenBounds
             };
             var tp = _toolbarWindow.ToolbarPage;
-            tp.PointerHovered += (s, e) => HideColorPickerPopupOnly();
+            tp.PointerHovered += (s, e) =>
+            {
+                if (_dragMode != DragMode.ResizingSelection && _dragMode != DragMode.SelectingRegion)
+                    HideColorPickerPopupOnly();
+            };
             tp.ToolChanged += (s, tool) => SwitchTool(tool);
             tp.ActiveAnnotationStyleEdited += (s, ann) =>
             {
@@ -254,9 +264,14 @@ namespace MicroWinUI.Screenshot
                     }
                 }
             }
+            for (int i = 0; i < _screenWindows.Count; i++)
+            {
+                _screenWindows[i].LockZOrderBelowPopups = true;
+            }
             UpdateHoverSnapTarget(GetVirtualCursorPx(), resetIndexIfPrimaryChanged: true, animate: false);
 
             RenderAllScreensNow(syncVBlank: true);
+            UpdateColorPickerAt(GetVirtualCursorPx(), Cursor.Position, showDetail: false, showClickForDetailHint: false);
         }
 
         private EditorStateSnapshot CaptureCurrentSnapshot(string actionName)
@@ -448,9 +463,18 @@ namespace MicroWinUI.Screenshot
             return false;
         }
 
+        private bool IsAutoColorPickerPreviewActive()
+        {
+            if (_activeTool != ScreenshotToolMode.Select)
+                return false;
+            return !_hasSelection ||
+                   _dragMode == DragMode.ResizingSelection ||
+                   _dragMode == DragMode.SelectingRegion;
+        }
+
         public void OnScreenPointerExited(ScreenshotScreenWindow srcWin)
         {
-            if (_isDisposed || _isEnding || _activeTool != ScreenshotToolMode.ColorPicker)
+            if (_isDisposed || _isEnding || (_activeTool != ScreenshotToolMode.ColorPicker && !IsAutoColorPickerPreviewActive()))
                 return;
 
             var screenPt = Cursor.Position;
@@ -644,6 +668,7 @@ namespace MicroWinUI.Screenshot
             if (_isDisposed || _isEnding || _captured == null) return;
 
             _dragMode = DragMode.None;
+            _hasResizingSelectionMoved = false;
             _dragTargetVector = null;
             _dragBadgeText = null;
             _hasPendingTextResize = false;
@@ -655,7 +680,6 @@ namespace MicroWinUI.Screenshot
             {
                 var sw = _screenWindows[i];
                 sw.ClearLiveInkPreview();
-                sw.LockZOrderBelowPopups = false;
             }
 
             _hasSelection = false;
@@ -699,6 +723,7 @@ namespace MicroWinUI.Screenshot
                 }
             }
 
+            UpdateColorPickerAt(GetVirtualCursorPx(), curPt, showDetail: false, showClickForDetailHint: false);
             RequestRenderAllScreens();
         }
 
@@ -797,6 +822,7 @@ namespace MicroWinUI.Screenshot
             {
                 UpdateHoverSnapTarget(vPt, resetIndexIfPrimaryChanged: true, animate: true);
                 srcWin.SetCursorType(CoreCursorType.Cross);
+                UpdateColorPickerAt(vPt, screenPt, showDetail: false, showClickForDetailHint: false);
                 return;
             }
 
@@ -966,7 +992,9 @@ namespace MicroWinUI.Screenshot
                 {
                     _dragMode = DragMode.ResizingSelection;
                     _selectionHandleMask = mask;
+                    _hasResizingSelectionMoved = false;
                     _dragOrigSelection = _selectionVirtualPx;
+                    UpdateColorPickerAt(vPt, Cursor.Position, showDetail: false, showClickForDetailHint: false);
                     return;
                 }
                 if (_selectionVirtualPx.Contains(vPt))
@@ -990,6 +1018,7 @@ namespace MicroWinUI.Screenshot
                     _lastSelectInsidePressVirtualPx = vPt;
                     _dragMode = DragMode.MovingSelection;
                     _dragOrigSelection = _selectionVirtualPx;
+                    HideColorPickerPopupOnly();
                     return;
                 }
                 _hasLastSelectInsidePress = false;
@@ -1005,6 +1034,7 @@ namespace MicroWinUI.Screenshot
                 {
                     _hasPendingSnapClick = false;
                 }
+                UpdateColorPickerAt(vPt, Cursor.Position, showDetail: false, showClickForDetailHint: false);
                 return;
             }
 
@@ -1264,6 +1294,7 @@ namespace MicroWinUI.Screenshot
                     {
                         if (Math.Max(Math.Abs(vPt.X - _dragStartVirtualPx.X), Math.Abs(vPt.Y - _dragStartVirtualPx.Y)) < 4.0 * dpi)
                         {
+                            UpdateColorPickerAt(vPt, screenPt, showDetail: false, showClickForDetailHint: false);
                             return;
                         }
                         _isDraggingNewSelection = true;
@@ -1290,6 +1321,7 @@ namespace MicroWinUI.Screenshot
                     {
                         _selectionBadgeWindow?.UpdateSelection(_selectionVirtualPx);
                     }
+                    UpdateColorPickerAt(vPt, screenPt, showDetail: false, showClickForDetailHint: false);
                     RequestRenderAllScreens();
                     break;
                 }
@@ -1313,6 +1345,7 @@ namespace MicroWinUI.Screenshot
                 }
                 case DragMode.ResizingSelection:
                 {
+                    _hasResizingSelectionMoved = true;
                     _activeSnapGuides = null;
                     double l = _dragOrigSelection.Left;
                     double t = _dragOrigSelection.Top;
@@ -1329,6 +1362,7 @@ namespace MicroWinUI.Screenshot
                     _selectionVirtualPx = new Rect(nl, nt, Math.Max(1, nr - nl), Math.Max(1, nb - nt));
                     _selectionBadgeWindow?.UpdateSelection(_selectionVirtualPx);
                     _toolbarWindow?.PositionNearSelection(_selectionVirtualPx);
+                    UpdateColorPickerAt(vPt, screenPt, showDetail: false, showClickForDetailHint: false);
                     RequestRenderAllScreens();
                     break;
                 }
@@ -1595,6 +1629,10 @@ namespace MicroWinUI.Screenshot
                     _hasPendingSnapClick = false;
                     _isDraggingNewSelection = false;
                     _isHoverSnapAnimating = false;
+                    if (_activeTool != ScreenshotToolMode.ColorPicker)
+                    {
+                        HideColorPickerPopupOnly();
+                    }
                     ShowToolbarForSelection();
                     RequestRenderAllScreens();
                     break;
@@ -1602,6 +1640,14 @@ namespace MicroWinUI.Screenshot
                 case DragMode.MovingSelection:
                 case DragMode.ResizingSelection:
                 {
+                    if (mode == DragMode.ResizingSelection)
+                    {
+                        _hasResizingSelectionMoved = false;
+                        if (_activeTool != ScreenshotToolMode.ColorPicker)
+                        {
+                            HideColorPickerPopupOnly();
+                        }
+                    }
                     _toolbarWindow?.PositionNearSelection(_selectionVirtualPx);
                     RequestRenderAllScreens();
                     break;
@@ -1909,14 +1955,62 @@ namespace MicroWinUI.Screenshot
             }
         }
 
-        private void UpdateColorPickerAt(Point vPt, System.Drawing.Point screenPt, bool showDetail = false)
+        private void UpdateColorPickerAt(Point vPt, System.Drawing.Point screenPt, bool showDetail = false, bool showClickForDetailHint = true)
         {
             var fullDoc = _captured.EnsureFullLinearDocument();
-            var analysis = _captured.Topology.AnalyzeSelectionRegion(new Rect(vPt.X, vPt.Y, 1, 1));
-            var disp = analysis.EffectiveDisplayState;
 
             int px = Math.Max(0, Math.Min(fullDoc.PixelWidth - 1, (int)Math.Floor(vPt.X)));
             int py = Math.Max(0, Math.Min(fullDoc.PixelHeight - 1, (int)Math.Floor(vPt.Y)));
+            MagnifierSelectionBoundaryOverlay? selBoundary = null;
+            bool isResizing = _activeTool == ScreenshotToolMode.Select && _dragMode == DragMode.ResizingSelection;
+            bool isDraggingNew = _activeTool == ScreenshotToolMode.Select &&
+                                 _dragMode == DragMode.SelectingRegion &&
+                                 _hasSelection &&
+                                 _selectionVirtualPx.Width >= 1.0 &&
+                                 _selectionVirtualPx.Height >= 1.0;
+
+            if (isResizing || isDraggingNew)
+            {
+                bool pinLeft, pinRight, pinTop, pinBottom;
+                if (isResizing)
+                {
+                    bool hasL = (_selectionHandleMask & 1) != 0;
+                    bool hasT = (_selectionHandleMask & 2) != 0;
+                    bool hasR = (_selectionHandleMask & 4) != 0;
+                    bool hasB = (_selectionHandleMask & 8) != 0;
+                    if (!_hasResizingSelectionMoved)
+                    {
+                        // 刚在缩放抓手上按下时锁定抓手对应边，防止命中容差偏出引发误翻转
+                        pinLeft = hasL;
+                        pinRight = hasR;
+                        pinTop = hasT;
+                        pinBottom = hasB;
+                    }
+                    else
+                    {
+                        pinLeft = (hasL && vPt.X <= _dragOrigSelection.Right) || (hasR && vPt.X < _dragOrigSelection.Left);
+                        pinRight = (hasR && vPt.X >= _dragOrigSelection.Left) || (hasL && vPt.X > _dragOrigSelection.Right);
+                        pinTop = (hasT && vPt.Y <= _dragOrigSelection.Bottom) || (hasB && vPt.Y < _dragOrigSelection.Top);
+                        pinBottom = (hasB && vPt.Y >= _dragOrigSelection.Top) || (hasT && vPt.Y > _dragOrigSelection.Bottom);
+                    }
+                }
+                else
+                {
+                    pinLeft = vPt.X < _dragStartVirtualPx.X;
+                    pinRight = !pinLeft;
+                    pinTop = vPt.Y < _dragStartVirtualPx.Y;
+                    pinBottom = !pinTop;
+                }
+
+                ColorPickerMagnifierRenderer.ComputeSelectionResizeSamplePixel(
+                    px, py, _selectionVirtualPx, fullDoc.PixelWidth, fullDoc.PixelHeight,
+                    pinLeft, pinRight, pinTop, pinBottom, out px, out py);
+                selBoundary = ColorPickerMagnifierRenderer.ComputeSelectionBoundaryOverlay(
+                    px, py, _selectionVirtualPx, fullDoc.PixelWidth, fullDoc.PixelHeight);
+            }
+
+            var analysis = _captured.Topology.AnalyzeSelectionRegion(new Rect(px, py, 1, 1));
+            var disp = analysis.EffectiveDisplayState;
             var peakMode = ColorPickerPreferences.CurrentPeakMode;
 
             bool useSdrLayer = _previewSdrLayer && disp != null && disp.IsHdrDisplay;
@@ -1948,15 +2042,12 @@ namespace MicroWinUI.Screenshot
             {
                 _colorPickerPopup = new ScreenshotColorPickerPopupWindow(_device, _captured.Topology);
             }
-            bool wasPopupVisible = _colorPickerPopup.Visible;
             _colorPickerPopup.UpdateSampleAndPosition(
-                screenPt, sample, grid, fullDoc.ColorInfo, disp, ColorPickerPreferences.CurrentFormat, peakMode, previewSdrLayer: useSdrLayer);
-            if (!wasPopupVisible)
-            {
-                EnsureFloatingWindowsOnTop();
-            }
+                screenPt, sample, grid, fullDoc.ColorInfo, disp, ColorPickerPreferences.CurrentFormat, peakMode,
+                previewSdrLayer: useSdrLayer, showClickForDetailHint: showClickForDetailHint, selectionBoundary: selBoundary);
+            EnsureFloatingWindowsOnTop();
 
-            if (showDetail)
+            if (showDetail && showClickForDetailHint)
             {
                 if (_colorDetailWindow == null || _colorDetailWindow.IsDisposed)
                 {
@@ -2032,7 +2123,13 @@ namespace MicroWinUI.Screenshot
                 return true;
             }
 
-            if (_activeTool == ScreenshotToolMode.ColorPicker && _lastSampledPixel != null && !wasKeyDown)
+            bool colorPickerActive =
+                (_activeTool == ScreenshotToolMode.ColorPicker || IsAutoColorPickerPreviewActive()) &&
+                _lastSampledPixel != null &&
+                _colorPickerPopup != null && !_colorPickerPopup.IsDisposed && _colorPickerPopup.Visible &&
+                !wasKeyDown;
+
+            if (colorPickerActive)
             {
                 if (key == VirtualKey.Shift)
                 {
@@ -2043,8 +2140,15 @@ namespace MicroWinUI.Screenshot
                 if (key == VirtualKey.Tab && !ctrlDown)
                 {
                     var peak = ColorPickerPreferences.CycleNextPeakMode();
-                    _colorDetailWindow?.SetPeakMode(peak);
-                    UpdateColorPickerAt(GetVirtualCursorPx(), Cursor.Position);
+                    if (_activeTool == ScreenshotToolMode.ColorPicker)
+                    {
+                        _colorDetailWindow?.SetPeakMode(peak);
+                    }
+                    UpdateColorPickerAt(
+                        GetVirtualCursorPx(),
+                        Cursor.Position,
+                        showDetail: false,
+                        showClickForDetailHint: _activeTool == ScreenshotToolMode.ColorPicker);
                     return true;
                 }
                 if (key == VirtualKey.C)

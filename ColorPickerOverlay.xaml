@@ -37,6 +37,23 @@
                             Background="Transparent"
                             IsHitTestVisible="False"/>
                 </Border>
+                <!-- 调整选区大小时，以系统强调色标出当前选区像素边界 -->
+                <Border x:Name="SelectionBoundaryLeft"
+                        Background="{ThemeResource SystemControlHighlightAccentBrush}"
+                        Visibility="Collapsed"
+                        IsHitTestVisible="False"/>
+                <Border x:Name="SelectionBoundaryRight"
+                        Background="{ThemeResource SystemControlHighlightAccentBrush}"
+                        Visibility="Collapsed"
+                        IsHitTestVisible="False"/>
+                <Border x:Name="SelectionBoundaryTop"
+                        Background="{ThemeResource SystemControlHighlightAccentBrush}"
+                        Visibility="Collapsed"
+                        IsHitTestVisible="False"/>
+                <Border x:Name="SelectionBoundaryBottom"
+                        Background="{ThemeResource SystemControlHighlightAccentBrush}"
+                        Visibility="Collapsed"
+                        IsHitTestVisible="False"/>
             </Canvas>
         </Grid>
 
@@ -91,17 +108,25 @@
                    TextAlignment="Center"/>
 
         <!-- 操作提示 -->
-        <TextBlock x:Name="HintText"
-                   FontSize="11"
-                   Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                   HorizontalAlignment="Center"
-                   TextAlignment="Center"
-                   LineHeight="16">
-            <Run Text="按 Shift 切换颜色值格式"/><LineBreak/>
-            <Run Text="按 Tab 切换 8 位取色模式"/><LineBreak/>
-            <Run Text="按 C 复制颜色值"/><LineBreak/>
-            <Run Text="按 Ctrl + C 复制亮度值（nits）"/><LineBreak/>
-            <Run Text="点击显示颜色详细信息"/>
-        </TextBlock>
+        <StackPanel Spacing="0" HorizontalAlignment="Center" IsHitTestVisible="False">
+            <TextBlock x:Name="HintText"
+                       FontSize="11"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       HorizontalAlignment="Center"
+                       TextAlignment="Center"
+                       LineHeight="16">
+                <Run Text="按 Shift 切换颜色值格式"/><LineBreak/>
+                <Run Text="按 Tab 切换 8 位取色模式"/><LineBreak/>
+                <Run Text="按 C 复制颜色值"/><LineBreak/>
+                <Run Text="按 Ctrl + C 复制亮度值（nits）"/>
+            </TextBlock>
+            <TextBlock x:Name="ClickDetailHintText"
+                       Text="点击显示颜色详细信息"
+                       FontSize="11"
+                       Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                       HorizontalAlignment="Center"
+                       TextAlignment="Center"
+                       LineHeight="16"/>
+        </StackPanel>
     </StackPanel>
 </UserControl>

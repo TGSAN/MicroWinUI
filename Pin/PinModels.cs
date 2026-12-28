@@ -20,10 +20,23 @@ namespace MicroWinUI.Pin
         public string TextContent { get; set; }
         public ParsedColorCode ColorInfo { get; set; }
 
-        public static PinPayload FromImage(LoadedImageDocument doc) => new PinPayload
+        public bool HasTextContent => !string.IsNullOrEmpty(TextContent);
+
+        public static string NormalizeAssociatedText(string text)
+        {
+            if (string.IsNullOrEmpty(text))
+                return null;
+            string cleaned = text.Replace("\uFFFC", string.Empty);
+            if (string.IsNullOrWhiteSpace(cleaned))
+                return null;
+            return text;
+        }
+
+        public static PinPayload FromImage(LoadedImageDocument doc, string associatedText = null) => new PinPayload
         {
             Kind = PinContentKind.Image,
-            ImageDocument = doc
+            ImageDocument = doc,
+            TextContent = NormalizeAssociatedText(associatedText)
         };
 
         public static PinPayload FromText(string text) => new PinPayload

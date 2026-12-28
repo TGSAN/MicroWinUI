@@ -1,6 +1,7 @@
 using Microsoft.Graphics.Canvas;
 using MicroWinUI.Capture;
 using MicroWinUI.Imaging;
+using MicroWinUI.Pin;
 using MicroWinUI.Rendering;
 using MicroWinUI.Settings;
 using System;
@@ -2648,7 +2649,81 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                 ColorPickerPreferences.CurrentPeakMode = origPeakMode;
             }
 
-            Console.WriteLine("  14A-14I 取色器格式轮换、双峰值模式、HDR/SDR/广色域浮点与亮度、HSV/HSL、15x9 放大镜及双色块预览渲染全部通过。");
+            // 14J. 调整选区大小时放大镜选区像素边界高亮坐标定量验证
+            var bRight = ColorPickerMagnifierRenderer.ComputeSelectionBoundaryOverlay(
+                centerPx: 200, centerPy: 150, new Rect(100, 100, 100, 100), imageWidth: 1000, imageHeight: 1000);
+            Assert(!bRight.HasLeft && bRight.HasRight && !bRight.HasTop && !bRight.HasBottom, "14J 仅右边界应在放大镜视野内");
+            AssertNear(bRight.RightEdge.X, 104.5, 1e-4, "14J 右边界 X 坐标");
+            AssertNear(bRight.RightEdge.Width, 2.0, 1e-4, "14J 右边界线宽");
+            AssertNear(bRight.RightEdge.Y, 0.0, 1e-4, "14J 右边界顶边夹紧");
+            AssertNear(bRight.RightEdge.Height, 136.0, 1e-4, "14J 右边界贯穿全高");
+
+            var bCorner = ColorPickerMagnifierRenderer.ComputeSelectionBoundaryOverlay(
+                centerPx: 200, centerPy: 200, new Rect(100, 100, 100, 100), imageWidth: 1000, imageHeight: 1000);
+            Assert(!bCorner.HasLeft && bCorner.HasRight && !bCorner.HasTop && bCorner.HasBottom, "14J 右下角仅右/下边界可见");
+            AssertNear(bCorner.RightEdge.Height, 61.5, 1e-4, "14J 右下角右边垂直跨度应闭合转角");
+            AssertNear(bCorner.BottomEdge.Width, 106.5, 1e-4, "14J 右下角下边水平跨度应闭合转角");
+
+            var bTiny = ColorPickerMagnifierRenderer.ComputeSelectionBoundaryOverlay(
+                centerPx: 101, centerPy: 101, new Rect(100, 100, 3, 3), imageWidth: 1000, imageHeight: 1000);
+            Assert(bTiny.HasLeft && bTiny.HasRight && bTiny.HasTop && bTiny.HasBottom, "14J 3x3 小选区四边全可见");
+            AssertNear(bTiny.RightEdge.X - bTiny.LeftEdge.X, 45.0, 1e-4, "14J 3x3 小选区左右边间距应为 3*15=45");
+            AssertNear(bTiny.BottomEdge.Y - bTiny.TopEdge.Y, 45.0, 1e-4, "14J 3x3 小选区上下边间距应为 3*15=45");
+
+            var bOutside = ColorPickerMagnifierRenderer.ComputeSelectionBoundaryOverlay(
+                centerPx: 500, centerPy: 500, new Rect(0, 0, 10, 10), imageWidth: 1000, imageHeight: 1000);
+            Assert(!bOutside.HasAny, "14J 视野外选区不应生成任何边界");
+
+            var bOrigin = ColorPickerMagnifierRenderer.ComputeSelectionBoundaryOverlay(
+                centerPx: 0, centerPy: 0, new Rect(0, 0, 50, 50), imageWidth: 1000, imageHeight: 1000);
+            Assert(bOrigin.HasLeft && bOrigin.HasTop && !bOrigin.HasRight && !bOrigin.HasBottom, "14J 原点选区仅左/上边界可见");
+            Assert(bOrigin.LeftEdge.X >= 0 && bOrigin.LeftEdge.Y >= 0 &&
+                   bOrigin.TopEdge.X >= 0 && bOrigin.TopEdge.Y >= 0, "14J 原点边界坐标应安全夹紧非负");
+
+            // 14J-2. 抓手按下与调整选区大小时中心像素始终落在选区内并紧贴活动边界
+            ColorPickerMagnifierRenderer.ComputeSelectionResizeSamplePixel(
+                207, 206, new Rect(100, 100, 100, 100), 1000, 1000,
+                pinLeftEdge: false, pinRightEdge: true, pinTopEdge: false, pinBottomEdge: true,
+                out int brPx, out int brPy);
+            Assert(brPx == 199 && brPy == 199, $"14J-2 右下角抓手偏外按下采样应锁定(199,199)，实际({brPx},{brPy})");
+            var bBrPinned = ColorPickerMagnifierRenderer.ComputeSelectionBoundaryOverlay(
+                brPx, brPy, new Rect(100, 100, 100, 100), 1000, 1000);
+            Assert(bBrPinned.HasRight && bBrPinned.HasBottom, "14J-2 右下角锁定后右/下边界应贴合中心格");
+            AssertNear(bBrPinned.RightEdge.X, 119.5, 1e-4, "14J-2 右边界应紧贴中心格右缘");
+            AssertNear(bBrPinned.BottomEdge.Y, 74.5, 1e-4, "14J-2 下边界应紧贴中心格下缘");
+
+            ColorPickerMagnifierRenderer.ComputeSelectionResizeSamplePixel(
+                94, 150, new Rect(100, 100, 100, 100), 1000, 1000,
+                pinLeftEdge: true, pinRightEdge: false, pinTopEdge: false, pinBottomEdge: false,
+                out int lPx, out int lPy);
+            Assert(lPx == 100 && lPy == 150, $"14J-2 左边偏外按下采样应锁定(100,150)，实际({lPx},{lPy})");
+            var bLeftPinned = ColorPickerMagnifierRenderer.ComputeSelectionBoundaryOverlay(
+                lPx, lPy, new Rect(100, 100, 100, 100), 1000, 1000);
+            Assert(bLeftPinned.HasLeft && Math.Abs(bLeftPinned.LeftEdge.X - 104.5) < 1e-4, "14J-2 左边界应紧贴中心格左缘");
+
+            ColorPickerMagnifierRenderer.ComputeSelectionResizeSamplePixel(
+                80, 95, new Rect(100, 100, 100, 100), 1000, 1000,
+                pinLeftEdge: false, pinRightEdge: false, pinTopEdge: true, pinBottomEdge: false,
+                out int tPx, out int tPy);
+            Assert(tPx == 100 && tPy == 100, $"14J-2 上边偏外按下且水平超界采样应夹紧(100,100)，实际({tPx},{tPy})");
+            var bTopPinned = ColorPickerMagnifierRenderer.ComputeSelectionBoundaryOverlay(
+                tPx, tPy, new Rect(100, 100, 100, 100), 1000, 1000);
+            Assert(bTopPinned.HasTop && Math.Abs(bTopPinned.TopEdge.Y - 59.5) < 1e-4, "14J-2 上边界应紧贴中心格上缘");
+
+            ColorPickerMagnifierRenderer.ComputeSelectionResizeSamplePixel(
+                200, 200, new Rect(100, 100, 1, 1), 1000, 1000,
+                pinLeftEdge: false, pinRightEdge: true, pinTopEdge: false, pinBottomEdge: true,
+                out int onePx, out int onePy);
+            Assert(onePx == 100 && onePy == 100, "14J-2 1x1 选区采样恒为中心(100,100)");
+            var bOne = ColorPickerMagnifierRenderer.ComputeSelectionBoundaryOverlay(
+                onePx, onePy, new Rect(100, 100, 1, 1), 1000, 1000);
+            Assert(bOne.HasLeft && bOne.HasRight && bOne.HasTop && bOne.HasBottom, "14J-2 1x1 选区四边应全可见");
+            AssertNear(bOne.LeftEdge.X, 104.5, 1e-4, "14J-2 1x1 左缘");
+            AssertNear(bOne.RightEdge.X, 119.5, 1e-4, "14J-2 1x1 右缘");
+            AssertNear(bOne.TopEdge.Y, 59.5, 1e-4, "14J-2 1x1 上缘");
+            AssertNear(bOne.BottomEdge.Y, 74.5, 1e-4, "14J-2 1x1 下缘");
+
+            Console.WriteLine("  14A-14J 取色器格式轮换、双峰值模式、HDR/SDR/广色域浮点与亮度、HSV/HSL、15x9 放大镜、双色块及选区边界高亮全部通过。");
         }
 
         #endregion
@@ -4690,6 +4765,42 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             Assert(!ColorCodeParser.TryParse("#0078D4\nsecond line", out _), "22A 多行文本不应误判为色号");
             Assert(!ColorCodeParser.TryParse("1, 2, 300", out _), "22A 超范围 RGB 整数不应解析");
 
+            // 22A-2. 多格式色号复制项（精确对齐参考截图 RGB(16, 124, 16)）
+            Assert(ColorCodeParser.TryParse("16, 124, 16", out var cRef), "22A-2 参考色号 RGB 解析");
+            Assert(ColorCodeParser.TryParse("#107C10", out var cRefHex), "22A-2 参考色号 HEX 解析");
+            foreach (var rc in new[] { cRef, cRefHex })
+            {
+                Assert(rc.RgbCsvText == "16,124,16", $"22A-2 RgbCsvText={rc.RgbCsvText}");
+                Assert(rc.RgbFloatNormalizedText == "0.063,0.486,0.063", $"22A-2 RgbFloatNormalizedText={rc.RgbFloatNormalizedText}");
+                Assert(rc.HsvCsvText == "120,87,49", $"22A-2 HsvCsvText={rc.HsvCsvText}");
+                Assert(rc.HslCsvText == "120,77,27", $"22A-2 HslCsvText={rc.HslCsvText}");
+                Assert(rc.Cmyk255CsvText == "222,0,222,131", $"22A-2 Cmyk255CsvText={rc.Cmyk255CsvText}");
+                Assert(rc.HexNoHashText == "107C10", $"22A-2 HexNoHashText={rc.HexNoHashText}");
+                Assert(rc.HexWithHashText == "#107C10", $"22A-2 HexWithHashText={rc.HexWithHashText}");
+
+                var refEntries = rc.GetCopyFormatEntries();
+                Assert(refEntries.Count == 7, $"22A-2 SDR 菜单项数量应为 7，实际 {refEntries.Count}");
+                Assert(refEntries[0].Label == "复制 RGB: 16,124,16" && refEntries[0].CopyValue == "16,124,16", "22A-2 项0");
+                Assert(refEntries[1].Label == "复制 RGB: 0.063,0.486,0.063" && refEntries[1].CopyValue == "0.063,0.486,0.063", "22A-2 项1");
+                Assert(refEntries[2].Label == "复制 HSV: 120,87,49" && refEntries[2].CopyValue == "120,87,49", "22A-2 项2");
+                Assert(refEntries[3].Label == "复制 HSL: 120,77,27" && refEntries[3].CopyValue == "120,77,27", "22A-2 项3");
+                Assert(refEntries[4].Label == "复制 CMYK: 222,0,222,131" && refEntries[4].CopyValue == "222,0,222,131", "22A-2 项4");
+                Assert(refEntries[5].Label == "复制 HEX:  107C10" && refEntries[5].CopyValue == "107C10", "22A-2 项5");
+                Assert(refEntries[6].Label == "复制 HEX:  #107C10" && refEntries[6].CopyValue == "#107C10", "22A-2 项6");
+            }
+
+            Assert(ColorCodeParser.TryParse("#000000", out var cBlack), "22A-2 纯黑解析");
+            Assert(cBlack.Cmyk255CsvText == "0,0,0,255" && cBlack.HsvCsvText == "0,0,0" &&
+                   cBlack.HslCsvText == "0,0,0" && cBlack.RgbFloatNormalizedText == "0.000,0.000,0.000", "22A-2 纯黑格式化");
+
+            Assert(ColorCodeParser.TryParse("#FFFFFF", out var cWhite), "22A-2 纯白解析");
+            Assert(cWhite.Cmyk255CsvText == "0,0,0,0" && cWhite.RgbFloatNormalizedText == "1.000,1.000,1.000", "22A-2 纯白格式化");
+
+            var hdrEntries = cHdr.GetCopyFormatEntries();
+            Assert(hdrEntries.Count == 9, $"22A-2 HDR 菜单项数量应为 9，实际 {hdrEntries.Count}");
+            Assert(hdrEntries[0].Label.StartsWith("复制 scRGB: ") && hdrEntries[0].CopyValue == cHdr.FloatScRgbText, "22A-2 HDR 首项应为 scRGB");
+            Assert(hdrEntries[1].Label.StartsWith("复制亮度: ") && hdrEntries[1].CopyValue.EndsWith(" nits"), "22A-2 HDR 次项应为亮度 nits");
+
             // 22B. 纯内存多格式剪贴板载荷（Ultra HDR PNG 必带 + Ultra HDR JPEG 可选）
             const int w = 32, h = 16;
             float[] hdrPixels = new float[w * h * 4];
@@ -4763,6 +4874,33 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             Assert(!store.GetSettingsSnapshot().ClipboardIncludeUltraHdrJpeg, "22C 重置设置项后应恢复 false");
 
             Console.WriteLine("  22A-22C 色号识别、纯内存多格式 Ultra HDR PNG/JPEG 剪贴板载荷与开关持久化全部通过。");
+
+            // 22D. 复合剪贴板（图片 + 伴随文本）PinPayload 行为验证
+            var dummyInfo = new ImageColorInfo
+            {
+                Kind = ColorEncodingKind.Srgb,
+                LuminanceReference = LuminanceReference.SdrRelative,
+                IsHdr = false
+            };
+            using (var docPlain = new LoadedImageDocument(ImageFileFormat.Png, 2, 2, new float[16], dummyInfo, _device))
+            using (var pPlain = PinPayload.FromImage(docPlain))
+            {
+                Assert(pPlain.Kind == PinContentKind.Image && !pPlain.HasTextContent && pPlain.TextContent == null,
+                    "22D 纯图片载荷不应包含伴随文本");
+            }
+            using (var docMixed = new LoadedImageDocument(ImageFileFormat.Png, 2, 2, new float[16], dummyInfo, _device))
+            using (var pMixed = PinPayload.FromImage(docMixed, "图文混合说明"))
+            {
+                Assert(pMixed.Kind == PinContentKind.Image && pMixed.HasTextContent && pMixed.TextContent == "图文混合说明",
+                    "22D 复合图文载荷应保留伴随文本");
+            }
+            using (var docObjChar = new LoadedImageDocument(ImageFileFormat.Png, 2, 2, new float[16], dummyInfo, _device))
+            using (var pObjChar = PinPayload.FromImage(docObjChar, " \uFFFC \t\r\n "))
+            {
+                Assert(pObjChar.Kind == PinContentKind.Image && !pObjChar.HasTextContent && pObjChar.TextContent == null,
+                    "22D 仅含空白与对象占位符 \\uFFFC 的伴随文本应被过滤");
+            }
+            Console.WriteLine("  22D 复合剪贴板图片伴随文本载荷与占位符过滤全部通过。");
         }
 
         #endregion

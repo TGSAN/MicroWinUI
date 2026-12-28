@@ -10,6 +10,23 @@ using Windows.UI;
 namespace MicroWinUI.Rendering
 {
     /// <summary>
+    /// 取色器 15×9 放大镜内选区像素边界高亮覆盖几何（坐标为 226×136 Canvas DIP）
+    /// </summary>
+    public struct MagnifierSelectionBoundaryOverlay
+    {
+        public bool HasLeft;
+        public Rect LeftEdge;
+        public bool HasRight;
+        public Rect RightEdge;
+        public bool HasTop;
+        public Rect TopEdge;
+        public bool HasBottom;
+        public Rect BottomEdge;
+
+        public bool HasAny => HasLeft || HasRight || HasTop || HasBottom;
+    }
+
+    /// <summary>
     /// 取色器 15×9 放大镜真 HDR / WCG / SDR 自绘渲染器。
     /// 复用 Win2DImageRenderer.RenderToSession 色彩管理与 ToneMap 管线，
     /// 在 HDR 显示器上通过 FP16 SwapChainPanel 真实呈现 > 80 nits 的高光像素与广色域色彩。
@@ -21,6 +38,133 @@ namespace MicroWinUI.Rendering
         public const int Step = CellSize + GridLine; // 15 DIP
         public const int CanvasWidth = ColorSampler.MagnifierCols * Step + GridLine;   // 226
         public const int CanvasHeight = ColorSampler.MagnifierRows * Step + GridLine;  // 136
+
+        /// <summary>
+        /// 按与 EditorDocumentSession.ExportSubRegion 一致的整数像素裁剪规则解析选区半开区间 [selL, selR) × [selT, selB)。
+        /// </summary>
+        public static bool ResolveSelectionPixelBounds(
+            Rect selectionVirtualPx,
+            int imageWidth,
+            int imageHeight,
+            out int selL,
+            out int selT,
+            out int selR,
+            out int selB)
+        {
+            if (imageWidth <= 0 || imageHeight <= 0 || selectionVirtualPx.Width <= 0 || selectionVirtualPx.Height <= 0)
+            {
+                selL = selT = selR = selB = 0;
+                return false;
+            }
+
+            selL = Math.Max(0, Math.Min(imageWidth - 1, (int)Math.Round(selectionVirtualPx.X)));
+            selT = Math.Max(0, Math.Min(imageHeight - 1, (int)Math.Round(selectionVirtualPx.Y)));
+            int selW = Math.Max(1, Math.Min(imageWidth - selL, (int)Math.Round(selectionVirtualPx.Width)));
+            int selH = Math.Max(1, Math.Min(imageHeight - selT, (int)Math.Round(selectionVirtualPx.Height)));
+            selR = selL + selW;
+            selB = selT + selH;
+            return true;
+        }
+
+        /// <summary>
+        /// 计算调整选区大小/拉出选区时放大镜的采样中心像素，保证中心像素始终严格落在选区内并贴合活动边界或角落。
+        /// </summary>
+        public static void ComputeSelectionResizeSamplePixel(
+            int pointerPx,
+            int pointerPy,
+            Rect selectionVirtualPx,
+            int imageWidth,
+            int imageHeight,
+            bool pinLeftEdge,
+            bool pinRightEdge,
+            bool pinTopEdge,
+            bool pinBottomEdge,
+            out int samplePx,
+            out int samplePy)
+        {
+            if (!ResolveSelectionPixelBounds(selectionVirtualPx, imageWidth, imageHeight, out int selL, out int selT, out int selR, out int selB))
+            {
+                samplePx = Math.Max(0, Math.Min(Math.Max(0, imageWidth - 1), pointerPx));
+                samplePy = Math.Max(0, Math.Min(Math.Max(0, imageHeight - 1), pointerPy));
+                return;
+            }
+
+            if (pinLeftEdge && !pinRightEdge)
+                samplePx = selL;
+            else if (pinRightEdge && !pinLeftEdge)
+                samplePx = selR - 1;
+            else
+                samplePx = Math.Max(selL, Math.Min(selR - 1, pointerPx));
+
+            if (pinTopEdge && !pinBottomEdge)
+                samplePy = selT;
+            else if (pinBottomEdge && !pinTopEdge)
+                samplePy = selB - 1;
+            else
+                samplePy = Math.Max(selT, Math.Min(selB - 1, pointerPy));
+        }
+
+        /// <summary>
+        /// 按与 EditorDocumentSession.ExportSubRegion 一致的整数像素边界，计算放大镜 226×136 网格中的强调色选区边界矩形。
+        /// </summary>
+        public static MagnifierSelectionBoundaryOverlay ComputeSelectionBoundaryOverlay(
+            int centerPx,
+            int centerPy,
+            Rect selectionVirtualPx,
+            int imageWidth,
+            int imageHeight,
+            double lineThickness = 2.0)
+        {
+            var result = new MagnifierSelectionBoundaryOverlay();
+            if (!ResolveSelectionPixelBounds(selectionVirtualPx, imageWidth, imageHeight, out int selL, out int selT, out int selR, out int selB))
+                return result;
+
+            int originX = centerPx - ColorSampler.MagnifierCenterCol;
+            int originY = centerPy - ColorSampler.MagnifierCenterRow;
+
+            double xL = (selL - originX) * Step;
+            double xR = (selR - originX) * Step;
+            double yT = (selT - originY) * Step;
+            double yB = (selB - originY) * Step;
+
+            double t = Math.Max(1.0, lineThickness);
+            double halfPad = (t - GridLine) * 0.5;
+
+            double spanX0 = Math.Max(0.0, Math.Min(CanvasWidth, xL - halfPad));
+            double spanX1 = Math.Max(0.0, Math.Min(CanvasWidth, xR + GridLine + halfPad));
+            double spanY0 = Math.Max(0.0, Math.Min(CanvasHeight, yT - halfPad));
+            double spanY1 = Math.Max(0.0, Math.Min(CanvasHeight, yB + GridLine + halfPad));
+
+            if (spanX1 <= spanX0 || spanY1 <= spanY0)
+                return result;
+
+            if (xL >= 0 && xL <= CanvasWidth - GridLine)
+            {
+                double lx = Math.Max(0.0, Math.Min(CanvasWidth - t, xL - halfPad));
+                result.LeftEdge = new Rect(lx, spanY0, t, spanY1 - spanY0);
+                result.HasLeft = true;
+            }
+            if (xR >= 0 && xR <= CanvasWidth - GridLine)
+            {
+                double rx = Math.Max(0.0, Math.Min(CanvasWidth - t, xR - halfPad));
+                result.RightEdge = new Rect(rx, spanY0, t, spanY1 - spanY0);
+                result.HasRight = true;
+            }
+            if (yT >= 0 && yT <= CanvasHeight - GridLine)
+            {
+                double ty = Math.Max(0.0, Math.Min(CanvasHeight - t, yT - halfPad));
+                result.TopEdge = new Rect(spanX0, ty, spanX1 - spanX0, t);
+                result.HasTop = true;
+            }
+            if (yB >= 0 && yB <= CanvasHeight - GridLine)
+            {
+                double by = Math.Max(0.0, Math.Min(CanvasHeight - t, yB - halfPad));
+                result.BottomEdge = new Rect(spanX0, by, spanX1 - spanX0, t);
+                result.HasBottom = true;
+            }
+
+            return result;
+        }
 
         private readonly CanvasDevice _device;
         private CanvasBitmap _src15x9Bmp;

@@ -37,6 +37,7 @@ namespace MicroWinUI.Screenshot
         private bool _hasLastCursorPos;
         private Point _lastScreenCursorPos;
         private bool _isAdjustingSize;
+        private bool _lastClickDetailHintVisible = true;
 
         protected override bool ShowWithoutActivation => true;
 
@@ -239,17 +240,28 @@ namespace MicroWinUI.Screenshot
             DisplayColorState displayState,
             ColorValueFormat formatMode,
             SdrColorPeakMode peakMode,
-            bool previewSdrLayer = false)
+            bool previewSdrLayer = false,
+            bool showClickForDetailHint = true,
+            MagnifierSelectionBoundaryOverlay? selectionBoundary = null)
         {
             _lastScreenCursorPos = screenCursorPos;
             _hasLastCursorPos = true;
 
-            _overlay.UpdateSample(sample, linearGrid, colorInfo, displayState, formatMode, peakMode, previewSdrLayer: previewSdrLayer);
+            _overlay.SetClickForDetailHintVisible(showClickForDetailHint);
 
             bool wasVisible = Visible;
             if (!wasVisible)
             {
                 Show();
+            }
+
+            _overlay.UpdateSample(sample, linearGrid, colorInfo, displayState, formatMode, peakMode, previewSdrLayer: previewSdrLayer);
+            _overlay.UpdateSelectionBoundary(selectionBoundary);
+
+            if (_lastClickDetailHintVisible != showClickForDetailHint)
+            {
+                _lastClickDetailHintVisible = showClickForDetailHint;
+                try { _presenter.UpdateLayout(); } catch { }
             }
 
             ApplyBoundsForCursor(screenCursorPos, showWindow: !wasVisible, ensureTopMost: !wasVisible);
