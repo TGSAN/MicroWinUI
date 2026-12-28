@@ -89,7 +89,7 @@ namespace MicroWinUICore
                 {
                     msg += $"\n\n详细堆栈已写入：\n{logPath}";
                 }
-                MessageBox.Show(msg, "MicroWinUI 错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                MessageBox.Show(msg, "MicroWinUI 框架错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
             catch { }
         }

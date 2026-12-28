@@ -224,7 +224,7 @@
                                     <FontIcon Grid.Column="0" Glyph="&#xE777;" FontSize="18" VerticalAlignment="Center"/>
                                     <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                                         <TextBlock Text="重置设置项" FontSize="14" FontWeight="Medium"/>
-                                        <TextBlock Text="将 settings.json 中的 settings 字段恢复默认（如全局快捷键），保留工具参数。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        <TextBlock Text="将本设置中所有设置项重置为默认值" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                     </StackPanel>
                                     <Button x:Name="ResetSettingsButton" Grid.Column="2" Content="重置设置项" MinWidth="108" VerticalAlignment="Center" Click="ResetSettingsButton_Click"/>
                                 </Grid>
@@ -244,7 +244,7 @@
                                     <FontIcon Grid.Column="0" Glyph="&#xE70F;" FontSize="18" VerticalAlignment="Center"/>
                                     <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                                         <TextBlock Text="重置标注设置" FontSize="14" FontWeight="Medium"/>
-                                        <TextBlock Text="将矩形、椭圆、文字、箭头、圆珠笔、铅笔、荧光笔参数恢复默认（保留快捷键）。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        <TextBlock Text="将所有标注工具参数记忆重置为默认值" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                     </StackPanel>
                                     <Button x:Name="ResetAnnotationsButton" Grid.Column="2" Content="重置标注设置" MinWidth="108" VerticalAlignment="Center" Click="ResetAnnotationsButton_Click"/>
                                 </Grid>
@@ -264,7 +264,7 @@
                                     <FontIcon Grid.Column="0" Glyph="&#xE72C;" FontSize="18" VerticalAlignment="Center"/>
                                     <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
                                         <TextBlock Text="重置全部" FontSize="14" FontWeight="Medium"/>
-                                        <TextBlock Text="同时重置 settings 与 status 两个字段，将所有设置恢复为初始默认状态。" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                        <TextBlock Text="将本设置中所有设置项、标注参数全部重置为默认值" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                     </StackPanel>
                                     <Button x:Name="ResetAllButton" Grid.Column="2" Content="重置全部" MinWidth="108" VerticalAlignment="Center" Click="ResetAllButton_Click"/>
                                 </Grid>

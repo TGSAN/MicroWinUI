@@ -721,7 +721,7 @@ namespace MicroWinUI.Settings
             ShowConfirmReset(
                 PendingResetKind.SettingsOnly,
                 "重置设置项？",
-                "将 settings.json 中的 settings 字段恢复默认（截图 Ctrl + Alt + A，贴图 Ctrl + Alt + T），保留所有标注工具参数。");
+                "将本设置中所有设置项重置为默认值");
         }
 
         private void ResetAnnotationsButton_Click(object sender, RoutedEventArgs e)
@@ -729,7 +729,7 @@ namespace MicroWinUI.Settings
             ShowConfirmReset(
                 PendingResetKind.StatusOnly,
                 "重置标注设置？",
-                "将矩形、椭圆、文字、箭头、圆珠笔、铅笔与荧光笔的所有记忆参数恢复默认值，保留全局快捷键设置。");
+                "将所有标注工具参数记忆重置为默认值");
         }
 
         private void ResetAllButton_Click(object sender, RoutedEventArgs e)
@@ -737,7 +737,7 @@ namespace MicroWinUI.Settings
             ShowConfirmReset(
                 PendingResetKind.All,
                 "重置全部配置？",
-                "将同时重置 settings.json 中的 settings 与 status 字段，所有快捷键与标注参数均恢复为初始默认状态。");
+                "将本设置中所有设置项、标注参数全部重置为默认值");
         }
 
         private void ShowConfirmReset(PendingResetKind kind, string title, string message)

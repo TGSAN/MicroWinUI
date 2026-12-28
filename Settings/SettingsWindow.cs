@@ -14,7 +14,7 @@ namespace MicroWinUI.Settings
 
         public SettingsWindow(GlobalHotkeyManager hotkeyManager, Icon appIcon = null)
         {
-            Text = "MicroWinUI 设置";
+            Text = "WinPtrSc Settings";
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(920, 640);
             MinimumSize = new Size(720, 500);
