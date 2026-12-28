@@ -14,6 +14,10 @@
 	</PropertyGroup>
 
 	<ItemGroup>
+		<Reference Include="System.Runtime.Serialization" />
+	</ItemGroup>
+
+	<ItemGroup>
 		<PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.19041.1" />
 		<PackageReference Include="System.Runtime.WindowsRuntime" Version="4.6.0" />
 		<PackageReference Include="System.Runtime.WindowsRuntime.UI.Xaml" Version="4.6.0" />
@@ -27,6 +31,8 @@
 		<Compile Include="..\Imaging\*.cs" Exclude="..\Imaging\ImageSaveHelper.cs" Link="Imaging\%(Filename)%(Extension)" />
 		<Compile Include="..\Rendering\*.cs" Link="Rendering\%(Filename)%(Extension)" />
 		<Compile Include="..\Capture\*.cs" Link="Capture\%(Filename)%(Extension)" />
+		<Compile Include="..\Settings\AppSettingsModels.cs" Link="Settings\AppSettingsModels.cs" />
+		<Compile Include="..\Settings\AppSettingsStore.cs" Link="Settings\AppSettingsStore.cs" />
 	</ItemGroup>
 
 	<Target Name="CopyNativeAssets" AfterTargets="Build">

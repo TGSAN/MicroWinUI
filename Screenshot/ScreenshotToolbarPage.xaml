@@ -81,7 +81,7 @@
                 <FontIcon Glyph="&#xE8C1;" FontSize="16"/>
                 <FlyoutBase.AttachedFlyout>
                     <Flyout Placement="Bottom" ShouldConstrainToRootBounds="False" FlyoutPresenterStyle="{StaticResource VectorToolFlyoutPresenterStyle}">
-                        <StackPanel x:Name="TextToolPanel" Width="292" Spacing="8" Padding="14,12" Loaded="ConfigPanel_Loaded" Unloaded="ConfigPanel_Unloaded">
+                        <StackPanel x:Name="TextToolPanel" Width="312" Spacing="8" Padding="14,12" Loaded="ConfigPanel_Loaded" Unloaded="ConfigPanel_Unloaded">
                             <TextBlock Text="文字工具参数" FontWeight="SemiBold" FontSize="14"/>
                             <TextBlock Text="字体" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <ComboBox x:Name="TextFontComboBox" HorizontalAlignment="Stretch" SelectionChanged="TextSettings_Changed"/>
@@ -91,19 +91,18 @@
                             </Grid>
                             <Slider x:Name="TextFontSizeSlider" Minimum="8" Maximum="400" StepFrequency="1" Value="32" ValueChanged="TextSettings_Changed"/>
                             <TextBlock Text="文字颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <StackPanel x:Name="TextColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+                            <StackPanel x:Name="TextColorSwatchesPanel" Orientation="Horizontal" Spacing="5"/>
                             <StackPanel Orientation="Horizontal" Spacing="16">
                                 <CheckBox x:Name="TextBoldCheckBox" Content="加粗" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
                                 <CheckBox x:Name="TextItalicCheckBox" Content="斜体" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
                             </StackPanel>
-                            <CheckBox x:Name="TextOutlineCheckBox" Content="文字描边" Checked="TextSettings_Changed" Unchecked="TextSettings_Changed"/>
+                            <TextBlock Text="描边颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                            <StackPanel x:Name="TextOutlineColorSwatchesPanel" Orientation="Horizontal" Spacing="5"/>
                             <Grid>
                                 <TextBlock Text="描边粗细" FontSize="12"/>
                                 <TextBlock x:Name="TextOutlineThicknessValueText" Text="2 px" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             </Grid>
                             <Slider x:Name="TextOutlineThicknessSlider" Minimum="1" Maximum="12" StepFrequency="0.5" Value="2" IsEnabled="False" ValueChanged="TextSettings_Changed"/>
-                            <TextBlock Text="描边颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <StackPanel x:Name="TextOutlineColorSwatchesPanel" Orientation="Horizontal" Spacing="6" IsHitTestVisible="False" Opacity="0.45"/>
                         </StackPanel>
                     </Flyout>
                 </FlyoutBase.AttachedFlyout>
@@ -114,7 +113,7 @@
                 <FontIcon Glyph="&#xE739;" FontSize="16"/>
                 <FlyoutBase.AttachedFlyout>
                     <Flyout Placement="Bottom" ShouldConstrainToRootBounds="False" FlyoutPresenterStyle="{StaticResource VectorToolFlyoutPresenterStyle}">
-                        <StackPanel x:Name="RectToolPanel" Width="292" Spacing="10" Padding="14,12" Loaded="ConfigPanel_Loaded" Unloaded="ConfigPanel_Unloaded">
+                        <StackPanel x:Name="RectToolPanel" Width="312" Spacing="10" Padding="14,12" Loaded="ConfigPanel_Loaded" Unloaded="ConfigPanel_Unloaded">
                             <TextBlock Text="矩形工具参数" FontWeight="SemiBold" FontSize="14"/>
                             <Grid>
                                 <TextBlock Text="线条粗细" FontSize="12"/>
@@ -122,15 +121,14 @@
                             </Grid>
                             <Slider x:Name="RectThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="RectSettings_Changed"/>
                             <TextBlock Text="线条颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <StackPanel x:Name="RectColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+                            <StackPanel x:Name="RectColorSwatchesPanel" Orientation="Horizontal" Spacing="5"/>
                             <Grid>
                                 <TextBlock Text="圆角大小" FontSize="12"/>
                                 <TextBlock x:Name="RectCornerValueText" Text="0%" FontSize="12" HorizontalAlignment="Right" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             </Grid>
                             <Slider x:Name="RectCornerSlider" Minimum="0" Maximum="100" StepFrequency="1" Value="0" ValueChanged="RectSettings_Changed"/>
-                            <CheckBox x:Name="RectFilledCheckBox" Content="填充矩形" Checked="RectSettings_Changed" Unchecked="RectSettings_Changed"/>
                             <TextBlock Text="填充颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <StackPanel x:Name="RectFillColorSwatchesPanel" Orientation="Horizontal" Spacing="6" IsHitTestVisible="False" Opacity="0.45"/>
+                            <StackPanel x:Name="RectFillColorSwatchesPanel" Orientation="Horizontal" Spacing="5"/>
                         </StackPanel>
                     </Flyout>
                 </FlyoutBase.AttachedFlyout>
@@ -141,7 +139,7 @@
                 <FontIcon Glyph="&#xEA3A;" FontSize="16"/>
                 <FlyoutBase.AttachedFlyout>
                     <Flyout Placement="Bottom" ShouldConstrainToRootBounds="False" FlyoutPresenterStyle="{StaticResource VectorToolFlyoutPresenterStyle}">
-                        <StackPanel x:Name="EllipseToolPanel" Width="292" Spacing="10" Padding="14,12" Loaded="ConfigPanel_Loaded" Unloaded="ConfigPanel_Unloaded">
+                        <StackPanel x:Name="EllipseToolPanel" Width="312" Spacing="10" Padding="14,12" Loaded="ConfigPanel_Loaded" Unloaded="ConfigPanel_Unloaded">
                             <TextBlock Text="椭圆工具参数" FontWeight="SemiBold" FontSize="14"/>
                             <Grid>
                                 <TextBlock Text="线条粗细" FontSize="12"/>
@@ -149,10 +147,9 @@
                             </Grid>
                             <Slider x:Name="EllipseThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="EllipseSettings_Changed"/>
                             <TextBlock Text="线条颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <StackPanel x:Name="EllipseColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
-                            <CheckBox x:Name="EllipseFilledCheckBox" Content="填充图形" Checked="EllipseSettings_Changed" Unchecked="EllipseSettings_Changed"/>
+                            <StackPanel x:Name="EllipseColorSwatchesPanel" Orientation="Horizontal" Spacing="5"/>
                             <TextBlock Text="填充颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <StackPanel x:Name="EllipseFillColorSwatchesPanel" Orientation="Horizontal" Spacing="6" IsHitTestVisible="False" Opacity="0.45"/>
+                            <StackPanel x:Name="EllipseFillColorSwatchesPanel" Orientation="Horizontal" Spacing="5"/>
                         </StackPanel>
                     </Flyout>
                 </FlyoutBase.AttachedFlyout>
@@ -163,7 +160,7 @@
                 <FontIcon Glyph="&#xE8AD;" FontSize="16"/>
                 <FlyoutBase.AttachedFlyout>
                     <Flyout Placement="Bottom" ShouldConstrainToRootBounds="False" FlyoutPresenterStyle="{StaticResource VectorToolFlyoutPresenterStyle}">
-                        <StackPanel x:Name="ArrowToolPanel" Width="292" Spacing="10" Padding="14,12" Loaded="ConfigPanel_Loaded" Unloaded="ConfigPanel_Unloaded">
+                        <StackPanel x:Name="ArrowToolPanel" Width="312" Spacing="10" Padding="14,12" Loaded="ConfigPanel_Loaded" Unloaded="ConfigPanel_Unloaded">
                             <TextBlock Text="箭头和线段参数" FontWeight="SemiBold" FontSize="14"/>
                             <Grid>
                                 <TextBlock Text="线条粗细" FontSize="12"/>
@@ -171,7 +168,7 @@
                             </Grid>
                             <Slider x:Name="ArrowThicknessSlider" Minimum="1" Maximum="32" StepFrequency="1" Value="4" ValueChanged="ArrowSettings_Changed"/>
                             <TextBlock Text="颜色" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                            <StackPanel x:Name="ArrowColorSwatchesPanel" Orientation="Horizontal" Spacing="6"/>
+                            <StackPanel x:Name="ArrowColorSwatchesPanel" Orientation="Horizontal" Spacing="5"/>
                             <TextBlock Text="箭头样式" FontSize="12" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                             <ComboBox x:Name="ArrowStyleComboBox" HorizontalAlignment="Stretch" SelectedIndex="2" SelectionChanged="ArrowSettings_Changed">
                                 <ComboBoxItem Content="尖括号箭头" Tag="Chevron"/>

@@ -1,5 +1,6 @@
 using MicroWinUI.Rendering;
 using MicroWinUI.Screenshot;
+using MicroWinUI.Settings;
 using MicroWinUICore;
 using System;
 using System.Collections.Generic;
@@ -24,12 +25,14 @@ namespace MicroWinUI.Tray
         private readonly NotifyIcon _notifyIcon;
         private readonly Icon _trayIcon;
         private readonly TrayContextMenuWindow _menuWindow;
+        private readonly GlobalHotkeyManager _hotkeyManager;
         private readonly Timer _screenshotDelayTimer;
         private readonly Timer _deferredActionTimer;
         private Action _pendingDeferredAction;
 
         private IslandWindow _editorWindow;
         private MainPage _editorPage;
+        private SettingsWindow _settingsWindow;
         private ScreenshotSessionController _screenshotSession;
         private bool _isExiting;
 
@@ -43,8 +46,18 @@ namespace MicroWinUI.Tray
             _menuWindow = new TrayContextMenuWindow(IsRunningAsAdministrator());
             _menuWindow.ScreenshotRequested += (s, e) => ScheduleScreenshotStart();
             _menuWindow.OpenEditorRequested += (s, e) => ScheduleDeferredAction(() => OpenOrActivateEditor(null));
+            _menuWindow.SettingsRequested += (s, e) => ScheduleDeferredAction(OpenOrActivateSettings);
             _menuWindow.RestartAsAdminRequested += (s, e) => ScheduleDeferredAction(RestartAsAdministrator);
             _menuWindow.ExitRequested += (s, e) => ScheduleDeferredAction(ExitApplication);
+
+            _hotkeyManager = new GlobalHotkeyManager();
+            _hotkeyManager.ScreenshotHotkeyPressed += (s, e) => ScheduleScreenshotStart();
+            _hotkeyManager.PinHotkeyPressed += (s, e) =>
+            {
+                System.Diagnostics.Debug.WriteLine("触发贴图全局快捷键（功能即将支持）");
+            };
+            AppSettingsStore.Instance.SettingsChanged += OnAppSettingsChanged;
+            _hotkeyManager.ApplySettings(AppSettingsStore.Instance.GetSettingsSnapshot());
 
             _deferredActionTimer = new Timer { Interval = 60 };
             _deferredActionTimer.Tick += (s, e) =>
@@ -99,6 +112,49 @@ namespace MicroWinUI.Tray
             if (_screenshotSession != null && _screenshotSession.IsActive) return;
             _screenshotDelayTimer.Stop();
             _screenshotDelayTimer.Start();
+        }
+
+        private void OnAppSettingsChanged(object sender, EventArgs e)
+        {
+            if (_isExiting) return;
+            _hotkeyManager?.ApplySettings(AppSettingsStore.Instance.GetSettingsSnapshot());
+        }
+
+        public void OpenOrActivateSettings()
+        {
+            if (_isExiting) return;
+
+            if (_settingsWindow != null && !_settingsWindow.IsDisposed)
+            {
+                if (_settingsWindow.WindowState == FormWindowState.Minimized)
+                {
+                    _settingsWindow.WindowState = FormWindowState.Normal;
+                }
+                _settingsWindow.Show();
+                _settingsWindow.Activate();
+                _settingsWindow.BringToFront();
+                return;
+            }
+
+            try
+            {
+                _settingsWindow = new SettingsWindow(_hotkeyManager, _trayIcon);
+                _settingsWindow.FormClosed += (s, e) =>
+                {
+                    _settingsWindow = null;
+                };
+                _settingsWindow.Show();
+                _settingsWindow.Activate();
+            }
+            catch (Exception ex)
+            {
+                try { _settingsWindow?.Dispose(); } catch { }
+                _settingsWindow = null;
+                string logPath = Program.LogExceptionOnly("OpenOrActivateSettings", ex);
+                string msg = $"打开设置窗口失败:\n{ex.Message}";
+                if (!string.IsNullOrEmpty(logPath)) msg += $"\n\n详细日志已写入:\n{logPath}";
+                MessageBox.Show(msg, "设置错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         public static bool IsRunningAsAdministrator()
@@ -282,27 +338,47 @@ namespace MicroWinUI.Tray
             _screenshotDelayTimer.Stop();
             _screenshotDelayTimer.Dispose();
 
-            if (_screenshotSession != null)
+            var screenshotSession = _screenshotSession;
+            _screenshotSession = null;
+            screenshotSession?.EndSession();
+
+            var settingsWindow = _settingsWindow;
+            _settingsWindow = null;
+            if (settingsWindow != null && !settingsWindow.IsDisposed)
             {
-                _screenshotSession.EndSession();
-                _screenshotSession = null;
+                settingsWindow.Close();
+                if (!settingsWindow.IsDisposed)
+                {
+                    settingsWindow.Dispose();
+                }
             }
 
-            if (_editorWindow != null && !_editorWindow.IsDisposed)
+            AppSettingsStore.Instance.SettingsChanged -= OnAppSettingsChanged;
+            _hotkeyManager?.Dispose();
+
+            var editorWindow = _editorWindow;
+            _editorWindow = null;
+            _editorPage = null;
+            if (editorWindow != null && !editorWindow.IsDisposed)
             {
-                _editorWindow.Close();
-                _editorWindow.Dispose();
-                _editorWindow = null;
-                _editorPage = null;
+                editorWindow.Close();
+                if (!editorWindow.IsDisposed)
+                {
+                    editorWindow.Dispose();
+                }
             }
 
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
 
-            if (!_menuWindow.IsDisposed)
+            var menuWindow = _menuWindow;
+            if (menuWindow != null && !menuWindow.IsDisposed)
             {
-                _menuWindow.Close();
-                _menuWindow.Dispose();
+                menuWindow.Close();
+                if (!menuWindow.IsDisposed)
+                {
+                    menuWindow.Dispose();
+                }
             }
 
             _trayIcon?.Dispose();

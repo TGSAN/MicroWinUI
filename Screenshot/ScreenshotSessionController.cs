@@ -2,6 +2,7 @@ using Microsoft.Graphics.Canvas;
 using MicroWinUI.Capture;
 using MicroWinUI.Imaging;
 using MicroWinUI.Rendering;
+using MicroWinUI.Settings;
 using MicroWinUICore;
 using System;
 using System.Collections.Generic;
@@ -121,6 +122,7 @@ namespace MicroWinUI.Screenshot
         public ScreenshotSessionController(CanvasDevice sharedDevice = null)
         {
             _device = sharedDevice ?? Win2DImageRenderer.GetOrCreateSharedDevice();
+            AppSettingsStore.Instance.ApplyStatusTo(_toolSettings);
             _session.UndoHistory.HistoryChanged += (s, e) => UpdateUndoRedoButtons();
         }
 

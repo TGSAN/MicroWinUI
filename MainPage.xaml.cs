@@ -1,6 +1,7 @@
 ﻿using Microsoft.Graphics.Canvas;
 using MicroWinUI.Imaging;
 using MicroWinUI.Rendering;
+using MicroWinUI.Settings;
 using MicroWinUICore;
 using System;
 using System.Collections.Generic;
@@ -66,6 +67,8 @@ namespace MicroWinUI
         private bool _isCurrentToolPencil = false;
         private bool _isEraserMode = false;
         private bool _isUpdatingWetAttributes = false;
+        private bool _isApplyingPersistedInkSettings = false;
+        private bool _inkToolbarReadyForPersist = false;
         private Color _highlighterBaseColor = Colors.Yellow;
         private Color _pencilBaseColor = Colors.Black;
         private double _pencilBaseOpacity = 0.5;
@@ -236,6 +239,7 @@ namespace MicroWinUI
             _initialFilePath = initialFilePath;
             _renderer = new Win2DImageRenderer(Win2DImageRenderer.GetOrCreateSharedDevice());
             _displayState = new DisplayColorState();
+            AppSettingsStore.Instance.ApplyStatusTo(_toolSettings);
 
             coreWindowHost.Backdrop = IslandWindow.SystemBackdrop.Tabbed;
             _isUpdatingToolSettingsUi = true;
@@ -283,7 +287,17 @@ namespace MicroWinUI
         private async void MainPage_Loaded(object sender, RoutedEventArgs e)
         {
             _isPageLoaded = true;
+            AppSettingsStore.Instance.StatusChanged -= OnPersistedStatusChanged;
+            AppSettingsStore.Instance.StatusChanged += OnPersistedStatusChanged;
             InitializeToolMenusOnce();
+            _inkToolbarReadyForPersist = false;
+            ApplyPersistedInkSettingsToToolbar();
+            _ = Dispatcher.RunAsync(CoreDispatcherPriority.Low, () =>
+            {
+                if (!_isPageLoaded) return;
+                ApplyPersistedInkSettingsToToolbar();
+                _inkToolbarReadyForPersist = true;
+            });
             AttachDisplayEvents();
             AttachKeyboardEvents();
             _flyoutDragGuard?.Attach();
@@ -327,9 +341,44 @@ namespace MicroWinUI
             }
         }
 
+        private void OnPersistedStatusChanged(object sender, EventArgs e)
+        {
+            _ = Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
+            {
+                if (!_isPageLoaded) return;
+                AppSettingsStore.Instance.ApplyStatusTo(_toolSettings);
+                SyncToolSettingsUi(AnnotationKind.Rectangle);
+                SyncToolSettingsUi(AnnotationKind.Ellipse);
+                SyncToolSettingsUi(AnnotationKind.Text);
+                SyncToolSettingsUi(AnnotationKind.Arrow);
+                ApplyPersistedInkSettingsToToolbar();
+            });
+        }
+
+        private void ApplyPersistedInkSettingsToToolbar()
+        {
+            _isApplyingPersistedInkSettings = true;
+            try
+            {
+                InkToolbarSettingsSyncHelper.ApplyToButtons(BallpointPenButton, PencilButton, HighlighterButton, _toolSettings);
+                _pencilBaseOpacity = _toolSettings.PencilOpacity;
+            }
+            finally
+            {
+                _isApplyingPersistedInkSettings = false;
+            }
+        }
+
+        private void PersistToolStatus()
+        {
+            AppSettingsStore.Instance.SaveStatusFrom(_toolSettings);
+        }
+
         private void MainPage_Unloaded(object sender, RoutedEventArgs e)
         {
             _isPageLoaded = false;
+            _inkToolbarReadyForPersist = false;
+            AppSettingsStore.Instance.StatusChanged -= OnPersistedStatusChanged;
             if (_pendingScreenshotSession.HasValue)
             {
                 _pendingScreenshotSession.Value.Doc?.Dispose();
@@ -398,7 +447,7 @@ namespace MicroWinUI
                 // 填充系统已安装字体列表
                 PopulateFontComboBox();
 
-                // 生成 5 组快捷色板 + 自定义选色器按钮
+                // 生成 7 组快捷色板（填充与文字描边首位含“无填充/无描边”红斜线按钮） + 自定义选色器按钮
                 BuildColorSwatches(
                     RectColorSwatchesPanel,
                     () => GetActiveStyledAnnotation(AnnotationKind.Rectangle)?.StrokeColor ?? _rectColor,
@@ -413,6 +462,7 @@ namespace MicroWinUI
                         else
                         {
                             _rectColor = c;
+                            PersistToolStatus();
                         }
                     });
 
@@ -424,12 +474,32 @@ namespace MicroWinUI
                         if (GetActiveStyledAnnotation(AnnotationKind.Rectangle) is VectorAnnotation sel)
                         {
                             sel.FillColor = c;
+                            sel.IsFilled = true;
                             RebuildCompositedDisplayAndRender();
                             PushUndoSnapshot("修改样式");
                         }
                         else
                         {
                             _rectFillColor = c;
+                            _rectFilled = true;
+                            PersistToolStatus();
+                        }
+                    },
+                    includeNoneOption: true,
+                    noneTooltip: "无填充",
+                    isNoneGetter: () => !(GetActiveStyledAnnotation(AnnotationKind.Rectangle)?.IsFilled ?? _rectFilled),
+                    onNoneSelected: () =>
+                    {
+                        if (GetActiveStyledAnnotation(AnnotationKind.Rectangle) is VectorAnnotation sel)
+                        {
+                            sel.IsFilled = false;
+                            RebuildCompositedDisplayAndRender();
+                            PushUndoSnapshot("修改样式");
+                        }
+                        else
+                        {
+                            _rectFilled = false;
+                            PersistToolStatus();
                         }
                     });
 
@@ -447,6 +517,7 @@ namespace MicroWinUI
                         else
                         {
                             _ellipseColor = c;
+                            PersistToolStatus();
                         }
                     });
 
@@ -458,12 +529,32 @@ namespace MicroWinUI
                         if (GetActiveStyledAnnotation(AnnotationKind.Ellipse) is VectorAnnotation sel)
                         {
                             sel.FillColor = c;
+                            sel.IsFilled = true;
                             RebuildCompositedDisplayAndRender();
                             PushUndoSnapshot("修改样式");
                         }
                         else
                         {
                             _ellipseFillColor = c;
+                            _ellipseFilled = true;
+                            PersistToolStatus();
+                        }
+                    },
+                    includeNoneOption: true,
+                    noneTooltip: "无填充",
+                    isNoneGetter: () => !(GetActiveStyledAnnotation(AnnotationKind.Ellipse)?.IsFilled ?? _ellipseFilled),
+                    onNoneSelected: () =>
+                    {
+                        if (GetActiveStyledAnnotation(AnnotationKind.Ellipse) is VectorAnnotation sel)
+                        {
+                            sel.IsFilled = false;
+                            RebuildCompositedDisplayAndRender();
+                            PushUndoSnapshot("修改样式");
+                        }
+                        else
+                        {
+                            _ellipseFilled = false;
+                            PersistToolStatus();
                         }
                     });
 
@@ -482,6 +573,7 @@ namespace MicroWinUI
                         else
                         {
                             _textColor = c;
+                            PersistToolStatus();
                         }
                     });
 
@@ -493,6 +585,8 @@ namespace MicroWinUI
                         if (GetActiveStyledAnnotation(AnnotationKind.Text) is VectorAnnotation target)
                         {
                             target.TextOutlineColor = c;
+                            target.HasTextOutline = true;
+                            SetTextOutlineControlsEnabled(true);
                             annotationOverlay.SyncEditingOrSelectedVisuals();
                             RebuildCompositedDisplayAndRender();
                             if (!annotationOverlay.IsEditingText) PushUndoSnapshot("修改样式");
@@ -500,6 +594,29 @@ namespace MicroWinUI
                         else
                         {
                             _textOutlineColor = c;
+                            _textHasOutline = true;
+                            SetTextOutlineControlsEnabled(true);
+                            PersistToolStatus();
+                        }
+                    },
+                    includeNoneOption: true,
+                    noneTooltip: "无描边",
+                    isNoneGetter: () => !(GetActiveStyledAnnotation(AnnotationKind.Text)?.HasTextOutline ?? _textHasOutline),
+                    onNoneSelected: () =>
+                    {
+                        if (GetActiveStyledAnnotation(AnnotationKind.Text) is VectorAnnotation target)
+                        {
+                            target.HasTextOutline = false;
+                            SetTextOutlineControlsEnabled(false);
+                            annotationOverlay.SyncEditingOrSelectedVisuals();
+                            RebuildCompositedDisplayAndRender();
+                            if (!annotationOverlay.IsEditingText) PushUndoSnapshot("修改样式");
+                        }
+                        else
+                        {
+                            _textHasOutline = false;
+                            SetTextOutlineControlsEnabled(false);
+                            PersistToolStatus();
                         }
                     });
 
@@ -517,6 +634,7 @@ namespace MicroWinUI
                         else
                         {
                             _arrowColor = c;
+                            PersistToolStatus();
                         }
                     });
 
@@ -599,7 +717,8 @@ namespace MicroWinUI
             names = names.Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.CurrentCultureIgnoreCase).ToList();
             TextFontComboBox.ItemsSource = names;
 
-            int defaultIdx = names.FindIndex(n => n.Equals("Microsoft YaHei UI", StringComparison.OrdinalIgnoreCase));
+            int defaultIdx = names.FindIndex(n => n.Equals(_textFontFamily, StringComparison.OrdinalIgnoreCase));
+            if (defaultIdx < 0) defaultIdx = names.FindIndex(n => n.Equals("Microsoft YaHei UI", StringComparison.OrdinalIgnoreCase));
             if (defaultIdx < 0) defaultIdx = names.FindIndex(n => n.Equals("Segoe UI", StringComparison.OrdinalIgnoreCase));
             if (defaultIdx < 0) defaultIdx = 0;
 
@@ -624,9 +743,9 @@ namespace MicroWinUI
             return new SolidColorBrush(Color.FromArgb(255, 0, 120, 215));
         }
 
-        private void RefreshColorSwatchesHighlight(StackPanel panel, Color cur)
+        private void RefreshColorSwatchesHighlight(StackPanel panel, Color cur, bool isNone = false)
         {
-            ColorSwatchPanelHelper.RefreshHighlight(panel, cur);
+            ColorSwatchPanelHelper.RefreshHighlight(panel, cur, isNone);
         }
 
         private static void SetColorSwatchesPanelEnabled(StackPanel panel, bool enabled)
@@ -638,17 +757,27 @@ namespace MicroWinUI
         {
             if (TextOutlineThicknessSlider.IsEnabled != hasOutline)
                 TextOutlineThicknessSlider.IsEnabled = hasOutline;
-            SetColorSwatchesPanelEnabled(TextOutlineColorSwatchesPanel, hasOutline);
         }
 
-        private void BuildColorSwatches(StackPanel panel, Func<Color> getter, Action<Color> setter)
+        private void BuildColorSwatches(
+            StackPanel panel,
+            Func<Color> getter,
+            Action<Color> setter,
+            bool includeNoneOption = false,
+            string noneTooltip = "无",
+            Func<bool> isNoneGetter = null,
+            Action onNoneSelected = null)
         {
             ColorSwatchPanelHelper.BuildColorSwatches(
                 panel,
                 getter,
                 setter,
                 () => _isUpdatingToolSettingsUi,
-                constrainFlyoutToRootBounds: true);
+                constrainFlyoutToRootBounds: true,
+                includeNoneOption: includeNoneOption,
+                noneTooltip: noneTooltip,
+                isNoneGetter: isNoneGetter,
+                onNoneSelected: onNoneSelected);
         }
 
         private VectorAnnotation GetActiveStyledAnnotation(AnnotationKind kind)
@@ -769,9 +898,7 @@ namespace MicroWinUI
                         SetTextIfChanged(RectThicknessValueText, $"{(int)Math.Round(thickness)} px");
                         SetSliderValueIfChanged(RectCornerSlider, cornerPercent);
                         SetTextIfChanged(RectCornerValueText, $"{cornerPercent}%");
-                        SetCheckBoxIfChanged(RectFilledCheckBox, filled);
-                        SetColorSwatchesPanelEnabled(RectFillColorSwatchesPanel, filled);
-                        RefreshColorSwatchesHighlight(RectFillColorSwatchesPanel, fillColor);
+                        RefreshColorSwatchesHighlight(RectFillColorSwatchesPanel, fillColor, isNone: !filled);
                         break;
                     }
 
@@ -786,9 +913,7 @@ namespace MicroWinUI
                         RefreshColorSwatchesHighlight(EllipseColorSwatchesPanel, color);
                         SetSliderValueIfChanged(EllipseThicknessSlider, thickness);
                         SetTextIfChanged(EllipseThicknessValueText, $"{(int)Math.Round(thickness)} px");
-                        SetCheckBoxIfChanged(EllipseFilledCheckBox, filled);
-                        SetColorSwatchesPanelEnabled(EllipseFillColorSwatchesPanel, filled);
-                        RefreshColorSwatchesHighlight(EllipseFillColorSwatchesPanel, fillColor);
+                        RefreshColorSwatchesHighlight(EllipseFillColorSwatchesPanel, fillColor, isNone: !filled);
                         break;
                     }
 
@@ -810,11 +935,10 @@ namespace MicroWinUI
                         RefreshColorSwatchesHighlight(TextColorSwatchesPanel, color);
                         SetCheckBoxIfChanged(TextBoldCheckBox, bold);
                         SetCheckBoxIfChanged(TextItalicCheckBox, italic);
-                        SetCheckBoxIfChanged(TextOutlineCheckBox, hasOutline);
                         SetTextOutlineControlsEnabled(hasOutline);
                         SetSliderValueIfChanged(TextOutlineThicknessSlider, outlineThickness);
                         SetTextIfChanged(TextOutlineThicknessValueText, $"{outlineThickness:0.#} px");
-                        RefreshColorSwatchesHighlight(TextOutlineColorSwatchesPanel, outlineColor);
+                        RefreshColorSwatchesHighlight(TextOutlineColorSwatchesPanel, outlineColor, isNone: !hasOutline);
                         break;
                     }
 
@@ -866,6 +990,7 @@ namespace MicroWinUI
                 else
                 {
                     _rectThickness = thickness;
+                    PersistToolStatus();
                 }
             }
             else if (ReferenceEquals(sender, RectCornerSlider))
@@ -881,21 +1006,7 @@ namespace MicroWinUI
                 else
                 {
                     _rectCornerRatio = cornerRatio;
-                }
-            }
-            else if (ReferenceEquals(sender, RectFilledCheckBox))
-            {
-                bool filled = RectFilledCheckBox.IsChecked == true;
-                SetColorSwatchesPanelEnabled(RectFillColorSwatchesPanel, filled);
-                if (sel != null)
-                {
-                    sel.IsFilled = filled;
-                    RebuildCompositedDisplayAndRender();
-                    PushUndoSnapshot("修改样式");
-                }
-                else
-                {
-                    _rectFilled = filled;
+                    PersistToolStatus();
                 }
             }
         }
@@ -918,21 +1029,7 @@ namespace MicroWinUI
                 else
                 {
                     _ellipseThickness = thickness;
-                }
-            }
-            else if (ReferenceEquals(sender, EllipseFilledCheckBox))
-            {
-                bool filled = EllipseFilledCheckBox.IsChecked == true;
-                SetColorSwatchesPanelEnabled(EllipseFillColorSwatchesPanel, filled);
-                if (sel != null)
-                {
-                    sel.IsFilled = filled;
-                    RebuildCompositedDisplayAndRender();
-                    PushUndoSnapshot("修改样式");
-                }
-                else
-                {
-                    _ellipseFilled = filled;
+                    PersistToolStatus();
                 }
             }
         }
@@ -949,7 +1046,10 @@ namespace MicroWinUI
                     if (target != null)
                         ApplySingleTextPropertyToActiveTarget(target, t => t.FontFamily = fontName, deferUndo: false);
                     else
+                    {
                         _textFontFamily = fontName;
+                        PersistToolStatus();
+                    }
                 }
             }
             else if (ReferenceEquals(sender, TextFontSizeSlider))
@@ -959,7 +1059,10 @@ namespace MicroWinUI
                 if (target != null)
                     ApplySingleTextPropertyToActiveTarget(target, t => t.FontSize = fontSize, deferUndo: true);
                 else
+                {
                     _textFontSize = fontSize;
+                    PersistToolStatus();
+                }
             }
             else if (ReferenceEquals(sender, TextBoldCheckBox))
             {
@@ -967,7 +1070,10 @@ namespace MicroWinUI
                 if (target != null)
                     ApplySingleTextPropertyToActiveTarget(target, t => t.IsBold = bold, deferUndo: false);
                 else
+                {
                     _textBold = bold;
+                    PersistToolStatus();
+                }
             }
             else if (ReferenceEquals(sender, TextItalicCheckBox))
             {
@@ -975,16 +1081,10 @@ namespace MicroWinUI
                 if (target != null)
                     ApplySingleTextPropertyToActiveTarget(target, t => t.IsItalic = italic, deferUndo: false);
                 else
+                {
                     _textItalic = italic;
-            }
-            else if (ReferenceEquals(sender, TextOutlineCheckBox))
-            {
-                bool hasOutline = TextOutlineCheckBox.IsChecked == true;
-                SetTextOutlineControlsEnabled(hasOutline);
-                if (target != null)
-                    ApplySingleTextPropertyToActiveTarget(target, t => t.HasTextOutline = hasOutline, deferUndo: false);
-                else
-                    _textHasOutline = hasOutline;
+                    PersistToolStatus();
+                }
             }
             else if (ReferenceEquals(sender, TextOutlineThicknessSlider))
             {
@@ -993,7 +1093,10 @@ namespace MicroWinUI
                 if (target != null)
                     ApplySingleTextPropertyToActiveTarget(target, t => t.TextOutlineThickness = outlineThickness, deferUndo: true);
                 else
+                {
                     _textOutlineThickness = outlineThickness;
+                    PersistToolStatus();
+                }
             }
         }
 
@@ -1031,6 +1134,7 @@ namespace MicroWinUI
                     else
                     {
                         _arrowHeadStyle = parsedStyle;
+                        PersistToolStatus();
                     }
                 }
             }
@@ -1048,6 +1152,7 @@ namespace MicroWinUI
                     else
                     {
                         _arrowDirection = parsedDir;
+                        PersistToolStatus();
                     }
                 }
             }
@@ -1063,6 +1168,7 @@ namespace MicroWinUI
                 else
                 {
                     _arrowRounded = rounded;
+                    PersistToolStatus();
                 }
             }
             else if (ReferenceEquals(sender, ArrowThicknessSlider))
@@ -1078,6 +1184,7 @@ namespace MicroWinUI
                 else
                 {
                     _arrowThickness = thickness;
+                    PersistToolStatus();
                 }
             }
         }
@@ -1296,6 +1403,11 @@ namespace MicroWinUI
         private void MainInkToolbar_InkDrawingAttributesChanged(InkToolbar sender, object args)
         {
             SyncWetInkAttributesForHdr();
+            if (_inkToolbarReadyForPersist && !_isApplyingPersistedInkSettings && !_isUpdatingWetAttributes)
+            {
+                InkToolbarSettingsSyncHelper.ReadFromButtons(MainInkToolbar, BallpointPenButton, PencilButton, HighlighterButton, _toolSettings);
+                PersistToolStatus();
+            }
         }
 
         private void StrokeInput_StrokeStarted(InkStrokeInput sender, PointerEventArgs args)

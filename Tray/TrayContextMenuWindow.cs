@@ -1,3 +1,4 @@
+using MicroWinUI.Settings;
 using MicroWinUICore;
 using System;
 using System.Collections.Generic;
@@ -17,6 +18,7 @@ namespace MicroWinUI.Tray
     {
         public event EventHandler ScreenshotRequested;
         public event EventHandler OpenEditorRequested;
+        public event EventHandler SettingsRequested;
         public event EventHandler RestartAsAdminRequested;
         public event EventHandler ExitRequested;
 
@@ -25,6 +27,7 @@ namespace MicroWinUI.Tray
 
         private readonly Grid _anchorGrid;
         private readonly MenuFlyout _menuFlyout;
+        private readonly MenuFlyoutItem _screenshotItem;
         private HashSet<IntPtr> _preMenuVisibleHwnds;
         private Screen _lastTargetScreen;
 
@@ -65,12 +68,12 @@ namespace MicroWinUI.Tray
                 Placement = FlyoutPlacementMode.TopEdgeAlignedLeft
             };
 
-            var screenshotItem = new MenuFlyoutItem
+            _screenshotItem = new MenuFlyoutItem
             {
                 Text = "截图",
                 Icon = new FontIcon { Glyph = "\uE7A8" }
             };
-            screenshotItem.Click += (s, e) => ScreenshotRequested?.Invoke(this, EventArgs.Empty);
+            _screenshotItem.Click += (s, e) => ScreenshotRequested?.Invoke(this, EventArgs.Empty);
 
             var editorItem = new MenuFlyoutItem
             {
@@ -86,9 +89,17 @@ namespace MicroWinUI.Tray
             };
             exitItem.Click += (s, e) => ExitRequested?.Invoke(this, EventArgs.Empty);
 
-            _menuFlyout.Items.Add(screenshotItem);
+            var settingsItem = new MenuFlyoutItem
+            {
+                Text = "设置",
+                Icon = new FontIcon { Glyph = "\uE713" }
+            };
+            settingsItem.Click += (s, e) => SettingsRequested?.Invoke(this, EventArgs.Empty);
+
+            _menuFlyout.Items.Add(_screenshotItem);
             _menuFlyout.Items.Add(editorItem);
             _menuFlyout.Items.Add(new MenuFlyoutSeparator());
+            _menuFlyout.Items.Add(settingsItem);
             if (!isAdministrator)
             {
                 var restartAdminItem = new MenuFlyoutItem
@@ -98,12 +109,14 @@ namespace MicroWinUI.Tray
                 };
                 restartAdminItem.Click += (s, e) => RestartAsAdminRequested?.Invoke(this, EventArgs.Empty);
                 _menuFlyout.Items.Add(restartAdminItem);
-                _menuFlyout.Items.Add(new MenuFlyoutSeparator());
             }
+            _menuFlyout.Items.Add(new MenuFlyoutSeparator());
             _menuFlyout.Items.Add(exitItem);
+            RefreshHotkeyHints();
             _menuFlyout.Opening += (s, e) =>
             {
                 ResetCursorToArrow();
+                RefreshHotkeyHints();
                 _preMenuVisibleHwnds = CaptureCurrentThreadVisibleWindows();
             };
             _menuFlyout.Opened += (s, e) =>
@@ -210,6 +223,19 @@ namespace MicroWinUI.Tray
             base.OnFormClosing(e);
         }
 
+        private void RefreshHotkeyHints()
+        {
+            try
+            {
+                var settings = AppSettingsStore.Instance.GetSettingsSnapshot();
+                _screenshotItem.KeyboardAcceleratorTextOverride = settings?.ScreenshotHotkey?.ToMenuAcceleratorText() ?? string.Empty;
+            }
+            catch
+            {
+                _screenshotItem.KeyboardAcceleratorTextOverride = string.Empty;
+            }
+        }
+
         private static void ResetCursorToArrow()
         {
             try
@@ -282,6 +308,7 @@ namespace MicroWinUI.Tray
                     {
                         _menuFlyout.Hide();
                     }
+                    RefreshHotkeyHints();
                     // 注意：不传 Point 重载，确保 Windows 10 上严格遵守 _menuFlyout.Placement 弹出方向
                     _menuFlyout.ShowAt(_anchorGrid);
                 }

@@ -2,6 +2,7 @@ using Microsoft.Graphics.Canvas;
 using MicroWinUI.Capture;
 using MicroWinUI.Imaging;
 using MicroWinUI.Rendering;
+using MicroWinUI.Settings;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -90,6 +91,7 @@ namespace MicroWinUI.SelfTest
             RunTest("18. UndoRedoHistoryTests", TestUndoRedoHistory);
             RunTest("19. LayerZOrderTests", TestLayerZOrder);
             RunTest("20. CrossScreenScreenshotTests", TestCrossScreenScreenshot);
+            RunTest("21. SettingsAndToolStatusTests", TestSettingsAndToolStatus);
         }
 
         private static void RunTest(string name, Action action)
@@ -4513,6 +4515,157 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             Console.WriteLine($"  20I. 窗口检测吸附与边缘磁吸验证通过（实机检测到 {liveSnap.Windows.Count} 个可见窗口）。");
 
             Console.WriteLine("  20A-20I 共享会话、异形双屏切片、切割导出、实机拓扑、共享交互几何、文字增量无残影、防重叠避让、SDR 80 nits 捕获与窗口检测吸附全部通过。");
+        }
+
+        #endregion
+
+        #region 21. SettingsAndToolStatusTests
+
+        private static void TestSettingsAndToolStatus()
+        {
+            string settingsPath = Path.Combine(_tempDir, "settings_test.json");
+            var store = new AppSettingsStore(settingsPath);
+
+            // 21A. 顶层包含 "settings" 与 "status" 字段且格式缩进可读
+            Assert(File.Exists(settingsPath), "21A 首次初始化应生成 settings.json");
+            string rawJson = File.ReadAllText(settingsPath, Encoding.UTF8);
+            Assert(rawJson.Contains("\"settings\"") && rawJson.Contains("\"status\""), "21A JSON 顶层必须同时包含 settings 与 status 字段");
+            Assert(rawJson.Contains("\n  \"settings\""), "21A JSON 应使用 2 空格缩进可读格式");
+
+            // 21C-默认值. 矩形/椭圆默认无填充，文字默认无描边
+            var defaultModel = new ToolSettingsModel();
+            store.ApplyStatusTo(defaultModel);
+            Assert(!defaultModel.RectFilled, "21C 矩形默认应为无填充");
+            Assert(!defaultModel.EllipseFilled, "21C 椭圆默认应为无填充");
+            Assert(!defaultModel.TextHasOutline, "21C 文字默认应为无描边");
+            Assert(rawJson.Contains("\"fillColor\": null") || rawJson.Contains("\"fillColor\":null"), "21C 无填充应序列化为 fillColor: null");
+            Assert(rawJson.Contains("\"outlineColor\": null") || rawJson.Contains("\"outlineColor\":null"), "21C 无描边应序列化为 outlineColor: null");
+
+            // 21B. 全部 7 种工具参数完整写入与重载往返验证
+            var custom = new ToolSettingsModel
+            {
+                RectColor = Color.FromArgb(255, 10, 20, 30),
+                RectThickness = 9.0f,
+                RectFilled = true,
+                RectFillColor = Color.FromArgb(255, 40, 50, 60),
+                RectCornerRatio = 0.42f,
+
+                EllipseColor = Color.FromArgb(255, 11, 22, 33),
+                EllipseThickness = 7.0f,
+                EllipseFilled = true,
+                EllipseFillColor = Color.FromArgb(255, 44, 55, 66),
+
+                TextFontFamily = "Consolas",
+                TextFontSize = 48.0f,
+                TextColor = Color.FromArgb(255, 12, 34, 56),
+                TextBold = true,
+                TextItalic = true,
+                TextHasOutline = true,
+                TextOutlineColor = Color.FromArgb(255, 255, 255, 0),
+                TextOutlineThickness = 3.5f,
+
+                ArrowColor = Color.FromArgb(255, 99, 88, 77),
+                ArrowThickness = 11.0f,
+                ArrowHeadStyle = ArrowHeadStyle.HollowTriangle,
+                ArrowDirection = ArrowDirection.Double,
+                ArrowRounded = false,
+
+                BallpointColor = Color.FromArgb(255, 1, 2, 3),
+                BallpointSize = 6.5,
+
+                PencilColor = Color.FromArgb(255, 4, 5, 6),
+                PencilSize = 10.0,
+                PencilOpacity = 0.72,
+
+                HighlighterColor = Color.FromArgb(255, 0, 255, 128),
+                HighlighterWidth = 24.0
+            };
+            Assert(store.SaveStatusFrom(custom), "21B 修改工具参数应返回 changed=true 并落盘");
+            Assert(!store.SaveStatusFrom(custom), "21B 相同内容重复保存应跳过写入返回 changed=false");
+
+            var customShotKey = HotkeyBinding.FromKeys(win: false, ctrl: true, alt: false, shift: true, virtualKey: 'S');
+            var customPinKey = HotkeyBinding.FromKeys(win: false, ctrl: true, alt: false, shift: true, virtualKey: 'P');
+            store.UpdateHotkey(HotkeyAction.Screenshot, customShotKey);
+            store.UpdateHotkey(HotkeyAction.Pin, customPinKey);
+
+            var reloaded = new AppSettingsStore(settingsPath);
+            var rm = new ToolSettingsModel();
+            reloaded.ApplyStatusTo(rm);
+
+            Assert(rm.RectColor == custom.RectColor && Math.Abs(rm.RectThickness - 9.0f) < 1e-4 &&
+                   rm.RectFilled && rm.RectFillColor == custom.RectFillColor && Math.Abs(rm.RectCornerRatio - 0.42f) < 1e-4, "21B 矩形往返");
+            Assert(rm.EllipseColor == custom.EllipseColor && Math.Abs(rm.EllipseThickness - 7.0f) < 1e-4 &&
+                   rm.EllipseFilled && rm.EllipseFillColor == custom.EllipseFillColor, "21B 椭圆往返");
+            Assert(rm.TextFontFamily == "Consolas" && Math.Abs(rm.TextFontSize - 48.0f) < 1e-4 &&
+                   rm.TextColor == custom.TextColor && rm.TextBold && rm.TextItalic &&
+                   rm.TextHasOutline && rm.TextOutlineColor == custom.TextOutlineColor && Math.Abs(rm.TextOutlineThickness - 3.5f) < 1e-4, "21B 文字往返");
+            Assert(rm.ArrowColor == custom.ArrowColor && Math.Abs(rm.ArrowThickness - 11.0f) < 1e-4 &&
+                   rm.ArrowHeadStyle == ArrowHeadStyle.HollowTriangle && rm.ArrowDirection == ArrowDirection.Double && !rm.ArrowRounded, "21B 箭头往返");
+            Assert(rm.BallpointColor == custom.BallpointColor && Math.Abs(rm.BallpointSize - 6.5) < 1e-4, "21B 圆珠笔往返");
+            Assert(rm.PencilColor == custom.PencilColor && Math.Abs(rm.PencilSize - 10.0) < 1e-4 && Math.Abs(rm.PencilOpacity - 0.72) < 1e-4, "21B 铅笔往返");
+            Assert(rm.HighlighterColor == custom.HighlighterColor && Math.Abs(rm.HighlighterWidth - 24.0) < 1e-4, "21B 荧光笔往返");
+
+            var rs = reloaded.GetSettingsSnapshot();
+            Assert(rs.ScreenshotHotkey.EqualsBinding(customShotKey), "21B 截图快捷键往返");
+            Assert(rs.PinHotkey.EqualsBinding(customPinKey), "21B 贴图快捷键往返");
+
+            // 21C-切回无色
+            rm.RectFilled = false;
+            rm.EllipseFilled = false;
+            rm.TextHasOutline = false;
+            reloaded.SaveStatusFrom(rm);
+            var rm2 = new ToolSettingsModel();
+            new AppSettingsStore(settingsPath).ApplyStatusTo(rm2);
+            Assert(!rm2.RectFilled && !rm2.EllipseFilled && !rm2.TextHasOutline, "21C 切回无填充/无描边应正确持久化");
+
+            // 21D. 三种重置模式互不干扰
+            bool settingsFired = false, statusFired = false;
+            reloaded.SettingsChanged += (s, e) => settingsFired = true;
+            reloaded.StatusChanged += (s, e) => statusFired = true;
+
+            reloaded.ResetSettingsOnly();
+            Assert(settingsFired && !statusFired, "21D 重置设置项仅应触发 SettingsChanged");
+            Assert(reloaded.GetSettingsSnapshot().ScreenshotHotkey.EqualsBinding(HotkeyBinding.CreateDefaultScreenshot()), "21D 重置设置项应恢复默认截图热键");
+            var checkKeepStatus = new ToolSettingsModel();
+            reloaded.ApplyStatusTo(checkKeepStatus);
+            Assert(checkKeepStatus.TextFontFamily == "Consolas", "21D 重置设置项必须保留 status 字段");
+
+            settingsFired = statusFired = false;
+            reloaded.UpdateHotkey(HotkeyAction.Pin, customPinKey);
+            settingsFired = statusFired = false;
+            reloaded.ResetStatusOnly();
+            Assert(!settingsFired && statusFired, "21D 重置标注设置仅应触发 StatusChanged");
+            Assert(reloaded.GetSettingsSnapshot().PinHotkey.EqualsBinding(customPinKey), "21D 重置标注设置必须保留 settings 字段");
+            var checkResetStatus = new ToolSettingsModel();
+            reloaded.ApplyStatusTo(checkResetStatus);
+            Assert(checkResetStatus.TextFontFamily == "Microsoft YaHei UI" && !checkResetStatus.TextBold, "21D 重置标注设置应恢复默认工具参数");
+
+            settingsFired = statusFired = false;
+            reloaded.ResetAll();
+            Assert(settingsFired && statusFired, "21D 重置全部应同时触发 SettingsChanged 与 StatusChanged");
+            Assert(reloaded.GetSettingsSnapshot().PinHotkey.EqualsBinding(HotkeyBinding.CreateDefaultPin()), "21D 重置全部应恢复全部默认值");
+
+            // 21E. 快捷键合法性与静态冲突判定（应用内 / 系统保留 / 非法组合 / 功能键）
+            var conflictStore = new AppSettingsStore(Path.Combine(_tempDir, "settings_conflict.json"));
+            var dupWithPin = conflictStore.EvaluateStaticConflict(HotkeyAction.Screenshot, HotkeyBinding.CreateDefaultPin());
+            Assert(dupWithPin.Kind == HotkeyConflictKind.InternalApp, $"21E 应用内冲突应为 InternalApp，实际 {dupWithPin.Kind}");
+
+            var sysReserved = HotkeyBinding.FromKeys(win: true, ctrl: false, alt: false, shift: true, virtualKey: 'S');
+            Assert(conflictStore.EvaluateStaticConflict(HotkeyAction.Screenshot, sysReserved).Kind == HotkeyConflictKind.SystemReserved, "21E Win+Shift+S 应判定为 SystemReserved");
+
+            var plainLetter = HotkeyBinding.FromKeys(false, false, false, false, 'K');
+            Assert(!plainLetter.IsValidCombination && conflictStore.EvaluateStaticConflict(HotkeyAction.Screenshot, plainLetter).Kind == HotkeyConflictKind.Invalid, "21E 单字母应判定为 Invalid");
+
+            var fnKey = HotkeyBinding.FromKeys(false, false, false, false, 0x70); // F1
+            Assert(fnKey.IsValidCombination, "21E 单独 F1 功能键应合法");
+
+            // 21F. 损坏 JSON 容错回退
+            string corruptPath = Path.Combine(_tempDir, "settings_corrupt.json");
+            File.WriteAllText(corruptPath, "{ this is not valid json !!!", Encoding.UTF8);
+            var recovered = new AppSettingsStore(corruptPath);
+            Assert(recovered.GetSettingsSnapshot().ScreenshotHotkey.EqualsBinding(HotkeyBinding.CreateDefaultScreenshot()), "21F 损坏 JSON 应回退默认值不崩溃");
+
+            Console.WriteLine("  21A-21F settings.json 结构、7 工具参数记忆、无填充/无描边、三种重置、快捷键冲突检测与损坏容错全部通过。");
         }
 
         #endregion
