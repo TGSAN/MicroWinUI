@@ -54,6 +54,8 @@ namespace MicroWinUI.Rendering
     {
         public Guid Id { get; set; } = Guid.NewGuid();
         public AnnotationKind Kind { get; set; }
+        /// <summary>全局图层顺序（与墨迹笔迹共享递增序号，越大越靠上）</summary>
+        public long ZOrder { get; set; } = 0;
 
         // 矩形 / 椭圆 / 文字包围框（图像像素坐标）
         public double X { get; set; }
@@ -103,6 +105,7 @@ namespace MicroWinUI.Rendering
             {
                 Id = preserveId ? Id : Guid.NewGuid(),
                 Kind = Kind,
+                ZOrder = ZOrder,
                 X = X,
                 Y = Y,
                 Width = Width,

@@ -37,6 +37,7 @@ namespace MicroWinUI.Rendering
         public double InkLogicalWidth { get; }
         public double InkLogicalHeight { get; }
         public IReadOnlyList<InkStroke> Strokes { get; }
+        public IReadOnlyList<long> StrokeZOrders { get; }
         public IReadOnlyList<VectorAnnotation> Annotations { get; }
         public UltraHdrSdrLayerSettings SdrLayerSettings { get; }
         public string ActionName { get; }
@@ -48,15 +49,44 @@ namespace MicroWinUI.Rendering
             IReadOnlyList<InkStroke> strokes,
             IReadOnlyList<VectorAnnotation> annotations,
             UltraHdrSdrLayerSettings sdrLayerSettings,
-            string actionName = null)
+            string actionName = null,
+            IReadOnlyList<long> strokeZOrders = null)
         {
             Pixels = pixels;
             InkLogicalWidth = inkLogicalWidth;
             InkLogicalHeight = inkLogicalHeight;
-            Strokes = CloneStrokes(strokes);
+            CloneStrokesWithZOrders(strokes, strokeZOrders, out var clonedStrokes, out var clonedZOrders);
+            Strokes = clonedStrokes;
+            StrokeZOrders = clonedZOrders;
             Annotations = CloneAnnotations(annotations);
             SdrLayerSettings = CloneSdrLayerSettings(sdrLayerSettings);
             ActionName = actionName ?? string.Empty;
+        }
+
+        private static void CloneStrokesWithZOrders(
+            IReadOnlyList<InkStroke> source,
+            IReadOnlyList<long> sourceZOrders,
+            out List<InkStroke> clonedStrokes,
+            out List<long> clonedZOrders)
+        {
+            clonedStrokes = new List<InkStroke>();
+            clonedZOrders = new List<long>();
+            if (source == null || source.Count == 0)
+                return;
+
+            bool hasMatchingZ = sourceZOrders != null && sourceZOrders.Count == source.Count;
+            for (int i = 0; i < source.Count; i++)
+            {
+                var s = source[i];
+                if (s != null)
+                {
+                    clonedStrokes.Add(s.Clone());
+                    if (hasMatchingZ)
+                    {
+                        clonedZOrders.Add(sourceZOrders[i]);
+                    }
+                }
+            }
         }
 
         public static List<InkStroke> CloneStrokes(IReadOnlyList<InkStroke> source)

@@ -87,6 +87,7 @@ namespace MicroWinUI.SelfTest
             RunTest("16. ShortcutAndUiLogicTests", TestShortcutAndUiLogic);
             RunTest("17. PolishAndRegressionTests", TestPolishAndRegression);
             RunTest("18. UndoRedoHistoryTests", TestUndoRedoHistory);
+            RunTest("19. LayerZOrderTests", TestLayerZOrder);
         }
 
         private static void RunTest(string name, Action action)
@@ -3776,6 +3777,215 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             Assert(!dedup.IsDuplicate(VirtualKey.Z, ctrlDown: true, shiftDown: true), "18C 窗口内 Ctrl+Shift+Z 不应被 Ctrl+Z 误判重复");
 
             Console.WriteLine("  18A-18C 撤销/还原历史栈、结构共享与裁剪无损回退及 Shift 修饰键去重隔离全部通过。");
+        }
+
+        private static void TestLayerZOrder()
+        {
+            // 19A. LayerOrderHelper 合批与交错检测
+            var penBuilder = new InkStrokeBuilder();
+            penBuilder.SetDefaultDrawingAttributes(new InkDrawingAttributes
+            {
+                Color = Color.FromArgb(255, 255, 0, 0),
+                Size = new Size(18, 18),
+                IgnorePressure = true,
+                DrawAsHighlighter = false
+            });
+            var hlYellowBuilder = new InkStrokeBuilder();
+            hlYellowBuilder.SetDefaultDrawingAttributes(new InkDrawingAttributes
+            {
+                Color = Color.FromArgb(255, 255, 255, 0),
+                Size = new Size(20, 20),
+                PenTip = PenTipShape.Rectangle,
+                IgnorePressure = true,
+                DrawAsHighlighter = true
+            });
+
+            var sRed = penBuilder.CreateStroke(new[] { new Point(30, 50), new Point(210, 50) });
+            var sHl1 = hlYellowBuilder.CreateStroke(new[] { new Point(30, 100), new Point(210, 100) });
+            var sHl2 = hlYellowBuilder.CreateStroke(new[] { new Point(30, 110), new Point(210, 110) });
+
+            var r1 = new VectorAnnotation { Kind = AnnotationKind.Rectangle, ZOrder = 1, X = 20, Y = 20, Width = 200, Height = 120, IsFilled = true, StrokeColor = Color.FromArgb(255, 0, 0, 255), FillColor = Color.FromArgb(255, 0, 0, 255), StrokeThickness = 2 };
+            var e3 = new VectorAnnotation { Kind = AnnotationKind.Ellipse, ZOrder = 3, X = 90, Y = 30, Width = 90, Height = 100, IsFilled = true, StrokeColor = Color.FromArgb(255, 0, 255, 0), FillColor = Color.FromArgb(255, 0, 255, 0), StrokeThickness = 2 };
+
+            // 兼容模式（无 strokeZOrders）：先全部笔迹，后全部矢量，且视为所有矢量在笔迹之上
+            Assert(LayerOrderHelper.IsAllVectorsAboveAllStrokes(new[] { sRed, sHl1 }, null, new[] { r1, e3 }), "19A 兼容模式应返回 true");
+            var compatBatches = LayerOrderHelper.BuildBatches(new[] { sRed, sHl1 }, null, new[] { r1, e3 });
+            Assert(compatBatches.Count == 3 &&
+                   compatBatches[0].Kind == CompositeBatchKind.NormalStrokes &&
+                   compatBatches[1].Kind == CompositeBatchKind.HighlighterStrokes &&
+                   compatBatches[2].Kind == CompositeBatchKind.VectorAnnotations,
+                   "19A 兼容模式批次数或顺序错误");
+
+            // 4 批次交错：矩形(1) -> 红笔(2) -> 椭圆(3) -> 黄荧光笔(4)
+            var strokes4 = new[] { sRed, sHl1 };
+            var zOrders4 = new long[] { 2, 4 };
+            var anns4 = new[] { r1, e3 };
+            Assert(!LayerOrderHelper.IsAllVectorsAboveAllStrokes(strokes4, zOrders4, anns4), "19A 交错顺序应返回 false");
+            var interBatches = LayerOrderHelper.BuildBatches(strokes4, zOrders4, anns4);
+            Assert(interBatches.Count == 4 &&
+                   interBatches[0].Kind == CompositeBatchKind.VectorAnnotations &&
+                   interBatches[1].Kind == CompositeBatchKind.NormalStrokes &&
+                   interBatches[2].Kind == CompositeBatchKind.VectorAnnotations &&
+                   interBatches[3].Kind == CompositeBatchKind.HighlighterStrokes,
+                   $"19A 交错顺序应拆分为 4 批，实际 {interBatches.Count}");
+
+            // 同色荧光笔中间夹矩形必须拆分为 3 批
+            var rMid = r1.Clone();
+            rMid.ZOrder = 2;
+            var sandwichBatches = LayerOrderHelper.BuildBatches(new[] { sHl1, sHl2 }, new long[] { 1, 3 }, new[] { rMid });
+            Assert(sandwichBatches.Count == 3 &&
+                   sandwichBatches[0].Kind == CompositeBatchKind.HighlighterStrokes &&
+                   sandwichBatches[1].Kind == CompositeBatchKind.VectorAnnotations &&
+                   sandwichBatches[2].Kind == CompositeBatchKind.HighlighterStrokes,
+                   "19A 同色荧光笔夹矩形应拆分为 3 批");
+
+            // 连续同类型合并
+            var sHl1b = hlYellowBuilder.CreateStroke(new[] { new Point(30, 120), new Point(210, 120) });
+            var mergedBatches = LayerOrderHelper.BuildBatches(new[] { sHl1, sHl1b }, new long[] { 5, 6 }, new[] { r1, e3 });
+            Assert(mergedBatches.Count == 2 &&
+                   mergedBatches[0].Kind == CompositeBatchKind.VectorAnnotations &&
+                   mergedBatches[0].Annotations.Count == 2 &&
+                   mergedBatches[1].Kind == CompositeBatchKind.HighlighterStrokes &&
+                   mergedBatches[1].Strokes.Count == 2,
+                   "19A 连续同类型应合并为 2 批");
+
+            // 19B. HDR / GPU 缓存 / SDR 层像素级定量校验
+            const int W = 240, H = 160;
+            float[] hdrPx = new float[W * H * 4];
+            float[] sdrPx = new float[W * H * 4];
+            for (int i = 0; i < W * H * 4; i += 4)
+            {
+                hdrPx[i] = 2.5f; hdrPx[i + 1] = 2.5f; hdrPx[i + 2] = 2.5f; hdrPx[i + 3] = 1.0f;
+                sdrPx[i] = 0.8f; sdrPx[i + 1] = 0.8f; sdrPx[i + 2] = 0.8f; sdrPx[i + 3] = 1.0f;
+            }
+            var hdrDisplay = new DisplayColorState
+            {
+                ColorKind = Windows.Graphics.Display.AdvancedColorKind.HighDynamicRange,
+                SdrWhiteLevelInNits = 200.0f,
+                MaxLuminanceInNits = 1000.0f
+            };
+            using (var doc = new LoadedImageDocument(
+                ImageFileFormat.Jxr, W, H, hdrPx,
+                new ImageColorInfo { Kind = ColorEncodingKind.ScRgbLinear, LuminanceReference = LuminanceReference.HdrAbsolute80Nits, IsHdr = true },
+                _device))
+            using (var renderer = new Win2DImageRenderer(_device))
+            {
+                doc.SetOriginalSdrBase(sdrPx);
+                doc.SdrLayerSettings.UseOriginalSdrBase = true;
+
+                float[] cpuHdr = ImageEditorPipeline.CompositeInkToLinearRgba(doc, strokes4, W, H, hdrDisplay, _device, anns4, zOrders4);
+
+                Action<float[], int, int, float, float, float, double, string> checkPx = (buf, x, y, er, eg, eb, tol, label) =>
+                {
+                    int idx = (y * W + x) * 4;
+                    AssertNear(buf[idx], er, tol, $"{label}.R");
+                    AssertNear(buf[idx + 1], eg, tol, $"{label}.G");
+                    AssertNear(buf[idx + 2], eb, tol, $"{label}.B");
+                };
+
+                // 矩形(Z=1) -> 红笔(Z=2) -> 椭圆(Z=3) -> 黄荧光笔(Z=4)
+                checkPx(cpuHdr, 55, 50, 2.5f, 0.0f, 0.0f, 0.05, "19B CPU 矩形+红笔(红压蓝)");
+                checkPx(cpuHdr, 135, 50, 0.0f, 2.5f, 0.0f, 0.05, "19B CPU 矩形+红笔+椭圆(绿压红)");
+                checkPx(cpuHdr, 55, 100, 0.0f, 0.0f, 0.0f, 0.05, "19B CPU 蓝矩形+黄荧光笔(正片叠底变黑)");
+                checkPx(cpuHdr, 135, 100, 0.0f, 2.5f, 0.0f, 0.05, "19B CPU 绿椭圆+黄荧光笔(保留绿高光)");
+                checkPx(cpuHdr, 55, 125, 0.0f, 0.0f, 2.5f, 0.05, "19B CPU 纯蓝矩形");
+
+                // GPU 无缓存 vs CPU HDR
+                using (var gpuNoCache = Win2DImageRenderer.CompositeDryInkOnGpu(_device, doc.WorkingGpuBitmap, strokes4, W, H, 2.5f, anns4, null, zOrders4))
+                {
+                    float[] gpuPx = ColorMath.UnpackFp16PremulToLinearStraight(gpuNoCache.GetPixelBytes(), W, H);
+                    double maxCpuGpu = 0;
+                    for (int i = 0; i < cpuHdr.Length; i++)
+                    {
+                        double d = Math.Abs(cpuHdr[i] - gpuPx[i]);
+                        if (d > maxCpuGpu) maxCpuGpu = d;
+                    }
+                    Console.WriteLine($"  19B. 交错图层 CPU vs GPU 无缓存最大误差: {maxCpuGpu:F5}");
+                    Assert(maxCpuGpu < 0.02, $"19B CPU vs GPU 误差过大: {maxCpuGpu:F5}");
+
+                    // GPU 缓存（交错态） vs GPU 无缓存
+                    var cachedInter = renderer.CompositeDryInkOnGpuCached(doc.WorkingGpuBitmap, strokes4, W, H, 2.5f, anns4, null, strokesVersion: 1, strokeZOrders: zOrders4);
+                    float[] cachedInterPx = ColorMath.UnpackFp16PremulToLinearStraight(cachedInter.GetPixelBytes(), W, H);
+                    double maxCacheDiff = 0;
+                    for (int i = 0; i < gpuPx.Length; i++)
+                    {
+                        double d = Math.Abs(gpuPx[i] - cachedInterPx[i]);
+                        if (d > maxCacheDiff) maxCacheDiff = d;
+                    }
+                    Assert(maxCacheDiff < 0.001, $"19B GPU 缓存(交错) vs 无缓存误差过大: {maxCacheDiff:F5}");
+                }
+
+                // 从交错态切回非交错态（全部矢量 > 全部笔迹），验证零残留缓存
+                var rTop = r1.Clone(); rTop.ZOrder = 10;
+                var eTop = e3.Clone(); eTop.ZOrder = 11;
+                var topAnns = new[] { rTop, eTop };
+                var cachedTop = renderer.CompositeDryInkOnGpuCached(doc.WorkingGpuBitmap, strokes4, W, H, 2.5f, topAnns, null, strokesVersion: 2, strokeZOrders: zOrders4);
+                using (var gpuTop = Win2DImageRenderer.CompositeDryInkOnGpu(_device, doc.WorkingGpuBitmap, strokes4, W, H, 2.5f, topAnns, null, zOrders4))
+                {
+                    float[] cachedTopPx = ColorMath.UnpackFp16PremulToLinearStraight(cachedTop.GetPixelBytes(), W, H);
+                    float[] gpuTopPx = ColorMath.UnpackFp16PremulToLinearStraight(gpuTop.GetPixelBytes(), W, H);
+                    double maxSwitchDiff = 0;
+                    for (int i = 0; i < gpuTopPx.Length; i++)
+                    {
+                        double d = Math.Abs(gpuTopPx[i] - cachedTopPx[i]);
+                        if (d > maxSwitchDiff) maxSwitchDiff = d;
+                    }
+                    Console.WriteLine($"  19B. 交错切回非交错 GPU 缓存 vs 无缓存最大误差: {maxSwitchDiff:F5}");
+                    Assert(maxSwitchDiff < 0.001, $"19B 切回非交错缓存误差过大: {maxSwitchDiff:F5}");
+                    checkPx(cachedTopPx, 55, 50, 0.0f, 0.0f, 2.5f, 0.05, "19B 非交错态蓝矩形应盖住红笔");
+                }
+
+                // Ultra HDR SDR 层保持 SDR 原色与相同 ZOrder
+                float[] sdrComp = ImageEditorPipeline.CompositeUltraHdrSdrLayerRgba(doc, strokes4, W, H, _device, anns4, hdrDisplay, zOrders4);
+                checkPx(sdrComp, 55, 50, 1.0f, 0.0f, 0.0f, 0.03, "19B SDR 矩形+红笔");
+                checkPx(sdrComp, 135, 50, 0.0f, 1.0f, 0.0f, 0.03, "19B SDR 矩形+红笔+椭圆");
+                checkPx(sdrComp, 55, 100, 0.0f, 0.0f, 0.0f, 0.03, "19B SDR 蓝矩形+黄荧光笔");
+                checkPx(sdrComp, 135, 100, 0.0f, 1.0f, 0.0f, 0.03, "19B SDR 绿椭圆+黄荧光笔");
+                checkPx(sdrComp, 55, 125, 0.0f, 0.0f, 1.0f, 0.03, "19B SDR 纯蓝矩形");
+            }
+
+            // 19C. 橡皮擦按索引同步 ZOrder 与撤销还原快照保留 ZOrder 验证
+            var container = new InkStrokeContainer();
+            var zList = new List<long>();
+            var stA = penBuilder.CreateStroke(new[] { new Point(10, 20), new Point(90, 20) });
+            var stB = penBuilder.CreateStroke(new[] { new Point(10, 60), new Point(90, 60) });
+            var stC = penBuilder.CreateStroke(new[] { new Point(10, 100), new Point(90, 100) });
+            container.AddStrokes(new[] { stA, stB, stC });
+            zList.AddRange(new long[] { 10, 20, 30 });
+
+            // 模拟橡皮擦划过中间笔迹 stB
+            container.SelectWithLine(new Point(50, 50), new Point(50, 70));
+            var curStrokes = container.GetStrokes();
+            var delIdx = new List<int>();
+            for (int i = 0; i < curStrokes.Count; i++)
+            {
+                if (curStrokes[i].Selected) delIdx.Add(i);
+            }
+            Assert(delIdx.Count == 1 && delIdx[0] == 1, $"19C 应精确命中中间笔迹 index=1，实际命中数={delIdx.Count}");
+            container.DeleteSelected();
+            for (int i = delIdx.Count - 1; i >= 0; i--) zList.RemoveAt(delIdx[i]);
+            Assert(container.GetStrokes().Count == 2 && zList.Count == 2 && zList[0] == 10 && zList[1] == 30,
+                "19C 删除中间笔迹后剩余 ZOrder 应精确为 [10, 30]");
+
+            // 快照深拷贝与撤销还原保留 StrokeZOrders 与 VectorAnnotation.ZOrder
+            var pixels = new ImagePixelSnapshot(W, H, hdrPx, sdrPx);
+            var history = new UndoHistoryManager<EditorStateSnapshot>(10);
+            var snap0 = new EditorStateSnapshot(pixels, W, H, container.GetStrokes(), new[] { r1, e3 }, null, "步骤0", zList);
+            history.Reset(snap0);
+            zList[0] = 999; // 修改外部列表不应污染已存快照
+            var zList2 = new List<long> { 10, 30, 50 };
+            var snap1 = new EditorStateSnapshot(pixels, W, H, new[] { stA, stC, sHl1 }, new[] { r1, e3 }, null, "步骤1", zList2);
+            history.Push(snap1);
+
+            Assert(history.TryUndo(out var restored0), "19C 应可撤销");
+            Assert(restored0.StrokeZOrders.Count == 2 && restored0.StrokeZOrders[0] == 10 && restored0.StrokeZOrders[1] == 30,
+                "19C 撤销后 StrokeZOrders 应隔离并恢复为 [10, 30]");
+            Assert(restored0.Annotations.Count == 2 && restored0.Annotations[0].ZOrder == 1 && restored0.Annotations[1].ZOrder == 3,
+                "19C 撤销后矢量标注 ZOrder 应恢复为 [1, 3]");
+            Assert(history.TryRedo(out var restored1) && restored1.StrokeZOrders.Count == 3 && restored1.StrokeZOrders[2] == 50,
+                "19C 还原后 StrokeZOrders 应恢复为 [10, 30, 50]");
+
+            Console.WriteLine("  19A-19C 全局图层顺序合批、交错 HDR/SDR GPU-CPU 一致性、橡皮擦同步与撤销快照验证全部通过。");
         }
 
         #endregion

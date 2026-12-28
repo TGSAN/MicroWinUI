@@ -282,3 +282,11 @@
    - 抽取通用 `SetColorSwatchesPanelEnabled` 复用文字描边与图形填充色板启用控制。
 3. **扩充 `15. VectorAnnotationsTests`（[Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs)）**：新增双色填充圆角矩形与双色填充椭圆像素渲染及 `Clone()` 保留 `FillColor` 断言。
 4. **修复参数面板缺少圆角（[MainPage.xaml](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml)）**：为 `VectorToolFlyoutPresenterStyle` 添加 `BasedOn="{StaticResource DefaultFlyoutPresenterStyle}"` 与 `CornerRadius="{ThemeResource OverlayCornerRadius}"`，恢复 SunValley 默认圆角、边框与阴影。
+
+## 二十五次增强记录（墨迹与矢量标注统一图层顺序 Z-Order）
+1. **新增统一图层合批规划器（[LayerOrderHelper.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/LayerOrderHelper.cs)）**：按全局递增 `ZOrder` 对非空笔迹与可见矢量标注稳定排序并合并相邻同类型批次（相邻同色荧光笔合批、夹杂矢量或其他笔迹时自动拆批），提供 `IsAllVectorsAboveAllStrokes` 判断是否可走静态底图缓存 + 顶层矢量局部脏区增量合成；兼容无 `strokeZOrders` 的旧调用行为。
+2. **扩展模型与撤销快照（[VectorAnnotations.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/VectorAnnotations.cs)、[UndoHistoryManager.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/UndoHistoryManager.cs)）**：`VectorAnnotation` 新增 `ZOrder`（`Clone` 同步保留），`EditorStateSnapshot` 新增 `StrokeZOrders` 并与 `Strokes` 深拷贝隔离同步。
+3. **打通全链路按 ZOrder 交错合成（[ImageEditorPipeline.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/ImageEditorPipeline.cs)、[Win2DImageRenderer.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/Win2DImageRenderer.cs)、[MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs)）**：
+   - CPU 32-bit 浮点 HDR/SDR 保存与取色管线及 GPU 干墨水合成管线统一改用 `LayerOrderHelper.BuildBatches` 逐批渲染；`CompositeDryInkOnGpuCached` 在存在交错图层时复用显存缓冲按序合成并清空旧增量缓存标记，非交错态完整保留原有 `< 65%` 局部脏区极速缓存。
+   - `MainPage` 维护全局 `_dryStrokeZOrders` 与 `_nextLayerZOrder`，覆盖新建笔迹/矢量标注、橡皮擦按 `Selected` 索引同步删除、清空/打开新文档重置以及撤销/还原恢复。
+4. **新增 `19. LayerZOrderTests` 自测（[Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs)）**：验证合批与交错拆分、HDR/SDR 交错渲染像素精度、GPU 缓存交错切换零残留、橡皮擦索引同步及撤销快照保留 `ZOrder`。
