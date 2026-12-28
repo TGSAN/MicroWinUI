@@ -1,4 +1,5 @@
 using Microsoft.Graphics.Canvas;
+using MicroWinUI.Capture;
 using MicroWinUI.Imaging;
 using MicroWinUI.Rendering;
 using System;
@@ -4363,7 +4364,68 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             }
             Console.WriteLine("  20G. 7 种边界场景工具栏与分辨率/HDR-SDR 栏全部零重叠，且上方避让严格垂直堆叠。");
 
-            Console.WriteLine("  20A-20G 共享会话、异形双屏切片、切割导出、实机拓扑、共享交互几何、文字增量无残影与防重叠避让全部通过。");
+            // 20H. SDR 屏幕 WGC BGRA8 -> 线性 FP16 (80 nits 白点，零过曝且兼容驱动 Alpha=0 保留字节)
+            foreach (byte testAlpha in new byte[] { 255, 0 })
+            {
+                const int sw = 4, sh = 1;
+                // (0,0)=纯白, (1,0)=50%灰(128), (2,0)=纯红, (3,0)=纯黑
+                byte[] srcBgra =
+                {
+                    255, 255, 255, testAlpha,
+                    128, 128, 128, testAlpha,
+                    0,   0,   255, testAlpha,
+                    0,   0,   0,   testAlpha
+                };
+                using (var bgraBmp = CanvasBitmap.CreateFromBytes(
+                    _device, srcBgra, sw, sh, DirectXPixelFormat.B8G8R8A8UIntNormalized, 96.0f, CanvasAlphaMode.Premultiplied))
+                using (var linFp16 = WgcFullScreenCapturer.ConvertSdrBgraBitmapToLinearFp16(_device, bgraBmp))
+                {
+                    float[] lin = ColorMath.UnpackFp16PremulToLinearStraight(linFp16.GetPixelBytes(), sw, sh);
+                    AssertNear(lin[0], 1.0, 0.005, $"20H(A={testAlpha}) SDR 纯白线性 R 应为 1.0");
+                    AssertNear(lin[1], 1.0, 0.005, $"20H(A={testAlpha}) SDR 纯白线性 G 应为 1.0");
+                    AssertNear(lin[2], 1.0, 0.005, $"20H(A={testAlpha}) SDR 纯白线性 B 应为 1.0");
+                    AssertNear(lin[3], 1.0, 0.005, $"20H(A={testAlpha}) SDR 转换后 Alpha 应强制为 1.0");
+
+                    var sdrDisp = DisplayColorState.CreateSimulatedSdr();
+                    var absHdrInfo = new ImageColorInfo
+                    {
+                        Kind = ColorEncodingKind.ScRgbLinear,
+                        LuminanceReference = LuminanceReference.HdrAbsolute80Nits,
+                        IsHdr = true
+                    };
+                    var whiteSample = ColorSampler.SamplePixel(lin, sw, sh, 0, 0, absHdrInfo, sdrDisp);
+                    AssertNear(whiteSample.LuminanceNits, 80.0, 0.5, $"20H(A={testAlpha}) SDR 白点亮度应严格为 80.0 nits");
+                    Assert(whiteSample.R8 == 255 && whiteSample.G8 == 255 && whiteSample.B8 == 255,
+                        $"20H(A={testAlpha}) SDR 纯白 8-bit 采样应为 (255,255,255)，实际 ({whiteSample.R8},{whiteSample.G8},{whiteSample.B8})");
+
+                    using (var outBgra = new CanvasRenderTarget(_device, sw, sh, 96.0f, DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied))
+                    {
+                        using (var ds = outBgra.CreateDrawingSession())
+                        {
+                            ds.Clear(Colors.Transparent);
+                            var sdrSliceInfo = new ImageColorInfo
+                            {
+                                Kind = ColorEncodingKind.ScRgbLinear,
+                                LuminanceReference = LuminanceReference.SdrRelative,
+                                IsHdr = false
+                            };
+                            Win2DImageRenderer.RenderToSession(
+                                ds, linFp16, sdrSliceInfo, sdrDisp,
+                                DirectXPixelFormat.B8G8R8A8UIntNormalized, new Rect(0, 0, sw, sh));
+                        }
+                        byte[] rendered = outBgra.GetPixelBytes();
+                        AssertNear(rendered[2], 255, 1, $"20H(A={testAlpha}) 渲染后纯白 R");
+                        AssertNear(rendered[4 + 2], 128, 2, $"20H(A={testAlpha}) 渲染后 50% 灰 R");
+                        AssertNear(rendered[8 + 2], 255, 1, $"20H(A={testAlpha}) 渲染后纯红 R");
+                        AssertNear(rendered[8 + 1], 0, 1, $"20H(A={testAlpha}) 渲染后纯红 G");
+                        AssertNear(rendered[8 + 0], 0, 1, $"20H(A={testAlpha}) 渲染后纯红 B");
+                        AssertNear(rendered[12 + 2], 0, 1, $"20H(A={testAlpha}) 渲染后纯黑 R");
+                    }
+                }
+            }
+            Console.WriteLine("  20H. SDR 屏 BGRA8 -> 线性 FP16 (80 nits 白点/零过曝/Alpha=0 兼容) 验证通过。");
+
+            Console.WriteLine("  20A-20H 共享会话、异形双屏切片、切割导出、实机拓扑、共享交互几何、文字增量无残影、防重叠避让与 SDR 80 nits 捕获全部通过。");
         }
 
         #endregion

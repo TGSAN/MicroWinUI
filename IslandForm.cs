@@ -29,6 +29,9 @@ namespace MicroWinUICore
         WindowsXamlHost xamlHost = new WindowsXamlHost();
 
         SystemBackdrop _backdrop = SystemBackdrop.None;
+        private bool _isSystemBackdropActive = false;
+        private bool _appliedFallbackPageBackground = false;
+
         public SystemBackdrop Backdrop
         {
             get
@@ -94,6 +97,11 @@ namespace MicroWinUICore
                 else
                 {
                     _coreWindowWHND = IntPtr.Zero;
+                }
+
+                if (value != null && IsHandleCreated && Backdrop != SystemBackdrop.None && !_isSystemBackdropActive)
+                {
+                    ApplyFallbackPageBackground();
                 }
             }
         }
@@ -251,17 +259,38 @@ namespace MicroWinUICore
                 attribute = Win32API.DWMWINDOWATTRIBUTE.DWMWA_USE_IMMERSIVE_DARK_MODE;
             }
             SetWindowAttribute(Handle, attribute, isDarkMode ? 1 : 0, sizeof(int));
+
+            if (Backdrop != SystemBackdrop.None && !_isSystemBackdropActive)
+            {
+                ApplyFallbackPageBackground();
+            }
         }
 
         private void UpdateBackdrop()
         {
+            if (!IsHandleCreated || IsDisposed)
+                return;
+
+            if (Backdrop == SystemBackdrop.None)
+            {
+                SetWindowAttribute(Handle, Win32API.DWMWINDOWATTRIBUTE.DWMWA_MICA, 0, sizeof(int));
+                SetWindowAttribute(Handle, Win32API.DWMWINDOWATTRIBUTE.DWMWA_SYSTEMBACKDROP_TYPE, (uint)Win32API.DWM_SYSTEMBACKDROP_TYPE.DWMSBT_NONE, sizeof(uint));
+                _isSystemBackdropActive = false;
+                ClearFallbackPageBackgroundIfNeeded();
+                return;
+            }
+
+            int hrMica = -1;
+            int hrBackdrop = -1;
             if (Backdrop == SystemBackdrop.Mica)
             {
-                // Enable Mica
-                SetWindowAttribute(Handle, Win32API.DWMWINDOWATTRIBUTE.DWMWA_MICA, 1, sizeof(int));
-                // Set the backdrop type to Main Window
+                // Enable Mica (Windows 11)
+                if (IsWindows10OrGreater(22000))
+                {
+                    hrMica = SetWindowAttribute(Handle, Win32API.DWMWINDOWATTRIBUTE.DWMWA_MICA, 1, sizeof(int));
+                }
                 var type = Win32API.DWM_SYSTEMBACKDROP_TYPE.DWMSBT_MAINWINDOW;
-                SetWindowAttribute(Handle, Win32API.DWMWINDOWATTRIBUTE.DWMWA_SYSTEMBACKDROP_TYPE, (uint)type, sizeof(uint));
+                hrBackdrop = SetWindowAttribute(Handle, Win32API.DWMWINDOWATTRIBUTE.DWMWA_SYSTEMBACKDROP_TYPE, (uint)type, sizeof(uint));
             }
             else
             {
@@ -270,19 +299,70 @@ namespace MicroWinUICore
                 if (Backdrop == SystemBackdrop.Acrylic)
                 {
                     var type = Win32API.DWM_SYSTEMBACKDROP_TYPE.DWMSBT_TRANSIENTWINDOW;
-                    SetWindowAttribute(Handle, Win32API.DWMWINDOWATTRIBUTE.DWMWA_SYSTEMBACKDROP_TYPE, (uint)type, sizeof(uint));
+                    hrBackdrop = SetWindowAttribute(Handle, Win32API.DWMWINDOWATTRIBUTE.DWMWA_SYSTEMBACKDROP_TYPE, (uint)type, sizeof(uint));
                 }
                 else if (Backdrop == SystemBackdrop.Tabbed)
                 {
                     var type = Win32API.DWM_SYSTEMBACKDROP_TYPE.DWMSBT_TABBEDWINDOW;
-                    SetWindowAttribute(Handle, Win32API.DWMWINDOWATTRIBUTE.DWMWA_SYSTEMBACKDROP_TYPE, (uint)type, sizeof(uint));
-                }
-                else
-                {
-                    var type = Win32API.DWM_SYSTEMBACKDROP_TYPE.DWMSBT_NONE;
-                    SetWindowAttribute(Handle, Win32API.DWMWINDOWATTRIBUTE.DWMWA_SYSTEMBACKDROP_TYPE, (uint)type, sizeof(uint));
+                    hrBackdrop = SetWindowAttribute(Handle, Win32API.DWMWINDOWATTRIBUTE.DWMWA_SYSTEMBACKDROP_TYPE, (uint)type, sizeof(uint));
                 }
             }
+
+            _isSystemBackdropActive = (hrBackdrop == 0) || (Backdrop == SystemBackdrop.Mica && IsWindows10OrGreater(22000) && hrMica == 0);
+            if (_isSystemBackdropActive)
+            {
+                ClearFallbackPageBackgroundIfNeeded();
+            }
+            else
+            {
+                // Windows 10 等不支持 DWMWA_SYSTEMBACKDROP_TYPE 的系统回退为主题实色背景，避免黑底或异常透底
+                ApplyFallbackPageBackground();
+            }
+        }
+
+        private void ApplyFallbackPageBackground()
+        {
+            if (IsDisposed) return;
+
+            bool isDark = IsAppDarkMode();
+            Windows.UI.Color fallbackColor = isDark
+                ? Windows.UI.Color.FromArgb(255, 32, 32, 32)
+                : Windows.UI.Color.FromArgb(255, 243, 243, 243);
+
+            try
+            {
+                if (xamlHost.Child is Windows.UI.Xaml.Controls.Page page)
+                {
+                    page.Background = new SolidColorBrush(fallbackColor);
+                    _appliedFallbackPageBackground = true;
+                }
+            }
+            catch { }
+
+            try
+            {
+                BackColor = Color.FromArgb(fallbackColor.R, fallbackColor.G, fallbackColor.B);
+            }
+            catch { }
+        }
+
+        private void ClearFallbackPageBackgroundIfNeeded()
+        {
+            if (!_appliedFallbackPageBackground) return;
+            _appliedFallbackPageBackground = false;
+            try
+            {
+                if (xamlHost.Child is Windows.UI.Xaml.Controls.Page page)
+                {
+                    page.Background = null;
+                }
+            }
+            catch { }
+            try
+            {
+                BackColor = Color.Transparent;
+            }
+            catch { }
         }
 
         private static int ExtendFrameIntoClientArea(IntPtr hWnd)
@@ -420,6 +500,11 @@ namespace MicroWinUICore
 
         protected override void OnPaintBackground(PaintEventArgs e)
         {
+            if (Backdrop != SystemBackdrop.None && !_isSystemBackdropActive)
+            {
+                base.OnPaintBackground(e);
+                return;
+            }
             // Transparent
         }
 

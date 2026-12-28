@@ -1,15 +1,32 @@
 ﻿using MicroWinUI;
 using MicroWinUI.Tray;
 using System;
+using System.IO;
+using System.Text;
+using System.Threading.Tasks;
 using System.Windows.Forms;
 
 namespace MicroWinUICore
 {
     public static class Program
     {
+        private static readonly object CrashLogLock = new object();
+
         [STAThread]
         static void Main(string[] args)
         {
+            Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+            Application.ThreadException += (s, e) => LogAndShowFatalException("WinForms.ThreadException", e.Exception);
+            AppDomain.CurrentDomain.UnhandledException += (s, e) =>
+            {
+                LogAndShowFatalException("AppDomain.UnhandledException", e.ExceptionObject as Exception ?? new Exception(e.ExceptionObject?.ToString() ?? "未知致命异常"));
+            };
+            TaskScheduler.UnobservedTaskException += (s, e) =>
+            {
+                LogExceptionOnly("TaskScheduler.UnobservedTaskException", e.Exception);
+                e.SetObserved();
+            };
+
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
 
@@ -37,6 +54,44 @@ namespace MicroWinUICore
             }
 
             app.Close();
+        }
+
+        public static string LogExceptionOnly(string source, Exception ex)
+        {
+            try
+            {
+                string dir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "MicroWinUI");
+                Directory.CreateDirectory(dir);
+                string logPath = Path.Combine(dir, "crash.log");
+                var sb = new StringBuilder();
+                sb.AppendLine($"[{DateTime.Now:yyyy-MM-dd HH:mm:ss.fff}] [{source}] OS={Environment.OSVersion.VersionString}");
+                sb.AppendLine(ex != null ? ex.ToString() : "(null exception)");
+                sb.AppendLine(new string('-', 60));
+                lock (CrashLogLock)
+                {
+                    File.AppendAllText(logPath, sb.ToString(), Encoding.UTF8);
+                }
+                return logPath;
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        public static void LogAndShowFatalException(string source, Exception ex)
+        {
+            string logPath = LogExceptionOnly(source, ex);
+            try
+            {
+                string msg = $"程序遇到未处理异常 ({source})：\n\n{ex?.Message}\n\n{ex?.GetType().FullName}";
+                if (!string.IsNullOrEmpty(logPath))
+                {
+                    msg += $"\n\n详细堆栈已写入：\n{logPath}";
+                }
+                MessageBox.Show(msg, "MicroWinUI 错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
+            catch { }
         }
     }
 }

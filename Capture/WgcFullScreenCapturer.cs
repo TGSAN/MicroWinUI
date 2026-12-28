@@ -1,6 +1,8 @@
 using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.Effects;
 using MicroWinUI.Imaging;
 using System;
+using System.Numerics;
 using System.Runtime.InteropServices;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Threading;
@@ -112,6 +114,80 @@ namespace MicroWinUI.Capture
     public static class WgcFullScreenCapturer
     {
         private static readonly Guid GraphicsCaptureItemGuid = new Guid("79C3F95B-31F7-4EC2-A464-632EF5D30760");
+        private static readonly float[] SrgbToLinearLut = BuildSrgbToLinearLut(1024);
+
+        private static float[] BuildSrgbToLinearLut(int count)
+        {
+            var lut = new float[count];
+            double inv = 1.0 / (count - 1);
+            for (int i = 0; i < count; i++)
+            {
+                lut[i] = (float)ColorMath.SrgbToLinear(i * inv);
+            }
+            return lut;
+        }
+
+        /// <summary>
+        /// 将 SDR B8G8R8A8 位图精确转换为 1.0 = 80 nits 的线性 scRGB FP16 纹理，
+        /// 并强制 Alpha = 1.0（兼容部分 Win10 驱动将 BGRA8 保留字节填 0 的行为）。
+        /// </summary>
+        public static CanvasRenderTarget ConvertSdrBgraBitmapToLinearFp16(CanvasDevice device, CanvasBitmap sdrBgraBitmap)
+        {
+            if (device == null) throw new ArgumentNullException(nameof(device));
+            if (sdrBgraBitmap == null) throw new ArgumentNullException(nameof(sdrBgraBitmap));
+
+            int w = Math.Max(1, (int)sdrBgraBitmap.SizeInPixels.Width);
+            int h = Math.Max(1, (int)sdrBgraBitmap.SizeInPixels.Height);
+            var targetRt = new CanvasRenderTarget(
+                device,
+                w,
+                h,
+                96.0f,
+                DirectXPixelFormat.R16G16B16A16Float,
+                CanvasAlphaMode.Premultiplied);
+
+            using (var ds = targetRt.CreateDrawingSession())
+            {
+                ds.Clear(Colors.Transparent);
+                ds.Blend = CanvasBlend.Copy;
+                DrawSdrBgraToLinearFp16(ds, sdrBgraBitmap, new Rect(0, 0, w, h), new Rect(0, 0, w, h));
+            }
+            return targetRt;
+        }
+
+        private static void DrawSdrBgraToLinearFp16(CanvasDrawingSession ds, CanvasBitmap sdrBgraBitmap, Rect dstRect, Rect srcRect)
+        {
+            // 第一级：Straight 模式直接将输入 RGB 原样保留并强制 Alpha = 1.0
+            using (var forceOpaque = new ColorMatrixEffect
+            {
+                Source = sdrBgraBitmap,
+                ColorMatrix = new Matrix5x4
+                {
+                    M11 = 1.0f,
+                    M22 = 1.0f,
+                    M33 = 1.0f,
+                    M44 = 0.0f,
+                    M54 = 1.0f
+                },
+                AlphaMode = CanvasAlphaMode.Straight,
+                ClampOutput = true,
+                BufferPrecision = CanvasBufferPrecision.Precision16Float
+            })
+            // 第二级：精确 sRGB -> Linear（纯白严格 1.0 = 80 nits）
+            using (var toLinear = new TableTransferEffect
+            {
+                Source = forceOpaque,
+                RedTable = SrgbToLinearLut,
+                GreenTable = SrgbToLinearLut,
+                BlueTable = SrgbToLinearLut,
+                AlphaDisable = true,
+                ClampOutput = false,
+                BufferPrecision = CanvasBufferPrecision.Precision16Float
+            })
+            {
+                ds.DrawImage(toLinear, dstRect, srcRect, 1.0f, CanvasImageInterpolation.NearestNeighbor);
+            }
+        }
 
         [ComImport]
         [Guid("3628E81B-3CAC-4C60-B7F4-23CE0E0C3356")]
@@ -123,10 +199,10 @@ namespace MicroWinUI.Capture
             IntPtr CreateForMonitor([In] IntPtr monitor, [In] ref Guid iid);
         }
 
-        private static GraphicsCaptureItem CreateItemForAllMonitors()
+        private static GraphicsCaptureItem CreateItemForMonitor(IntPtr hMonitor)
         {
             var interop = (IGraphicsCaptureItemInterop)WindowsRuntimeMarshal.GetActivationFactory(typeof(GraphicsCaptureItem));
-            IntPtr itemPointer = interop.CreateForMonitor(IntPtr.Zero, GraphicsCaptureItemGuid);
+            IntPtr itemPointer = interop.CreateForMonitor(hMonitor, GraphicsCaptureItemGuid);
             try
             {
                 return Marshal.GetObjectForIUnknown(itemPointer) as GraphicsCaptureItem;
@@ -140,21 +216,16 @@ namespace MicroWinUI.Capture
             }
         }
 
-        public static async Task<CapturedVirtualDesktop> CaptureAllMonitorsAsync(CanvasDevice sharedDevice = null, int timeoutMs = 4000)
+        private static async Task<CanvasRenderTarget> CaptureSingleItemFrameAsync(
+            CanvasDevice device,
+            GraphicsCaptureItem item,
+            DirectXPixelFormat captureFormat,
+            int timeoutMs)
         {
-            var device = sharedDevice ?? CanvasDevice.GetSharedDevice();
-            var topology = DisplayMonitorTopology.CaptureCurrent();
-
-            var item = CreateItemForAllMonitors();
-            if (item == null)
-            {
-                throw new InvalidOperationException("WGC CreateForMonitor(IntPtr.Zero) 返回空捕获项。");
-            }
-
             var size = item.Size;
             if (size.Width <= 0 || size.Height <= 0)
             {
-                throw new InvalidOperationException($"WGC 返回无效全屏尺寸: {size.Width}x{size.Height}");
+                throw new InvalidOperationException($"WGC 返回无效捕获尺寸: {size.Width}x{size.Height}");
             }
 
             var tcs = new TaskCompletionSource<CanvasRenderTarget>(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -162,7 +233,7 @@ namespace MicroWinUI.Capture
 
             using (var framePool = Direct3D11CaptureFramePool.CreateFreeThreaded(
                 device,
-                DirectXPixelFormat.R16G16B16A16Float,
+                captureFormat,
                 1,
                 size))
             using (var session = framePool.CreateCaptureSession(item))
@@ -196,19 +267,28 @@ namespace MicroWinUI.Capture
 
                             using (var srcBmp = CanvasBitmap.CreateFromDirect3D11Surface(device, frame.Surface))
                             {
-                                int w = (int)srcBmp.SizeInPixels.Width;
-                                int h = (int)srcBmp.SizeInPixels.Height;
-                                var fullRt = new CanvasRenderTarget(
-                                    device,
-                                    w,
-                                    h,
-                                    96.0f,
-                                    DirectXPixelFormat.R16G16B16A16Float,
-                                    CanvasAlphaMode.Premultiplied);
-                                using (var ds = fullRt.CreateDrawingSession())
+                                CanvasRenderTarget fullRt;
+                                if (captureFormat == DirectXPixelFormat.B8G8R8A8UIntNormalized)
                                 {
-                                    ds.Clear(Colors.Transparent);
-                                    ds.DrawImage(srcBmp);
+                                    // SDR 屏幕通过 BGRA8 捕获并转换为 1.0 = 80 nits 线性 FP16，避免 DWM 默认放大至 160 nits 过曝
+                                    fullRt = ConvertSdrBgraBitmapToLinearFp16(device, srcBmp);
+                                }
+                                else
+                                {
+                                    int w = (int)srcBmp.SizeInPixels.Width;
+                                    int h = (int)srcBmp.SizeInPixels.Height;
+                                    fullRt = new CanvasRenderTarget(
+                                        device,
+                                        w,
+                                        h,
+                                        96.0f,
+                                        DirectXPixelFormat.R16G16B16A16Float,
+                                        CanvasAlphaMode.Premultiplied);
+                                    using (var ds = fullRt.CreateDrawingSession())
+                                    {
+                                        ds.Clear(Colors.Transparent);
+                                        ds.DrawImage(srcBmp);
+                                    }
                                 }
                                 tcs.TrySetResult(fullRt);
                             }
@@ -226,12 +306,145 @@ namespace MicroWinUI.Capture
                 if (!ReferenceEquals(completed, tcs.Task))
                 {
                     Interlocked.Exchange(ref handled, 1);
-                    throw new TimeoutException($"WGC 全虚拟桌面首帧捕获超时（>{timeoutMs} ms）。");
+                    throw new TimeoutException($"WGC 首帧捕获超时（>{timeoutMs} ms）。");
                 }
 
-                var capturedRt = await tcs.Task.ConfigureAwait(false);
-                return new CapturedVirtualDesktop(device, capturedRt, topology);
+                return await tcs.Task.ConfigureAwait(false);
             }
+        }
+
+        private static async Task<CapturedVirtualDesktop> CaptureMonitorsIndividuallyAsync(
+            CanvasDevice device,
+            DisplayMonitorTopology topology,
+            int timeoutMs)
+        {
+            var fullRt = new CanvasRenderTarget(
+                device,
+                Math.Max(1, topology.VirtualWidth),
+                Math.Max(1, topology.VirtualHeight),
+                96.0f,
+                DirectXPixelFormat.R16G16B16A16Float,
+                CanvasAlphaMode.Premultiplied);
+
+            int capturedCount = 0;
+            Exception lastError = null;
+
+            using (var ds = fullRt.CreateDrawingSession())
+            {
+                ds.Clear(Colors.Transparent);
+            }
+
+            for (int i = 0; i < topology.Monitors.Count; i++)
+            {
+                var mon = topology.Monitors[i];
+                if (mon == null || mon.HMonitor == IntPtr.Zero)
+                    continue;
+
+                try
+                {
+                    var item = CreateItemForMonitor(mon.HMonitor);
+                    if (item == null) continue;
+
+                    bool isHdrMon = mon.ColorState != null && mon.ColorState.IsHdrDisplay;
+                    var fmt = isHdrMon
+                        ? DirectXPixelFormat.R16G16B16A16Float
+                        : DirectXPixelFormat.B8G8R8A8UIntNormalized;
+
+                    using (var monRt = await CaptureSingleItemFrameAsync(device, item, fmt, timeoutMs).ConfigureAwait(false))
+                    using (var ds = fullRt.CreateDrawingSession())
+                    {
+                        ds.Blend = CanvasBlend.Copy;
+                        var srcRect = new Rect(0, 0, monRt.SizeInPixels.Width, monRt.SizeInPixels.Height);
+                        var dstRect = new Rect(mon.SliceOffsetX, mon.SliceOffsetY, mon.Width, mon.Height);
+                        ds.DrawImage(monRt, dstRect, srcRect, 1.0f, CanvasImageInterpolation.NearestNeighbor);
+                        capturedCount++;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    lastError = ex;
+                }
+            }
+
+            if (capturedCount == 0)
+            {
+                fullRt.Dispose();
+                throw new InvalidOperationException("逐屏 WGC 捕获兜底失败。", lastError);
+            }
+
+            return new CapturedVirtualDesktop(device, fullRt, topology);
+        }
+
+        public static async Task<CapturedVirtualDesktop> CaptureAllMonitorsAsync(CanvasDevice sharedDevice = null, int timeoutMs = 4000)
+        {
+            var device = sharedDevice ?? CanvasDevice.GetSharedDevice();
+            var topology = DisplayMonitorTopology.CaptureCurrent();
+
+            bool hasAnyHdrMonitor = topology.Monitors.Exists(m => m.ColorState != null && m.ColorState.IsHdrDisplay);
+            var primaryFormat = hasAnyHdrMonitor
+                ? DirectXPixelFormat.R16G16B16A16Float
+                : DirectXPixelFormat.B8G8R8A8UIntNormalized;
+
+            Exception primaryEx = null;
+            try
+            {
+                var item = CreateItemForMonitor(IntPtr.Zero);
+                if (item != null)
+                {
+                    var capturedRt = await CaptureSingleItemFrameAsync(device, item, primaryFormat, timeoutMs).ConfigureAwait(false);
+
+                    // 混合多屏环境：全屏 FP16 保留了 HDR 屏高光与空洞填充；再对各 SDR 屏单独用 BGRA8 补抓覆盖，避免 160 nits 过曝
+                    if (hasAnyHdrMonitor)
+                    {
+                        for (int i = 0; i < topology.Monitors.Count; i++)
+                        {
+                            var mon = topology.Monitors[i];
+                            if (mon == null || mon.HMonitor == IntPtr.Zero) continue;
+                            if (mon.ColorState != null && mon.ColorState.IsHdrDisplay) continue;
+
+                            try
+                            {
+                                var monItem = CreateItemForMonitor(mon.HMonitor);
+                                if (monItem == null) continue;
+                                using (var sdrMonRt = await CaptureSingleItemFrameAsync(device, monItem, DirectXPixelFormat.B8G8R8A8UIntNormalized, timeoutMs).ConfigureAwait(false))
+                                using (var ds = capturedRt.CreateDrawingSession())
+                                {
+                                    ds.Blend = CanvasBlend.Copy;
+                                    var srcRect = new Rect(0, 0, sdrMonRt.SizeInPixels.Width, sdrMonRt.SizeInPixels.Height);
+                                    var dstRect = new Rect(mon.SliceOffsetX, mon.SliceOffsetY, mon.Width, mon.Height);
+                                    ds.DrawImage(sdrMonRt, dstRect, srcRect, 1.0f, CanvasImageInterpolation.NearestNeighbor);
+                                }
+                            }
+                            catch (Exception monEx)
+                            {
+                                System.Diagnostics.Debug.WriteLine($"混合多屏 SDR 补抓失败 ({mon.DeviceName}): {monEx.Message}");
+                            }
+                        }
+                    }
+
+                    return new CapturedVirtualDesktop(device, capturedRt, topology);
+                }
+                primaryEx = new InvalidOperationException("WGC CreateForMonitor(IntPtr.Zero) 返回空捕获项。");
+            }
+            catch (Exception ex)
+            {
+                primaryEx = ex;
+            }
+
+            // 兼容旧版 Windows 10：若 CreateForMonitor(IntPtr.Zero) 不受支持或失败，自动回退为逐屏 HMONITOR 捕获并拼接
+            if (topology.Monitors.Count > 0)
+            {
+                try
+                {
+                    return await CaptureMonitorsIndividuallyAsync(device, topology, timeoutMs).ConfigureAwait(false);
+                }
+                catch (Exception fallbackEx)
+                {
+                    throw new AggregateException("WGC 全虚拟桌面捕获与逐屏兜底捕获均失败。", primaryEx, fallbackEx);
+                }
+            }
+
+            throw primaryEx ?? new InvalidOperationException("WGC 全虚拟桌面捕获失败。");
         }
     }
 }

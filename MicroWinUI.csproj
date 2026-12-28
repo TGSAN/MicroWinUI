@@ -68,6 +68,18 @@
 		<Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\vcruntime140_app.dll" DestinationFolder="$(OutDir)" />
 		<Copy SourceFiles="$(PkgMicrosoft_VCRTForwarders_140)\runtimes\win10-x64\native\release\vcruntime140_1_app.dll" DestinationFolder="$(OutDir)" />
 		<Copy SourceFiles="$(PkgPhotoSauce_NativeCodecs_Libjxl)\runtimes\win-x64\native\jxl.dll" DestinationFolder="$(OutDir)" />
+		<!-- 随包附带桌面版 VC++ x64 运行库（供 Win2D 的 *_app.dll Forwarder 在裸机 Windows 10 上转发调用） -->
+		<PropertyGroup>
+			<_VcCrtRedistDir Condition="'$(VCToolsRedistDir)' != '' And Exists('$(VCToolsRedistDir)x64\Microsoft.VC143.CRT\msvcp140.dll')">$(VCToolsRedistDir)x64\Microsoft.VC143.CRT</_VcCrtRedistDir>
+			<_VcCrtRedistDir Condition="'$(_VcCrtRedistDir)' == '' And Exists('C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT\msvcp140.dll')">C:\Program Files\Microsoft Visual Studio\18\Enterprise\VC\Redist\MSVC\14.44.35112\x64\Microsoft.VC143.CRT</_VcCrtRedistDir>
+			<_VcCrtRedistDir Condition="'$(_VcCrtRedistDir)' == '' And Exists('$(SystemRoot)\System32\msvcp140.dll')">$(SystemRoot)\System32</_VcCrtRedistDir>
+		</PropertyGroup>
+		<ItemGroup Condition="'$(_VcCrtRedistDir)' != ''">
+			<_VcCrtFiles Include="$(_VcCrtRedistDir)\msvcp140.dll" Condition="Exists('$(_VcCrtRedistDir)\msvcp140.dll')" />
+			<_VcCrtFiles Include="$(_VcCrtRedistDir)\vcruntime140.dll" Condition="Exists('$(_VcCrtRedistDir)\vcruntime140.dll')" />
+			<_VcCrtFiles Include="$(_VcCrtRedistDir)\vcruntime140_1.dll" Condition="Exists('$(_VcCrtRedistDir)\vcruntime140_1.dll')" />
+		</ItemGroup>
+		<Copy SourceFiles="@(_VcCrtFiles)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" Condition="'@(_VcCrtFiles)' != ''" />
 	</Target>
 
 </Project>

@@ -42,6 +42,8 @@ namespace MicroWinUI
         private DisplayColorState _displayState;
         private DisplayInformation _displayInfo;
         private readonly string _initialFilePath;
+        private bool _isPageLoaded = false;
+        private (LoadedImageDocument Doc, IReadOnlyList<InkStroke> Strokes, IReadOnlyList<long> StrokeZOrders, IReadOnlyList<VectorAnnotation> Annotations)? _pendingScreenshotSession;
 
         // 共享编辑会话与工具样式模型（独立编辑器与跨屏截图编辑器复用同一份核心逻辑）
         private readonly EditorDocumentSession _session = new EditorDocumentSession(50);
@@ -232,7 +234,7 @@ namespace MicroWinUI
         {
             _coreWindowHost = coreWindowHost;
             _initialFilePath = initialFilePath;
-            _renderer = new Win2DImageRenderer(CanvasDevice.GetSharedDevice());
+            _renderer = new Win2DImageRenderer(Win2DImageRenderer.GetOrCreateSharedDevice());
             _displayState = new DisplayColorState();
 
             coreWindowHost.Backdrop = IslandWindow.SystemBackdrop.Tabbed;
@@ -280,6 +282,7 @@ namespace MicroWinUI
 
         private async void MainPage_Loaded(object sender, RoutedEventArgs e)
         {
+            _isPageLoaded = true;
             InitializeToolMenusOnce();
             AttachDisplayEvents();
             AttachKeyboardEvents();
@@ -303,7 +306,22 @@ namespace MicroWinUI
             RefreshDisplayStateAndRender();
             EnableHandMode();
 
-            if (!string.IsNullOrEmpty(_initialFilePath) && File.Exists(_initialFilePath))
+            if (_pendingScreenshotSession.HasValue)
+            {
+                var pending = _pendingScreenshotSession.Value;
+                _pendingScreenshotSession = null;
+                try
+                {
+                    ApplyScreenshotSessionCore(pending.Doc, pending.Strokes, pending.StrokeZOrders, pending.Annotations);
+                }
+                catch (Exception ex)
+                {
+                    pending.Doc?.Dispose();
+                    Program.LogExceptionOnly("MainPage_Loaded.ApplyScreenshotSession", ex);
+                    await ShowErrorDialogAsync("导入截图失败", ex.Message);
+                }
+            }
+            else if (!string.IsNullOrEmpty(_initialFilePath) && File.Exists(_initialFilePath))
             {
                 await OpenImageFromPathAsync(_initialFilePath);
             }
@@ -311,6 +329,12 @@ namespace MicroWinUI
 
         private void MainPage_Unloaded(object sender, RoutedEventArgs e)
         {
+            _isPageLoaded = false;
+            if (_pendingScreenshotSession.HasValue)
+            {
+                _pendingScreenshotSession.Value.Doc?.Dispose();
+                _pendingScreenshotSession = null;
+            }
             _flyoutDragGuard?.Dispose();
             StopInertia();
             StopLiveHighlighterRendering();
@@ -2879,6 +2903,27 @@ namespace MicroWinUI
         /// 接收截图工具移交的未展平图像与全部跨屏笔迹/ZOrder/矢量标注，保持可继续编辑与撤销
         /// </summary>
         public void LoadSessionFromScreenshot(
+            LoadedImageDocument doc,
+            IReadOnlyList<InkStroke> strokes,
+            IReadOnlyList<long> strokeZOrders,
+            IReadOnlyList<VectorAnnotation> annotations)
+        {
+            if (doc == null) return;
+
+            if (!_isPageLoaded)
+            {
+                if (_pendingScreenshotSession.HasValue)
+                {
+                    _pendingScreenshotSession.Value.Doc?.Dispose();
+                }
+                _pendingScreenshotSession = (doc, strokes, strokeZOrders, annotations);
+                return;
+            }
+
+            ApplyScreenshotSessionCore(doc, strokes, strokeZOrders, annotations);
+        }
+
+        private void ApplyScreenshotSessionCore(
             LoadedImageDocument doc,
             IReadOnlyList<InkStroke> strokes,
             IReadOnlyList<long> strokeZOrders,

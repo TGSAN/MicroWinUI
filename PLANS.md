@@ -374,3 +374,28 @@
     - 根因：UWP `AcrylicBackgroundFillColorDefaultBrush` 在 `WS_EX_NOACTIVATE` 无激活浮窗下会自动降级为纯色 `FallbackColor`，且未开启 `DWMWA_USE_HOSTBACKDROPBRUSH` 时 Win32 窗口不向 Composition 开放窗口后方画面采样。
     - 修复：在 [App.manifest](file:///e:/source/MicroWinUIScreenshots/App.manifest) 注册 `GaussianBlurEffect`；在 [Win32API.cs](file:///e:/source/MicroWinUIScreenshots/Win32API.cs) 新增 `DWMWA_USE_HOSTBACKDROPBRUSH = 17`；新建共享 [CompositionRoundedAcrylicHelper.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/CompositionRoundedAcrylicHelper.cs)（`CreateHostBackdropBrush` + `GaussianBlurEffect(26f)` + 内缩 `0.5px` 圆角 `CompositionGeometricClip` + 主题感知半透明 Tint，失败自动纯色兜底）；在 [ScreenshotToolbarWindow.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotToolbarWindow.cs)、[ScreenshotSelectionBadgeWindow.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotSelectionBadgeWindow.cs) 与 [ScreenshotToolbarPage.xaml](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotToolbarPage.xaml) / `.cs` 中启用 `DWMWA_USE_HOSTBACKDROPBRUSH = 1` 并挂载共享辅助类，实现零阴影、抗锯齿圆角、单层边框与永不失焦降级的实时毛玻璃效果。
     - 浅色发灰修复：在 [App.manifest](file:///e:/source/MicroWinUIScreenshots/App.manifest) 补注册 `ColorSourceEffect` 与 `BlendEffect`；将 [CompositionRoundedAcrylicHelper.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/CompositionRoundedAcrylicHelper.cs) 升级为 Windows 11 原生 `BlendEffect(Luminosity)` 提亮管线（浅色高明度 `ARGB(212, 248, 248, 248)` + 25% 纯白补亮，深色 `ARGB(192, 38, 38, 38)` + 16% 深色 Tint），监听 `UISettings.AdvancedEffectsEnabledChanged` 与 `ColorValuesChanged`，降级时切为 100% 不透明纯白 `#FFFFFFFF`（深色 `#FF2C2C2C`）。
+22. **Windows 10（2004 / Build 19041+）兼容性加固**：
+    - 在 [IslandForm.cs](file:///e:/source/MicroWinUIScreenshots/IslandForm.cs) 根据 `DWMWA_SYSTEMBACKDROP_TYPE` / `DWMWA_MICA` 返回值检测系统材质是否真正生效（Windows 11 保持零变化）；不支持系统材质（如 Windows 10）且 `Backdrop != SystemBackdrop.None` 时，为主窗口和颜色详情窗自动应用并随主题联动更新实色背景（深色 `#FF202020` / 浅色 `#FFF3F3F3`），避免 Win10 黑底或异常透底闪黑；
+    - 在 [WgcFullScreenCapturer.cs](file:///e:/source/MicroWinUIScreenshots/Capture/WgcFullScreenCapturer.cs) 泛化 `CreateItemForMonitor(IntPtr hMonitor)` 并抽取 `CaptureSingleItemFrameAsync`，在主路径 `CreateForMonitor(IntPtr.Zero)` 失败或返回空项时自动回退为按 `topology.Monitors` 逐 `HMONITOR` 捕获并拼接到全虚拟桌面 FP16 大图。
+23. **修复 Windows 10 托盘菜单向下越界与截图/编辑工具首次调用 Win2D 崩溃**：
+    - 根因：
+      1. `TrayContextMenuWindow` 调用 `_menuFlyout.ShowAt(_anchorGrid, new Point(0, 0))` 带 `Point` 重载，在 Win10 UWP 中会忽略 `Placement = TopEdgeAlignedLeft` 强制向下弹出，掉出任务栏下方屏幕外面；
+      2. `dumpbin /EXPORTS` 确认 `msvcp140_app.dll`、`vcruntime140_app.dll`、`vcruntime140_1_app.dll` 全是 Forwarder DLL，转发至桌面版 `msvcp140.dll`、`vcruntime140.dll`、`vcruntime140_1.dll`；裸机 Win10 缺少新版 VC++ x64 运行库时，首次调用 `CanvasDevice.GetSharedDevice()` 即崩溃；
+    - 修复：
+      - 在 [Win32API.cs](file:///e:/source/MicroWinUIScreenshots/Win32API.cs) 新增 `RECT` 与 `GetWindowRect`；
+      - 重构 [TrayContextMenuWindow.cs](file:///e:/source/MicroWinUIScreenshots/Tray/TrayContextMenuWindow.cs)：改用无 `Point` 重载 `_menuFlyout.ShowAt(_anchorGrid)` 并按屏幕象限动态设定 `Placement` 与安全锚点坐标，同时在 `Opened` 通过 `EnumThreadWindows` 差集 + `GetWindowRect` 将越界菜单精准钳制回工作区可见范围内；
+      - 在 [MicroWinUI.csproj](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.csproj) `CopyWin2DAssets` 中随包附带桌面版 `msvcp140.dll`、`vcruntime140.dll`、`vcruntime140_1.dll`；
+      - 在 [Win2DImageRenderer.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/Win2DImageRenderer.cs) 新增 `GetOrCreateSharedDevice()`（硬件失败自动回退 WARP 软件渲染），并接入 [MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs) 与 [ScreenshotSessionController.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotSessionController.cs)；
+      - 在 [TrayApplicationContext.cs](file:///e:/source/MicroWinUIScreenshots/Tray/TrayApplicationContext.cs) 将“编辑工具/退出”改为 60ms 延迟派发避免菜单关闭动画重入，并完善异常捕获；
+      - 在 [Program.cs](file:///e:/source/MicroWinUIScreenshots/Program.cs) 与 [App.xaml.cs](file:///e:/source/MicroWinUIScreenshots/App.xaml.cs) 接入全局未处理异常捕获与 `%LOCALAPPDATA%\MicroWinUI\crash.log` 堆栈日志。
+24. **修复 SDR 屏幕进入截图模式 2 倍过曝（白点 160 nits → 80 nits）**：
+    - 根因：WGC 对 SDR 屏幕请求 `R16G16B16A16Float` 时，Windows DWM 默认按 `2000/1000 = 2.0`（`160 nits`）放大像素输出，导致取色白点显示 `160.0 nits`、预览 `> 1.0` 截断过曝。
+    - 修复：在 [WgcFullScreenCapturer.cs](file:///e:/source/MicroWinUIScreenshots/Capture/WgcFullScreenCapturer.cs) 新增 `ConvertSdrBgraBitmapToLinearFp16`（强制 `Alpha = 1.0` 兼容驱动保留字节为 `0` + 1024 项 LUT 精确 `sRGB → Linear`，纯白严格 `1.0 = 80 nits`）；纯 SDR 环境直接使用 `B8G8R8A8UIntNormalized` 捕获并转换，混合多屏环境在全屏 FP16 捕获后对各 SDR 屏单独 `BGRA8` 补抓覆盖，逐屏回退按屏各自选用最优格式；在 [Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs) 新增 `20H` 回归测试（含 `Alpha=255` 与 `Alpha=0`）。
+25. **修复 Windows 10 从截图模式转到编辑器时打开后、图片显示前崩溃**：
+    - 根因：
+      1. `TrayApplicationContext` 新建 `_editorWindow` 后未等 `MainPage_Loaded` 就同步调用 `LoadSessionFromScreenshot` → `RenderToPanel`，在 XAML 视觉树与 SwapChain 尚未完成首帧加载布局时操作 GPU 资源导致崩溃；
+      2. `CompleteOpenInEditor` / `CompleteCopyToClipboard` / `Cancel` 在工具栏按钮 `Click` 同步调用栈内直接 `Dispose()` 宿主 `WindowsXamlHost`，触发 Win10 原生访问冲突。
+    - 修复：
+      - 在 [MainPage.xaml.cs](file:///e:/source/MicroWinUIScreenshots/MainPage.xaml.cs) 增加 `_isPageLoaded` 与 `_pendingScreenshotSession` 队列，未 `Loaded` 时暂存会话，待 `MainPage_Loaded` 完成初始化后再安全执行 `ApplyScreenshotSessionCore`（`Unloaded` 时释放未消费资源）；
+      - 在 [ScreenshotSessionController.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotSessionController.cs) 新增 `DeferEndSession(Action afterDisposed)`（立即隐藏浮窗并置 `_isEnding = true`，经单次 `Timer(1ms)` 在下一消息循环脱离 XAML `Click` 调用栈后安全 `Dispose()` 并打开编辑器）；
+      - 在 [TrayApplicationContext.cs](file:///e:/source/MicroWinUIScreenshots/Tray/TrayApplicationContext.cs) 为 `OpenInEditorRequested` 补全 `try/catch`、资源释放与异常日志弹窗。

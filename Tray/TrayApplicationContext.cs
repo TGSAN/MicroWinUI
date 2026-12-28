@@ -21,6 +21,8 @@ namespace MicroWinUI.Tray
         private readonly Icon _trayIcon;
         private readonly TrayContextMenuWindow _menuWindow;
         private readonly Timer _screenshotDelayTimer;
+        private readonly Timer _deferredActionTimer;
+        private Action _pendingDeferredAction;
 
         private IslandWindow _editorWindow;
         private MainPage _editorPage;
@@ -36,8 +38,17 @@ namespace MicroWinUI.Tray
 
             _menuWindow = new TrayContextMenuWindow();
             _menuWindow.ScreenshotRequested += (s, e) => ScheduleScreenshotStart();
-            _menuWindow.OpenEditorRequested += (s, e) => OpenOrActivateEditor(null);
-            _menuWindow.ExitRequested += (s, e) => ExitApplication();
+            _menuWindow.OpenEditorRequested += (s, e) => ScheduleDeferredAction(() => OpenOrActivateEditor(null));
+            _menuWindow.ExitRequested += (s, e) => ScheduleDeferredAction(ExitApplication);
+
+            _deferredActionTimer = new Timer { Interval = 60 };
+            _deferredActionTimer.Tick += (s, e) =>
+            {
+                _deferredActionTimer.Stop();
+                var act = _pendingDeferredAction;
+                _pendingDeferredAction = null;
+                act?.Invoke();
+            };
 
             _screenshotDelayTimer = new Timer { Interval = 140 };
             _screenshotDelayTimer.Tick += async (s, e) =>
@@ -69,6 +80,14 @@ namespace MicroWinUI.Tray
             }
         }
 
+        private void ScheduleDeferredAction(Action action)
+        {
+            if (_isExiting || action == null) return;
+            _pendingDeferredAction = action;
+            _deferredActionTimer.Stop();
+            _deferredActionTimer.Start();
+        }
+
         private void ScheduleScreenshotStart()
         {
             if (_isExiting) return;
@@ -87,12 +106,30 @@ namespace MicroWinUI.Tray
                 _screenshotSession = new ScreenshotSessionController();
                 _screenshotSession.OpenInEditorRequested += (s, payload) =>
                 {
-                    OpenOrActivateEditor(null);
-                    _editorPage?.LoadSessionFromScreenshot(
-                        payload.Doc,
-                        payload.Strokes,
-                        payload.ZOrders,
-                        payload.Annotations);
+                    try
+                    {
+                        OpenOrActivateEditor(null);
+                        if (_editorPage != null)
+                        {
+                            _editorPage.LoadSessionFromScreenshot(
+                                payload.Doc,
+                                payload.Strokes,
+                                payload.ZOrders,
+                                payload.Annotations);
+                        }
+                        else
+                        {
+                            payload.Doc?.Dispose();
+                        }
+                    }
+                    catch (Exception ex)
+                    {
+                        payload.Doc?.Dispose();
+                        string logPath = Program.LogExceptionOnly("OpenInEditorRequested", ex);
+                        string msg = $"从截图转到编辑器失败:\n{ex.Message}";
+                        if (!string.IsNullOrEmpty(logPath)) msg += $"\n\n详细日志已写入:\n{logPath}";
+                        MessageBox.Show(msg, "编辑器错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
                 };
                 _screenshotSession.SessionEnded += (s, e) =>
                 {
@@ -104,7 +141,10 @@ namespace MicroWinUI.Tray
             {
                 _screenshotSession?.Dispose();
                 _screenshotSession = null;
-                MessageBox.Show($"启动跨屏 HDR 截图失败:\n{ex.Message}", "截图错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+                string logPath = Program.LogExceptionOnly("StartScreenshotSessionAsync", ex);
+                string msg = $"启动跨屏 HDR 截图失败:\n{ex.Message}";
+                if (!string.IsNullOrEmpty(logPath)) msg += $"\n\n详细日志已写入:\n{logPath}";
+                MessageBox.Show(msg, "截图错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
             }
         }
 
@@ -129,26 +169,43 @@ namespace MicroWinUI.Tray
                 return;
             }
 
-            _editorWindow = new IslandWindow();
-            _editorPage = new MainPage(_editorWindow, initialImagePath);
-            _editorWindow.Content = _editorPage;
-            _editorWindow.ClientSize = new Size(1280, 720);
-            _editorWindow.Text = "MicroWinUI HDR 图像编辑器";
-            _editorWindow.Icon = _trayIcon;
-            _editorWindow.ShowIcon = true;
-            _editorWindow.FormClosed += (s, e) =>
+            try
             {
-                _editorPage = null;
+                _editorWindow = new IslandWindow();
+                _editorPage = new MainPage(_editorWindow, initialImagePath);
+                _editorWindow.Content = _editorPage;
+                _editorWindow.ClientSize = new Size(1280, 720);
+                _editorWindow.Text = "MicroWinUI HDR 图像编辑器";
+                _editorWindow.Icon = _trayIcon;
+                _editorWindow.ShowIcon = true;
+                _editorWindow.FormClosed += (s, e) =>
+                {
+                    _editorPage = null;
+                    _editorWindow = null;
+                };
+                _editorWindow.Show();
+                _editorWindow.Activate();
+            }
+            catch (Exception ex)
+            {
+                try { _editorWindow?.Dispose(); } catch { }
                 _editorWindow = null;
-            };
-            _editorWindow.Show();
-            _editorWindow.Activate();
+                _editorPage = null;
+                string logPath = Program.LogExceptionOnly("OpenOrActivateEditor", ex);
+                string msg = $"打开图像编辑器失败:\n{ex.Message}";
+                if (!string.IsNullOrEmpty(logPath)) msg += $"\n\n详细日志已写入:\n{logPath}";
+                MessageBox.Show(msg, "编辑器错误", MessageBoxButtons.OK, MessageBoxIcon.Error);
+            }
         }
 
         private void ExitApplication()
         {
             if (_isExiting) return;
             _isExiting = true;
+
+            _pendingDeferredAction = null;
+            _deferredActionTimer.Stop();
+            _deferredActionTimer.Dispose();
 
             _screenshotDelayTimer.Stop();
             _screenshotDelayTimer.Dispose();

@@ -24,6 +24,21 @@ namespace MicroWinUI.Rendering
         private static readonly float[] SrgbToLinearLut = BuildSrgbToLinearLut(1.0f);
         private static readonly float[] SoftRollOff090Lut = BuildGammaRollOffLut(1024, SoftRollOffInputMax, 0.90);
 
+        /// <summary>
+        /// 获取共享 Win2D 设备；在无硬件 D3D11 加速的 Windows 10/虚拟机环境下自动回退至 WARP 软件渲染器。
+        /// </summary>
+        public static CanvasDevice GetOrCreateSharedDevice()
+        {
+            try
+            {
+                return CanvasDevice.GetSharedDevice(false);
+            }
+            catch
+            {
+                return CanvasDevice.GetSharedDevice(true);
+            }
+        }
+
         private readonly CanvasDevice _device;
         private CanvasSwapChain _swapChain;
         private DirectXPixelFormat _currentSwapChainFormat;

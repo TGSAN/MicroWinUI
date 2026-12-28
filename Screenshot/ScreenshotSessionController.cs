@@ -108,7 +108,7 @@ namespace MicroWinUI.Screenshot
 
         public ScreenshotSessionController(CanvasDevice sharedDevice = null)
         {
-            _device = sharedDevice ?? CanvasDevice.GetSharedDevice();
+            _device = sharedDevice ?? Win2DImageRenderer.GetOrCreateSharedDevice();
             _session.UndoHistory.HistoryChanged += (s, e) => UpdateUndoRedoButtons();
         }
 
@@ -181,7 +181,7 @@ namespace MicroWinUI.Screenshot
             tp.RedoRequested += (s, e) => PerformRedo();
             tp.OpenInEditorRequested += (s, e) => CompleteOpenInEditor();
             tp.SaveRequested += async (s, e) => await CompleteSaveAsync();
-            tp.CancelRequested += (s, e) => EndSession();
+            tp.CancelRequested += (s, e) => DeferEndSession();
             tp.CompleteRequested += (s, e) => CompleteCopyToClipboard();
             tp.TextConfigPanelClosed += (s, e) =>
             {
@@ -1724,13 +1724,13 @@ namespace MicroWinUI.Screenshot
 
         private void CompleteCopyToClipboard()
         {
-            if (!_hasSelection || _captured == null) return;
+            if (_isEnding || !_hasSelection || _captured == null) return;
             using (var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out var disp))
             {
                 ImageSaveHelper.CopyDocumentToClipboard(
                     subDoc, strokes, zOrders, anns, subDoc.PixelWidth, subDoc.PixelHeight, disp, _device);
             }
-            EndSession();
+            DeferEndSession();
         }
 
         private async Task CompleteSaveAsync()
@@ -1783,11 +1783,33 @@ namespace MicroWinUI.Screenshot
 
         private void CompleteOpenInEditor()
         {
-            if (!_hasSelection || _captured == null) return;
+            if (_isEnding || !_hasSelection || _captured == null) return;
             var subDoc = ExportSelection(out var strokes, out var zOrders, out var anns, out _);
             var handler = OpenInEditorRequested;
-            EndSession();
-            handler?.Invoke(this, (subDoc, strokes, zOrders, anns));
+            // 脱离 XAML 工具栏按钮 Click 同步调用栈后再销毁截图窗口并打开编辑器，避免 Win10 XAML Island 访问冲突
+            DeferEndSession(() => handler?.Invoke(this, (subDoc, strokes, zOrders, anns)));
+        }
+
+        private void DeferEndSession(Action afterDisposed = null)
+        {
+            if (_isEnding) return;
+            _isEnding = true;
+
+            try { _toolbarWindow?.Hide(); } catch { }
+            try { _selectionBadgeWindow?.Hide(); } catch { }
+            try { _colorPickerPopup?.Hide(); } catch { }
+            try { _colorDetailWindow?.Hide(); } catch { }
+
+            var deferTimer = new Timer { Interval = 1 };
+            deferTimer.Tick += (s, e) =>
+            {
+                deferTimer.Stop();
+                deferTimer.Dispose();
+                Dispose();
+                SessionEnded?.Invoke(this, EventArgs.Empty);
+                afterDisposed?.Invoke();
+            };
+            deferTimer.Start();
         }
 
         #region 命中测试辅助
