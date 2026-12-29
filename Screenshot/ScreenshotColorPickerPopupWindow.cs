@@ -8,6 +8,7 @@ using System.Drawing;
 using System.Runtime.InteropServices;
 using System.Windows.Forms;
 using Windows.UI;
+using Windows.UI.Core;
 using Windows.UI.Xaml;
 using Windows.UI.Xaml.Controls;
 using Windows.UI.Xaml.Media;
@@ -25,6 +26,8 @@ namespace MicroWinUI.Screenshot
         private const int WS_EX_TRANSPARENT = 0x00000020;
         private const int WS_EX_NOACTIVATE = 0x08000000;
         private const int DWMWCP_ROUND = 2;
+        private const double MinValidLogicalWidth = 226.0;
+        private const double MinValidLogicalHeight = 260.0;
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -94,14 +97,31 @@ namespace MicroWinUI.Screenshot
                 ScrollViewer.SetVerticalScrollBarVisibility(_presenter, ScrollBarVisibility.Disabled);
             }
 
+            _overlay.SizeChanged += (s, e) =>
+            {
+                if (e.NewSize.Width >= 220.0 && e.NewSize.Height >= 240.0)
+                {
+                    _logicalSizeDirty = true;
+                    if (_hasLastCursorPos && Visible)
+                    {
+                        ApplyBoundsForCursor(_lastScreenCursorPos, showWindow: false);
+                    }
+                }
+            };
+
             _presenter.SizeChanged += (s, e) =>
             {
-                if (e.NewSize.Width > 10 && e.NewSize.Height > 10)
+                if (e.NewSize.Width >= MinValidLogicalWidth && e.NewSize.Height >= MinValidLogicalHeight)
                 {
                     _cachedLogicalSize = e.NewSize;
                     _logicalSizeDirty = false;
                 }
-                if (_hasLastCursorPos)
+                else
+                {
+                    // 模板未展开或被小窗口裁剪时绝不缓存假尺寸，防止死锁在 100x100
+                    _logicalSizeDirty = true;
+                }
+                if (_hasLastCursorPos && Visible)
                 {
                     ApplyBoundsForCursor(_lastScreenCursorPos, showWindow: false);
                 }
@@ -147,7 +167,19 @@ namespace MicroWinUI.Screenshot
             if (_hasLastCursorPos)
             {
                 ApplyBoundsForCursor(_lastScreenCursorPos, showWindow: false);
+                SchedulePostShowRemeasure();
             }
+        }
+
+        private void SchedulePostShowRemeasure()
+        {
+            _ = _rootGrid.Dispatcher.RunAsync(CoreDispatcherPriority.Normal, () =>
+            {
+                if (IsDisposed || !Visible || !_hasLastCursorPos)
+                    return;
+                _logicalSizeDirty = true;
+                ApplyBoundsForCursor(_lastScreenCursorPos, showWindow: false);
+            });
         }
 
         private double ResolveScale(MonitorSliceInfo fallbackMonitor)
@@ -176,26 +208,37 @@ namespace MicroWinUI.Screenshot
 
         private Windows.Foundation.Size MeasureDesiredLogicalSize()
         {
-            if (!_logicalSizeDirty && _cachedLogicalSize.Width > 10 && _cachedLogicalSize.Height > 10)
+            if (!_logicalSizeDirty &&
+                _cachedLogicalSize.Width >= MinValidLogicalWidth &&
+                _cachedLogicalSize.Height >= MinValidLogicalHeight)
             {
                 return _cachedLogicalSize;
             }
 
-            double w = _presenter.ActualWidth;
-            double h = _presenter.ActualHeight;
-            if (w <= 10 || h <= 10 || _logicalSizeDirty)
-            {
-                _presenter.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
-                w = _presenter.DesiredSize.Width;
-                h = _presenter.DesiredSize.Height;
-            }
-            if (w > 10 && h > 10)
+            var unconstrained = new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity);
+            _overlay.Measure(unconstrained);
+            _presenter.Measure(unconstrained);
+
+            var pad = _presenter.Padding;
+            var brd = _presenter.BorderThickness;
+            double overlayW = _overlay.DesiredSize.Width + pad.Left + pad.Right + brd.Left + brd.Right;
+            double overlayH = _overlay.DesiredSize.Height + pad.Top + pad.Bottom + brd.Top + brd.Bottom;
+            double w = Math.Max(_presenter.DesiredSize.Width, overlayW);
+            double h = Math.Max(_presenter.DesiredSize.Height, overlayH);
+
+            if (w >= MinValidLogicalWidth && h >= MinValidLogicalHeight)
             {
                 _cachedLogicalSize = new Windows.Foundation.Size(w, h);
                 _logicalSizeDirty = false;
                 return _cachedLogicalSize;
             }
-            return new Windows.Foundation.Size(w > 10 ? w : 248, h > 10 ? h : 366);
+
+            // 模板尚未展开时保持脏标记，绝不缓存假尺寸
+            _logicalSizeDirty = true;
+            double fallbackH = _lastClickDetailHintVisible ? 366.0 : 348.0;
+            return new Windows.Foundation.Size(
+                w >= MinValidLogicalWidth ? w : 248.0,
+                h >= MinValidLogicalHeight ? h : fallbackH);
         }
 
         private void ApplyBoundsForCursor(Point screenCursorPos, bool showWindow, bool ensureTopMost = false)
@@ -209,8 +252,10 @@ namespace MicroWinUI.Screenshot
                 var mon = _topology?.FindMonitorAtScreenPoint(screenCursorPos.X, screenCursorPos.Y);
                 double scale = ResolveScale(mon);
                 var desired = MeasureDesiredLogicalSize();
-                int w = Math.Max(100, (int)Math.Ceiling(desired.Width * scale));
-                int h = Math.Max(100, (int)Math.Ceiling(desired.Height * scale));
+                int minW = Math.Max(100, (int)Math.Ceiling(MinValidLogicalWidth * scale));
+                int minH = Math.Max(100, (int)Math.Ceiling(MinValidLogicalHeight * scale));
+                int w = Math.Max(minW, (int)Math.Ceiling(desired.Width * scale));
+                int h = Math.Max(minH, (int)Math.Ceiling(desired.Height * scale));
                 int offset = (int)Math.Round(22 * scale);
 
                 int x = screenCursorPos.X + offset;
@@ -289,6 +334,10 @@ namespace MicroWinUI.Screenshot
             }
 
             ApplyBoundsForCursor(screenCursorPos, showWindow: !wasVisible, ensureTopMost: !wasVisible);
+            if (!wasVisible)
+            {
+                SchedulePostShowRemeasure();
+            }
             return !wasVisible;
         }
 
