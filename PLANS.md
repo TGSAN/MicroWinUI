@@ -466,3 +466,6 @@
     - 更新 [Program.cs](file:///e:/source/MicroWinUIScreenshots/Program.cs)：在创建 `App` 与 `TrayApplicationContext` 之前抢占单例锁（二次启动零 UI 开销秒退并转发参数）；新增 `ParseLaunchArgs` 支持 `--wait-restart` 重启等待标志。
     - 更新 [TrayApplicationContext.cs](file:///e:/source/MicroWinUIScreenshots/Tray/TrayApplicationContext.cs)：通过隐藏 `_uiInvoker` 控件安全封送二次启动唤醒（带 `--editor` / 路径时直接打开并激活编辑器，无参时置前已有窗口或弹出托盘提示气泡）；「以管理员身份重启」传入 `--wait-restart` 并在新进程拉起后先 `ReleaseLock()` 再退出。
     - 在 [MicroWinUI.SelfTest.csproj](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/MicroWinUI.SelfTest.csproj) 纳入 `SingleInstanceManager.cs` 并在 [Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs) 新增第 24 组 `SingleInstanceTests`（24A-24C）。
+39. **移除手动拉选区边缘磁吸 & 屏外无感预热悬浮栏消除拖拽起步卡顿**：
+    - 在 [ScreenshotSessionController.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotSessionController.cs) 的 `DragMode.SelectingRegion` 分支移除 `_windowSnapshot.SnapPoint(...)`，保留未选区悬停窗口高亮与单击选中窗口，手动拖拽拉选区完全自由跟手。
+    - 在 [ScreenshotSelectionBadgeWindow.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotSelectionBadgeWindow.cs) 与 [ScreenshotToolbarWindow.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotToolbarWindow.cs) 新增 `PrewarmHidden()`（`(-32000,-32000)` 屏外 `Show()`/`Hide()`），并在首帧完成后通过分步 `_prewarmTimer`（`20ms` / `40ms`）无感预热（拖拽中自动跳过），彻底消除开始拉选区与松手弹工具栏时的同步建窗卡顿。

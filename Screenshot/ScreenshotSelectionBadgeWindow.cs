@@ -48,6 +48,7 @@ namespace MicroWinUI.Screenshot
         private bool _hasSelection;
         private Windows.Foundation.Rect _lastSelectionVirtualPx;
         private bool _isAdjustingSize;
+        private bool _isPrewarming;
 
         protected override bool ShowWithoutActivation => true;
 
@@ -276,9 +277,26 @@ namespace MicroWinUI.Screenshot
             catch { }
         }
 
+        public void PrewarmHidden()
+        {
+            if (IsDisposed || IsHandleCreated) return;
+            _isPrewarming = true;
+            try
+            {
+                Location = new Point(-32000, -32000);
+                Show();
+                Hide();
+            }
+            finally
+            {
+                _isPrewarming = false;
+            }
+        }
+
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            if (_isPrewarming) return;
             if (_hasSelection)
             {
                 ApplyPositionForSelection(_lastSelectionVirtualPx);

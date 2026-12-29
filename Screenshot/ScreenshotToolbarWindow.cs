@@ -27,6 +27,7 @@ namespace MicroWinUI.Screenshot
         private bool _hasSelectionRect;
         private Windows.Foundation.Rect _lastSelectionVirtualPx;
         private bool _isAdjustingSize;
+        private bool _isPrewarming;
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -75,9 +76,26 @@ namespace MicroWinUI.Screenshot
             ClientSize = new Size(720, 50);
         }
 
+        public void PrewarmHidden()
+        {
+            if (IsDisposed || IsHandleCreated) return;
+            _isPrewarming = true;
+            try
+            {
+                Location = new Point(-32000, -32000);
+                Show();
+                Hide();
+            }
+            finally
+            {
+                _isPrewarming = false;
+            }
+        }
+
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
+            if (_isPrewarming) return;
             SyncWindowSizeToContent();
             EnsureTopMostNoActivate();
         }

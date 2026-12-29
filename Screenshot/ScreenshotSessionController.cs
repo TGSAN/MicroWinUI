@@ -122,6 +122,8 @@ namespace MicroWinUI.Screenshot
         private bool _hasLastSelectInsidePress = false;
         private long _lastSelectInsidePressTick = 0;
         private Point _lastSelectInsidePressVirtualPx;
+        private Timer _prewarmTimer;
+        private int _prewarmStep;
 
         public bool IsActive => !_isDisposed && !_isEnding && _captured != null;
 
@@ -200,6 +202,52 @@ namespace MicroWinUI.Screenshot
             RenderAllScreensNow(syncVBlank: true);
             UpdateColorPickerAt(GetVirtualCursorPx(), Cursor.Position, showDetail: false, showClickForDetailHint: false);
             _captured?.ReleaseFullGpuBitmapIfLinearCached();
+
+            // 首帧显示后分步屏外无感预热分辨率栏与工具栏，避免手动拉选区/松手弹出时同步建窗卡顿
+            _prewarmStep = 0;
+            _prewarmTimer = new Timer { Interval = 20 };
+            _prewarmTimer.Tick += PrewarmTimer_Tick;
+            _prewarmTimer.Start();
+        }
+
+        private void PrewarmTimer_Tick(object sender, EventArgs e)
+        {
+            if (_isDisposed || _isEnding || _captured == null)
+            {
+                StopPrewarmTimer();
+                return;
+            }
+
+            if (_prewarmStep == 0)
+            {
+                _prewarmStep = 1;
+                if (_selectionBadgeWindow == null && _dragMode == DragMode.None)
+                {
+                    try { EnsureSelectionBadgeWindow()?.PrewarmHidden(); } catch { }
+                }
+                if (_prewarmTimer != null)
+                {
+                    _prewarmTimer.Interval = 40;
+                }
+                return;
+            }
+
+            StopPrewarmTimer();
+            if (_toolbarWindow == null && _dragMode == DragMode.None)
+            {
+                try { EnsureToolbarWindow()?.PrewarmHidden(); } catch { }
+            }
+        }
+
+        private void StopPrewarmTimer()
+        {
+            if (_prewarmTimer != null)
+            {
+                try { _prewarmTimer.Stop(); } catch { }
+                try { _prewarmTimer.Tick -= PrewarmTimer_Tick; } catch { }
+                try { _prewarmTimer.Dispose(); } catch { }
+                _prewarmTimer = null;
+            }
         }
 
         private EditorStateSnapshot CaptureCurrentSnapshot(string actionName)
@@ -1211,7 +1259,6 @@ namespace MicroWinUI.Screenshot
         private void HandleActiveDragMove(Point vPt, System.Drawing.Point screenPt)
         {
             bool shiftDown = (Control.ModifierKeys & Keys.Shift) == Keys.Shift;
-            bool altDown = (Control.ModifierKeys & Keys.Alt) == Keys.Alt;
 
             switch (_dragMode)
             {
@@ -1230,20 +1277,12 @@ namespace MicroWinUI.Screenshot
                         _isHoverSnapAnimating = false;
                     }
 
-                    Point endPt = vPt;
-                    if (!altDown && _windowSnapshot != null)
-                    {
-                        endPt = _windowSnapshot.SnapPoint(vPt, _dragStartVirtualPx, 8.0 * dpi, out _activeSnapGuides);
-                    }
-                    else
-                    {
-                        _activeSnapGuides = null;
-                    }
-
-                    double l = Math.Min(_dragStartVirtualPx.X, endPt.X);
-                    double t = Math.Min(_dragStartVirtualPx.Y, endPt.Y);
-                    double w = Math.Abs(endPt.X - _dragStartVirtualPx.X);
-                    double h = Math.Abs(endPt.Y - _dragStartVirtualPx.Y);
+                    // 手动拖拽拉选区时保持自由跟手、不做窗口边缘磁吸
+                    _activeSnapGuides = null;
+                    double l = Math.Min(_dragStartVirtualPx.X, vPt.X);
+                    double t = Math.Min(_dragStartVirtualPx.Y, vPt.Y);
+                    double w = Math.Abs(vPt.X - _dragStartVirtualPx.X);
+                    double h = Math.Abs(vPt.Y - _dragStartVirtualPx.Y);
                     _selectionVirtualPx = new Rect(l, t, w, h);
                     if (w >= 2 || h >= 2)
                     {
@@ -2393,6 +2432,7 @@ namespace MicroWinUI.Screenshot
         {
             if (_isEnding) return;
             _isEnding = true;
+            StopPrewarmTimer();
 
             try { _toolbarWindow?.Hide(); } catch { }
             try { _selectionBadgeWindow?.Hide(); } catch { }
@@ -2577,6 +2617,7 @@ namespace MicroWinUI.Screenshot
             _isEnding = true;
 
             StopRenderHook();
+            StopPrewarmTimer();
             _caretTimer?.Stop();
             _caretTimer = null;
 
