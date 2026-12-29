@@ -27,6 +27,8 @@ namespace MicroWinUI.Tray
         private readonly Icon _trayIcon;
         private readonly GlobalHotkeyManager _hotkeyManager;
         private readonly PinWindowManager _pinManager;
+        private readonly SingleInstanceManager _singleInstance;
+        private readonly Control _uiInvoker;
         private readonly Timer _screenshotDelayTimer;
         private readonly Timer _deferredActionTimer;
         private readonly Timer _idleTrimTimer;
@@ -42,8 +44,15 @@ namespace MicroWinUI.Tray
         [DllImport("user32.dll")]
         private static extern bool DestroyIcon(IntPtr handle);
 
-        public TrayApplicationContext(bool openEditorOnStart = false, string initialImagePath = null)
+        public TrayApplicationContext(
+            bool openEditorOnStart = false,
+            string initialImagePath = null,
+            SingleInstanceManager singleInstance = null)
         {
+            _singleInstance = singleInstance;
+            _uiInvoker = new Control();
+            _uiInvoker.CreateControl();
+
             _trayIcon = CreateModernTrayIcon();
 
             _pinManager = new PinWindowManager(_trayIcon);
@@ -112,6 +121,11 @@ namespace MicroWinUI.Tray
             _notifyIcon.MouseUp += NotifyIcon_MouseUp;
             _notifyIcon.DoubleClick += (s, e) => OpenOrActivateEditor(null);
 
+            if (_singleInstance != null)
+            {
+                _singleInstance.SecondaryInstanceActivated += OnSecondaryInstanceActivated;
+            }
+
             if (openEditorOnStart)
             {
                 OpenOrActivateEditor(initialImagePath);
@@ -120,6 +134,52 @@ namespace MicroWinUI.Tray
             {
                 ScheduleIdleMemoryTrim();
             }
+        }
+
+        private void OnSecondaryInstanceActivated(object sender, string[] args)
+        {
+            if (_isExiting || _uiInvoker.IsDisposed || !_uiInvoker.IsHandleCreated)
+                return;
+
+            try
+            {
+                _uiInvoker.BeginInvoke((Action)(() => HandleSecondaryInstanceActivated(args)));
+            }
+            catch { }
+        }
+
+        private void HandleSecondaryInstanceActivated(string[] args)
+        {
+            if (_isExiting) return;
+
+            Program.ParseLaunchArgs(args, out _, out bool openEditor, out string initialPath, out _);
+            if (openEditor || !string.IsNullOrEmpty(initialPath))
+            {
+                OpenOrActivateEditor(initialPath);
+                return;
+            }
+
+            if (_editorWindow != null && !_editorWindow.IsDisposed)
+            {
+                OpenOrActivateEditor(null);
+                return;
+            }
+
+            if (_settingsWindow != null && !_settingsWindow.IsDisposed)
+            {
+                OpenOrActivateSettings();
+                return;
+            }
+
+            try
+            {
+                _notifyIcon.ShowBalloonTip(
+                    2500,
+                    "WinPtrSc",
+                    "程序已在系统托盘中运行，右键托盘图标或使用快捷键即可使用。",
+                    ToolTipIcon.Info);
+            }
+            catch { }
         }
 
         private TrayContextMenuWindow EnsureMenuWindow()
@@ -301,7 +361,9 @@ namespace MicroWinUI.Tray
                 exePath = Application.ExecutablePath;
             }
 
-            string args = (_editorWindow != null && !_editorWindow.IsDisposed) ? "--editor" : string.Empty;
+            string args = (_editorWindow != null && !_editorWindow.IsDisposed)
+                ? "--wait-restart --editor"
+                : "--wait-restart";
             var psi = new ProcessStartInfo
             {
                 FileName = exePath,
@@ -314,6 +376,8 @@ namespace MicroWinUI.Tray
             try
             {
                 using (Process.Start(psi)) { }
+                // 提前主动交出单例锁与命名管道，确保提权新进程顺利接棒
+                _singleInstance?.ReleaseLock();
                 ExitApplication();
             }
             catch (Win32Exception ex) when (ex.NativeErrorCode == 1223)
@@ -527,6 +591,12 @@ namespace MicroWinUI.Tray
                 }
             }
 
+            if (_singleInstance != null)
+            {
+                _singleInstance.SecondaryInstanceActivated -= OnSecondaryInstanceActivated;
+                _singleInstance.ReleaseLock();
+            }
+
             _notifyIcon.Visible = false;
             _notifyIcon.Dispose();
 
@@ -541,6 +611,7 @@ namespace MicroWinUI.Tray
             }
 
             _trayIcon?.Dispose();
+            try { _uiInvoker?.Dispose(); } catch { }
             ExitThread();
         }
 

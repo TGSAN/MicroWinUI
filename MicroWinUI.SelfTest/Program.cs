@@ -4,6 +4,7 @@ using MicroWinUI.Imaging;
 using MicroWinUI.Pin;
 using MicroWinUI.Rendering;
 using MicroWinUI.Settings;
+using MicroWinUI.Tray;
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
@@ -95,6 +96,7 @@ namespace MicroWinUI.SelfTest
             RunTest("21. SettingsAndToolStatusTests", TestSettingsAndToolStatus);
             await RunTestAsync("22. ClipboardAndPinTests", TestClipboardAndPinAsync);
             RunTest("23. MemoryOptimizationTests", TestMemoryOptimization);
+            RunTest("24. SingleInstanceTests", TestSingleInstance);
         }
 
         private static void RunTest(string name, Action action)
@@ -5178,6 +5180,67 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             }
 
             Console.WriteLine("  23A-23D 文档释放置空、全屏重复 GPU 纹理消除、空闲回收与并行编码基准全部通过。");
+        }
+
+        #endregion
+
+        #region 24. SingleInstanceTests
+
+        private static void TestSingleInstance()
+        {
+            string id = Guid.NewGuid().ToString("N");
+            string mutexName = $@"Local\WinPtrSc_Test_Mutex_{id}";
+            string pipeName = $"WinPtrSc_Test_Pipe_{id}";
+
+            using (var primary = new SingleInstanceManager(mutexName, pipeName))
+            {
+                // 24A. 互斥锁阻止跨线程/跨进程双开（Win32 Mutex 对同一线程可重入，因此必须在独立线程验证）
+                Assert(primary.TryAcquire(0), "24A 首个实例应成功获取单例锁");
+                bool secondAcquired = Task.Run(() =>
+                {
+                    using (var second = new SingleInstanceManager(mutexName, pipeName))
+                    {
+                        return second.TryAcquire(0);
+                    }
+                }).GetAwaiter().GetResult();
+                Assert(!secondAcquired, "24A 第二个实例应被单例锁拦截");
+
+                // 24B. NamedPipe 参数转发（含带参唤醒与无参唤醒）
+                var receivedArgs = new List<string[]>();
+                var gotFirst = new System.Threading.ManualResetEventSlim(false);
+                var gotSecond = new System.Threading.ManualResetEventSlim(false);
+                primary.SecondaryInstanceActivated += (s, a) =>
+                {
+                    receivedArgs.Add(a);
+                    if (receivedArgs.Count == 1) gotFirst.Set();
+                    else if (receivedArgs.Count == 2) gotSecond.Set();
+                };
+                primary.StartListening();
+
+                bool sent1 = SingleInstanceManager.TryNotifyPrimaryInstance(new[] { "--editor", @"C:\test.png" }, pipeName, 1500);
+                Assert(sent1 && gotFirst.Wait(1500), "24B 主实例应在 1.5s 内收到二次实例带参消息");
+                Assert(receivedArgs[0].Length == 2 &&
+                       receivedArgs[0][0] == "--editor" &&
+                       receivedArgs[0][1] == @"C:\test.png", "24B 转发参数应完整一致");
+
+                bool sent2 = SingleInstanceManager.TryNotifyPrimaryInstance(Array.Empty<string>(), pipeName, 1500);
+                Assert(sent2 && gotSecond.Wait(1500), "24B 主实例应在 1.5s 内收到无参唤醒消息");
+                Assert(receivedArgs[1].Length == 0, "24B 无参唤醒参数列表应为空");
+
+                // 24C. 模拟「以管理员身份重启」交棒（新线程等待旧线程主动 ReleaseLock）
+                var restartedTask = Task.Run(() =>
+                {
+                    using (var restarted = new SingleInstanceManager(mutexName, pipeName))
+                    {
+                        return restarted.TryAcquire(waitTimeoutMs: 3000);
+                    }
+                });
+                System.Threading.Thread.Sleep(120);
+                primary.ReleaseLock();
+                Assert(restartedTask.GetAwaiter().GetResult(), "24C 等待交棒的新实例应在旧实例释放锁后成功接管");
+            }
+
+            Console.WriteLine("  24A-24C 单例互斥锁、NamedPipe 参数转发与管理员重启交棒等待全部通过。");
         }
 
         #endregion

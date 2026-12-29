@@ -27,33 +27,76 @@ namespace MicroWinUICore
                 e.SetObserved();
             };
 
-            Application.EnableVisualStyles();
-            Application.SetCompatibleTextRenderingDefault(false);
+            ParseLaunchArgs(args, out bool waitRestart, out bool openEditor, out string initialPath, out string[] forwardArgs);
 
-            bool openEditor = false;
-            string initialPath = null;
-            if (args != null && args.Length > 0)
+            using (var singleInstance = new SingleInstanceManager())
             {
-                if (string.Equals(args[0], "--editor", StringComparison.OrdinalIgnoreCase))
+                if (!singleInstance.TryAcquire(waitTimeoutMs: waitRestart ? 6000 : 0))
+                {
+                    SingleInstanceManager.TryNotifyPrimaryInstance(forwardArgs);
+                    return;
+                }
+
+                singleInstance.StartListening();
+
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+
+                App app = new();
+
+                using (var context = new TrayApplicationContext(
+                    openEditorOnStart: openEditor,
+                    initialImagePath: initialPath,
+                    singleInstance: singleInstance))
+                {
+                    Application.Run(context);
+                }
+
+                app.Close();
+            }
+        }
+
+        public static void ParseLaunchArgs(
+            string[] rawArgs,
+            out bool waitRestart,
+            out bool openEditor,
+            out string initialPath,
+            out string[] forwardArgs)
+        {
+            waitRestart = false;
+            openEditor = false;
+            initialPath = null;
+
+            var filtered = new System.Collections.Generic.List<string>();
+            if (rawArgs != null)
+            {
+                for (int i = 0; i < rawArgs.Length; i++)
+                {
+                    string a = rawArgs[i];
+                    if (string.IsNullOrEmpty(a)) continue;
+                    if (string.Equals(a, "--wait-restart", StringComparison.OrdinalIgnoreCase))
+                    {
+                        waitRestart = true;
+                        continue;
+                    }
+                    filtered.Add(a);
+                }
+            }
+
+            forwardArgs = filtered.ToArray();
+            if (filtered.Count > 0)
+            {
+                if (string.Equals(filtered[0], "--editor", StringComparison.OrdinalIgnoreCase))
                 {
                     openEditor = true;
-                    if (args.Length > 1) initialPath = args[1];
+                    if (filtered.Count > 1) initialPath = filtered[1];
                 }
                 else
                 {
                     openEditor = true;
-                    initialPath = args[0];
+                    initialPath = filtered[0];
                 }
             }
-
-            App app = new();
-
-            using (var context = new TrayApplicationContext(openEditorOnStart: openEditor, initialImagePath: initialPath))
-            {
-                Application.Run(context);
-            }
-
-            app.Close();
         }
 
         public static string LogExceptionOnly(string source, Exception ex)
