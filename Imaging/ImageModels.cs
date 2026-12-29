@@ -785,6 +785,19 @@ namespace MicroWinUI.Imaging
             PreviewGpuBitmap.SetPixelBytes(subFp16, left, top, width, height);
         }
 
+        /// <summary>
+        /// 释放托管 CPU 像素数组以大幅降低常驻内存，仅保留 GPU FP16 纹理用于显示与按需回读（适用于只读展示的贴图窗口）。
+        /// </summary>
+        public void ReleaseCpuPixelsKeepGpu(bool releaseOriginalSdrBase = false)
+        {
+            if (WorkingGpuBitmap == null) return;
+            WorkingLinearRgba = null;
+            if (releaseOriginalSdrBase)
+            {
+                OriginalSdrBaseLinearRgba = null;
+            }
+        }
+
         public void Dispose()
         {
             if (_disposed) return;

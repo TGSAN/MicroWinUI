@@ -25,6 +25,7 @@ namespace MicroWinUI.Capture
         public int PixelWidth { get; }
         public int PixelHeight { get; }
 
+        private byte[] _rawFp16Bytes;
         private LoadedImageDocument _lazyFullDocument;
 
         public CapturedVirtualDesktop(
@@ -37,6 +38,46 @@ namespace MicroWinUI.Capture
             Topology = topology ?? DisplayMonitorTopology.CaptureCurrent();
             PixelWidth = (int)fullVirtualFp16Bitmap.SizeInPixels.Width;
             PixelHeight = (int)fullVirtualFp16Bitmap.SizeInPixels.Height;
+        }
+
+        /// <summary>
+        /// 懒加载紧凑 FP16 预乘原始字节缓冲（较全屏 float[] 节省 50% 内存且免去整屏解包耗时）
+        /// </summary>
+        public byte[] EnsureRawFp16Bytes()
+        {
+            if (_rawFp16Bytes != null)
+                return _rawFp16Bytes;
+
+            if (FullVirtualFp16Bitmap == null)
+                throw new ObjectDisposedException(nameof(CapturedVirtualDesktop), "全屏 FP16 GPU 纹理已释放且未缓存原始 FP16 字节缓冲。");
+
+            _rawFp16Bytes = FullVirtualFp16Bitmap.GetPixelBytes();
+            return _rawFp16Bytes;
+        }
+
+        /// <summary>
+        /// 单屏且全尺寸匹配时直接将全屏 FP16 GPU 纹理所有权移交屏幕窗口（零额外显存分配与 GPU 拷贝）；
+        /// 多屏或偏移切片则从全屏大图按偏移裁出单屏底图纹理。
+        /// </summary>
+        public CanvasRenderTarget DetachOrCreateMonitorSliceBitmap(MonitorSliceInfo monitor)
+        {
+            if (monitor == null)
+                throw new ArgumentNullException(nameof(monitor));
+
+            if (Topology.Monitors.Count == 1 &&
+                FullVirtualFp16Bitmap != null &&
+                monitor.SliceOffsetX == 0 &&
+                monitor.SliceOffsetY == 0 &&
+                monitor.Width == PixelWidth &&
+                monitor.Height == PixelHeight)
+            {
+                EnsureRawFp16Bytes();
+                var owned = FullVirtualFp16Bitmap;
+                FullVirtualFp16Bitmap = null;
+                return owned;
+            }
+
+            return CreateMonitorSliceBitmap(monitor);
         }
 
         /// <summary>
@@ -82,7 +123,7 @@ namespace MicroWinUI.Capture
             if (_lazyFullDocument != null)
                 return _lazyFullDocument;
 
-            byte[] fp16Bytes = FullVirtualFp16Bitmap.GetPixelBytes();
+            byte[] fp16Bytes = EnsureRawFp16Bytes();
             float[] linearStraight = ColorMath.UnpackFp16PremulToLinearStraight(fp16Bytes, PixelWidth, PixelHeight);
             _lazyFullDocument = new LoadedImageDocument(
                 ImageFileFormat.Jxr,
@@ -101,21 +142,30 @@ namespace MicroWinUI.Capture
         }
 
         /// <summary>
-        /// 在所有屏幕切片与 CPU 线性文档均已就绪后，释放不再需要的全屏 FP16 GPU 纹理以降低显存与内存峰值
+        /// 在所有屏幕切片与 CPU 缓冲（紧凑 FP16 或线性文档）均已就绪后，释放不再需要的全屏 FP16 GPU 纹理以降低显存与内存峰值
         /// </summary>
-        public void ReleaseFullGpuBitmapIfLinearCached()
+        public void ReleaseFullGpuBitmapIfCpuCached()
         {
-            if (_lazyFullDocument != null && FullVirtualFp16Bitmap != null)
+            if ((_rawFp16Bytes != null || _lazyFullDocument != null) && FullVirtualFp16Bitmap != null)
             {
                 FullVirtualFp16Bitmap.Dispose();
                 FullVirtualFp16Bitmap = null;
             }
         }
 
+        /// <summary>
+        /// 兼容旧调用方：释放全屏 FP16 GPU 纹理（若 CPU 侧紧凑 FP16 或线性文档已缓存）
+        /// </summary>
+        public void ReleaseFullGpuBitmapIfLinearCached()
+        {
+            ReleaseFullGpuBitmapIfCpuCached();
+        }
+
         public void Dispose()
         {
             _lazyFullDocument?.Dispose();
             _lazyFullDocument = null;
+            _rawFp16Bytes = null;
             FullVirtualFp16Bitmap?.Dispose();
             FullVirtualFp16Bitmap = null;
         }

@@ -579,6 +579,158 @@ namespace MicroWinUI.Rendering
             return result;
         }
 
+        private static float ComputeSdrPreviewToRelativeScale(DisplayColorState displayState)
+        {
+            float refWhite = (displayState != null && displayState.IsHdrDisplay && displayState.SdrWhiteLevelInNits > 0)
+                ? displayState.SdrWhiteLevelInNits
+                : (float)ColorMath.DefaultSdrReferenceWhiteNits;
+            return (float)(ColorMath.ScRgbWhiteNits / refWhite);
+        }
+
+        private static void ReadFp16PremulPixelToLinearStraight(
+            byte[] fp16Bytes,
+            int width,
+            int x,
+            int y,
+            bool previewSdrLayer,
+            float sdrToRelScale,
+            out float r,
+            out float g,
+            out float b,
+            out float a)
+        {
+            int si = (y * width + x) * 8;
+            float pr = ColorMath.HalfToFloat((ushort)(fp16Bytes[si] | (fp16Bytes[si + 1] << 8)));
+            float pg = ColorMath.HalfToFloat((ushort)(fp16Bytes[si + 2] | (fp16Bytes[si + 3] << 8)));
+            float pb = ColorMath.HalfToFloat((ushort)(fp16Bytes[si + 4] | (fp16Bytes[si + 5] << 8)));
+            float pa = ColorMath.HalfToFloat((ushort)(fp16Bytes[si + 6] | (fp16Bytes[si + 7] << 8)));
+
+            if (pa > 1e-6f && pa < 1.0f)
+            {
+                float invA = 1.0f / pa;
+                r = pr * invA;
+                g = pg * invA;
+                b = pb * invA;
+            }
+            else
+            {
+                r = pa <= 1e-6f ? 0f : pr;
+                g = pa <= 1e-6f ? 0f : pg;
+                b = pa <= 1e-6f ? 0f : pb;
+            }
+            a = ColorMath.Clamp01(pa);
+
+            if (previewSdrLayer)
+            {
+                r = ColorMath.Clamp01(r * sdrToRelScale);
+                g = ColorMath.Clamp01(g * sdrToRelScale);
+                b = ColorMath.Clamp01(b * sdrToRelScale);
+            }
+        }
+
+        /// <summary>
+        /// 直接从紧凑 FP16 预乘字节缓冲采样单个像素（支持在线 SDR 层预览变换，零全图解包与零 SDR 大数组分配）。
+        /// </summary>
+        public static SampledPixelInfo SamplePixelFromFp16(
+            byte[] fp16PremulBytes,
+            int width,
+            int height,
+            int x,
+            int y,
+            ImageColorInfo colorInfo,
+            DisplayColorState displayState,
+            bool previewSdrLayer = false,
+            SdrColorPeakMode peakMode = SdrColorPeakMode.SystemSdrWhite)
+        {
+            if (fp16PremulBytes == null) throw new ArgumentNullException(nameof(fp16PremulBytes));
+            if (width <= 0 || height <= 0) throw new ArgumentOutOfRangeException(nameof(width));
+            if (fp16PremulBytes.Length < width * height * 8) throw new ArgumentException("FP16 缓冲长度不足", nameof(fp16PremulBytes));
+
+            int cx = Math.Max(0, Math.Min(width - 1, x));
+            int cy = Math.Max(0, Math.Min(height - 1, y));
+            float sdrToRel = previewSdrLayer ? ComputeSdrPreviewToRelativeScale(displayState) : 1.0f;
+
+            ReadFp16PremulPixelToLinearStraight(
+                fp16PremulBytes, width, cx, cy, previewSdrLayer, sdrToRel,
+                out float lr, out float lg, out float lb, out float la);
+
+            return CreateSampleFromLinearPixel(
+                cx, cy, lr, lg, lb, la,
+                colorInfo, displayState, previewSdrLayer, peakMode);
+        }
+
+        /// <summary>
+        /// 直接从紧凑 FP16 预乘字节缓冲构建 15×9 放大镜线性工作空间像素缓冲（支持复用目标缓冲实现零托管分配）。
+        /// </summary>
+        public static float[] BuildMagnifierWorkingLinearBufferFromFp16(
+            byte[] fp16PremulBytes,
+            int width,
+            int height,
+            int centerX,
+            int centerY,
+            ImageColorInfo colorInfo,
+            DisplayColorState displayState,
+            bool previewSdrLayer = false,
+            float[] reuseBuffer = null)
+        {
+            const int requiredLen = MagnifierCols * MagnifierRows * 4;
+            float[] result = (reuseBuffer != null && reuseBuffer.Length == requiredLen)
+                ? reuseBuffer
+                : new float[requiredLen];
+
+            if (fp16PremulBytes == null || width <= 0 || height <= 0 || fp16PremulBytes.Length < width * height * 8)
+                return result;
+
+            ComputeScales(colorInfo, displayState, previewSdrLayer, out _, out double workingToSdrUnitScale);
+            double sdrUnitToWorking = workingToSdrUnitScale > 1e-6 ? (1.0 / workingToSdrUnitScale) : 1.0;
+            float sdrToRel = previewSdrLayer ? ComputeSdrPreviewToRelativeScale(displayState) : 1.0f;
+
+            for (int row = 0; row < MagnifierRows; row++)
+            {
+                int sy = centerY + (row - MagnifierCenterRow);
+                for (int col = 0; col < MagnifierCols; col++)
+                {
+                    int sx = centerX + (col - MagnifierCenterCol);
+                    int dstIdx = (row * MagnifierCols + col) * 4;
+
+                    if (sx < 0 || sx >= width || sy < 0 || sy >= height)
+                    {
+                        byte v = ((row + col) % 2 == 0) ? (byte)52 : (byte)68;
+                        float g = (float)(ColorMath.SrgbToLinear(v / 255.0) * sdrUnitToWorking);
+                        result[dstIdx] = g;
+                        result[dstIdx + 1] = g;
+                        result[dstIdx + 2] = g;
+                        result[dstIdx + 3] = 1.0f;
+                        continue;
+                    }
+
+                    ReadFp16PremulPixelToLinearStraight(
+                        fp16PremulBytes, width, sx, sy, previewSdrLayer, sdrToRel,
+                        out float lr, out float lg, out float lb, out float la);
+
+                    if (la >= 0.9999f)
+                    {
+                        result[dstIdx] = lr;
+                        result[dstIdx + 1] = lg;
+                        result[dstIdx + 2] = lb;
+                        result[dstIdx + 3] = 1.0f;
+                    }
+                    else
+                    {
+                        byte v = ((row + col) % 2 == 0) ? (byte)224 : (byte)192;
+                        float bg = (float)(ColorMath.SrgbToLinear(v / 255.0) * sdrUnitToWorking);
+                        float invA = 1.0f - la;
+                        result[dstIdx] = lr * la + bg * invA;
+                        result[dstIdx + 1] = lg * la + bg * invA;
+                        result[dstIdx + 2] = lb * la + bg * invA;
+                        result[dstIdx + 3] = 1.0f;
+                    }
+                }
+            }
+
+            return result;
+        }
+
         public static byte LinearToSrgbByte(double linear)
         {
             double clamped = ColorMath.Clamp01(linear);

@@ -113,9 +113,35 @@ namespace MicroWinUI.Rendering
         private Rect? _lastVectorDirtyRect = null;
 
         private bool _disposed;
+        private ColorManagementProfile _scRgbProfile;
+        private ColorManagementProfile _srgbProfile;
+        private float _cachedPenLutGain = float.NaN;
+        private float[] _cachedPenLut;
 
         public CanvasDevice Device => _device;
         public CanvasSwapChain SwapChain => _swapChain;
+        public bool HasLiveInkOverlay => _liveOverlayMode != LiveInkOverlayMode.None;
+
+        private float[] GetOrBuildPenLut(float gain)
+        {
+            if (Math.Abs(gain - 1.0f) < 1e-4f)
+                return SrgbToLinearLut;
+            if (_cachedPenLut != null && Math.Abs(_cachedPenLutGain - gain) < 1e-4f)
+                return _cachedPenLut;
+            _cachedPenLutGain = gain;
+            _cachedPenLut = BuildSrgbToLinearLut(gain);
+            return _cachedPenLut;
+        }
+
+        private void EnsureCachedColorProfiles(DirectXPixelFormat targetFormat)
+        {
+            if (targetFormat == DirectXPixelFormat.R16G16B16A16Float)
+                return;
+            if (_scRgbProfile == null)
+                _scRgbProfile = new ColorManagementProfile(CanvasColorSpace.ScRgb);
+            if (_srgbProfile == null)
+                _srgbProfile = new ColorManagementProfile(CanvasColorSpace.Srgb);
+        }
 
         public Win2DImageRenderer(CanvasDevice device = null)
         {
@@ -878,6 +904,13 @@ namespace MicroWinUI.Rendering
             // 将 SwapChain 物理像素映射到面板逻辑尺寸（SwapChainPanel 会自动叠加 CompositionScale）
             _swapChain.TransformMatrix = ComputeSwapChainTransform(logicalWidth, logicalHeight, targetPxW, targetPxH);
 
+            bool needColorProfiles = targetFormat != DirectXPixelFormat.R16G16B16A16Float &&
+                (display == null || display.ColorKind == AdvancedColorKind.StandardDynamicRange);
+            if (needColorProfiles)
+            {
+                EnsureCachedColorProfiles(targetFormat);
+            }
+
             var destRect = new Rect(0, 0, targetPxW, targetPxH);
             using (var ds = _swapChain.CreateDrawingSession(Colors.Transparent))
             {
@@ -891,7 +924,9 @@ namespace MicroWinUI.Rendering
                     drawCheckerboard: drawCheckerboard,
                     liveHighlighterMaskBgra: _liveOverlayMode == LiveInkOverlayMode.HighlighterMultiply ? _liveMaskRt : null,
                     liveSourceOverInkBgra: _liveOverlayMode == LiveInkOverlayMode.SourceOverLinear ? _liveMaskRt : null,
-                    liveSourceOverWhiteGain: _liveOverlayWhiteGain);
+                    liveSourceOverWhiteGain: _liveOverlayWhiteGain,
+                    cachedScRgbProfile: needColorProfiles ? _scRgbProfile : null,
+                    cachedSrgbProfile: needColorProfiles ? _srgbProfile : null);
 
                 afterRenderOverlay?.Invoke(ds, destRect, display, targetFormat);
             }
@@ -1061,9 +1096,7 @@ namespace MicroWinUI.Rendering
             }
 
             // 3. 合成矢量标注：静态层未变且脏区面积 < 65% 时走极速局部脏区合成
-            float[] penLut = Math.Abs(inkWhiteGain - 1.0f) < 1e-4f
-                ? SrgbToLinearLut
-                : BuildSrgbToLinearLut(inkWhiteGain);
+            float[] penLut = GetOrBuildPenLut(inkWhiteGain);
 
             Matrix3x2 vectorTransform = (Math.Abs(viewportOffsetPx.X) > 0.001f || Math.Abs(viewportOffsetPx.Y) > 0.001f)
                 ? Matrix3x2.CreateTranslation(-viewportOffsetPx.X, -viewportOffsetPx.Y)
@@ -1598,7 +1631,9 @@ namespace MicroWinUI.Rendering
             bool drawCheckerboard = false,
             CanvasBitmap liveHighlighterMaskBgra = null,
             CanvasBitmap liveSourceOverInkBgra = null,
-            float liveSourceOverWhiteGain = 1.0f)
+            float liveSourceOverWhiteGain = 1.0f,
+            ColorManagementProfile cachedScRgbProfile = null,
+            ColorManagementProfile cachedSrgbProfile = null)
         {
             if (ds == null || workingBitmap == null) return;
             colorInfo ??= new ImageColorInfo();
@@ -1782,17 +1817,19 @@ namespace MicroWinUI.Rendering
 
                     if (!isFp16Target)
                     {
+                        var srcProf = cachedScRgbProfile ?? new ColorManagementProfile(CanvasColorSpace.ScRgb);
+                        var dstProf = cachedSrgbProfile ?? new ColorManagementProfile(CanvasColorSpace.Srgb);
                         var cm = new ColorManagementEffect
                         {
                             Source = current,
-                            SourceColorProfile = new ColorManagementProfile(CanvasColorSpace.ScRgb),
-                            OutputColorProfile = new ColorManagementProfile(CanvasColorSpace.Srgb),
+                            SourceColorProfile = srcProf,
+                            OutputColorProfile = dstProf,
                             AlphaMode = CanvasAlphaMode.Premultiplied,
                             BufferPrecision = CanvasBufferPrecision.Precision16Float,
                             Quality = ColorManagementEffectQuality.Normal
                         };
-                        disposables.Add(cm.SourceColorProfile);
-                        disposables.Add(cm.OutputColorProfile);
+                        if (cachedScRgbProfile == null) disposables.Add(srcProf);
+                        if (cachedSrgbProfile == null) disposables.Add(dstProf);
                         disposables.Add(cm);
                         current = cm;
                     }
@@ -1956,6 +1993,11 @@ namespace MicroWinUI.Rendering
             _sdrBaseH = 0;
             _liveMaskRt?.Dispose();
             _liveMaskRt = null;
+            _scRgbProfile?.Dispose();
+            _scRgbProfile = null;
+            _srgbProfile?.Dispose();
+            _srgbProfile = null;
+            _cachedPenLut = null;
             _swapChain?.Dispose();
             _swapChain = null;
         }

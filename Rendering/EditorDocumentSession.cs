@@ -383,6 +383,79 @@ namespace MicroWinUI.Rendering
                 Buffer.BlockCopy(src, srcOff * sizeof(float), dst, dstOff * sizeof(float), rowFloats * sizeof(float));
             }
 
+            return BuildSubRegionDocumentAndTranslate(
+                dst,
+                x, y, w, h,
+                fullDoc.OriginalSdrBaseLinearRgba,
+                srcW, srcH,
+                isPureSdrRegion,
+                device,
+                out outStrokes,
+                out outZOrders,
+                out outAnnotations,
+                createGpuBitmap,
+                normalizationPlan);
+        }
+
+        /// <summary>
+        /// 直接从紧凑 FP16 预乘缓冲按物理像素矩形解包导出独立 LoadedImageDocument，避免整屏解包分配。
+        /// </summary>
+        public LoadedImageDocument ExportSubRegionFromFp16(
+            byte[] fullFp16Bytes,
+            int srcW,
+            int srcH,
+            Rect cropPx,
+            bool isPureSdrRegion,
+            CanvasDevice device,
+            out List<InkStroke> outStrokes,
+            out List<long> outZOrders,
+            out List<VectorAnnotation> outAnnotations,
+            bool createGpuBitmap = true,
+            CrossScreenNormalizationPlan normalizationPlan = null)
+        {
+            if (fullFp16Bytes == null) throw new ArgumentNullException(nameof(fullFp16Bytes));
+            if (srcW <= 0 || srcH <= 0) throw new ArgumentOutOfRangeException(nameof(srcW));
+
+            int x = Math.Max(0, Math.Min(srcW - 1, (int)Math.Round(cropPx.X)));
+            int y = Math.Max(0, Math.Min(srcH - 1, (int)Math.Round(cropPx.Y)));
+            int w = Math.Max(1, Math.Min(srcW - x, (int)Math.Round(cropPx.Width)));
+            int h = Math.Max(1, Math.Min(srcH - y, (int)Math.Round(cropPx.Height)));
+
+            float[] dst = ColorMath.UnpackFp16PremulRegionToLinearStraight(fullFp16Bytes, srcW, srcH, x, y, w, h);
+
+            return BuildSubRegionDocumentAndTranslate(
+                dst,
+                x, y, w, h,
+                optionalFullOriginalSdrBase: null,
+                srcW, srcH,
+                isPureSdrRegion,
+                device,
+                out outStrokes,
+                out outZOrders,
+                out outAnnotations,
+                createGpuBitmap,
+                normalizationPlan);
+        }
+
+        private LoadedImageDocument BuildSubRegionDocumentAndTranslate(
+            float[] dst,
+            int x,
+            int y,
+            int w,
+            int h,
+            float[] optionalFullOriginalSdrBase,
+            int srcW,
+            int srcH,
+            bool isPureSdrRegion,
+            CanvasDevice device,
+            out List<InkStroke> outStrokes,
+            out List<long> outZOrders,
+            out List<VectorAnnotation> outAnnotations,
+            bool createGpuBitmap,
+            CrossScreenNormalizationPlan normalizationPlan)
+        {
+            int rowFloats = w * 4;
+
             if (!isPureSdrRegion && normalizationPlan != null && normalizationPlan.IsApplied)
             {
                 ApplyCrossScreenNormalization(dst, x, y, w, h, normalizationPlan);
@@ -424,15 +497,14 @@ namespace MicroWinUI.Rendering
             }
 
             // 若源全图带有原 SDR 层（少见，主要用于自测或编辑回传），同步裁切
-            if (fullDoc.OriginalSdrBaseLinearRgba != null && fullDoc.OriginalSdrBaseLinearRgba.Length == srcW * srcH * 4)
+            if (optionalFullOriginalSdrBase != null && optionalFullOriginalSdrBase.Length == srcW * srcH * 4)
             {
-                float[] sdrSrc = fullDoc.OriginalSdrBaseLinearRgba;
                 float[] sdrDst = new float[w * h * 4];
                 for (int row = 0; row < h; row++)
                 {
                     int srcOff = ((y + row) * srcW + x) * 4;
                     int dstOff = row * rowFloats;
-                    Buffer.BlockCopy(sdrSrc, srcOff * sizeof(float), sdrDst, dstOff * sizeof(float), rowFloats * sizeof(float));
+                    Buffer.BlockCopy(optionalFullOriginalSdrBase, srcOff * sizeof(float), sdrDst, dstOff * sizeof(float), rowFloats * sizeof(float));
                 }
                 subDoc.SetOriginalSdrBase(sdrDst);
             }

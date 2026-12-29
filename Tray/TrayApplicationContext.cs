@@ -32,6 +32,7 @@ namespace MicroWinUI.Tray
         private readonly Timer _screenshotDelayTimer;
         private readonly Timer _deferredActionTimer;
         private readonly Timer _idleTrimTimer;
+        private readonly Timer _postSessionLohTrimTimer;
         private Action _pendingDeferredAction;
 
         private TrayContextMenuWindow _menuWindow;
@@ -110,6 +111,16 @@ namespace MicroWinUI.Tray
             {
                 _idleTrimTimer.Stop();
                 PerformIdleMemoryTrimIfIdle();
+            };
+
+            _postSessionLohTrimTimer = new Timer { Interval = 600 };
+            _postSessionLohTrimTimer.Tick += (s, e) =>
+            {
+                _postSessionLohTrimTimer.Stop();
+                if (!_isExiting && !IsCompletelyIdle())
+                {
+                    IdleMemoryTrimmer.CompactManagedLohOnly();
+                }
             };
 
             _notifyIcon = new NotifyIcon
@@ -466,7 +477,16 @@ namespace MicroWinUI.Tray
                 _screenshotSession.SessionEnded += (s, e) =>
                 {
                     _screenshotSession = null;
-                    ScheduleIdleMemoryTrim();
+                    if (IsCompletelyIdle())
+                    {
+                        ScheduleIdleMemoryTrim();
+                    }
+                    else
+                    {
+                        // 截图转贴图/编辑器时仅回收刚刚结束的会话遗留的废弃 LOH 大数组，不影响活跃 GPU 渲染
+                        _postSessionLohTrimTimer.Stop();
+                        _postSessionLohTrimTimer.Start();
+                    }
                 };
 
                 var excludedHwnds = new List<IntPtr>();
@@ -559,6 +579,9 @@ namespace MicroWinUI.Tray
 
             _idleTrimTimer.Stop();
             _idleTrimTimer.Dispose();
+
+            _postSessionLohTrimTimer.Stop();
+            _postSessionLohTrimTimer.Dispose();
 
             var screenshotSession = _screenshotSession;
             _screenshotSession = null;

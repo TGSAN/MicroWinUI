@@ -58,7 +58,13 @@ namespace MicroWinUI.Screenshot
         private ColorDetailWindow _colorDetailWindow;
         private ScreenshotKeyFilter _keyFilter;
         private bool _previewSdrLayer = false;
-        private float[] _cachedSdrLinearBuffer = null;
+        private static readonly ImageColorInfo FullCaptureColorInfo = new ImageColorInfo
+        {
+            Kind = ColorEncodingKind.ScRgbLinear,
+            LuminanceReference = LuminanceReference.HdrAbsolute80Nits,
+            IsHdr = true
+        };
+        private readonly float[] _magnifierLinearReuseBuf = new float[ColorSampler.MagnifierCols * ColorSampler.MagnifierRows * 4];
 
         private ScreenshotToolMode _activeTool = ScreenshotToolMode.Select;
         private bool _hasSelection = false;
@@ -145,11 +151,11 @@ namespace MicroWinUI.Screenshot
             var topo = _captured.Topology;
             _windowSnapshot = WindowSnapSnapshot.CaptureCurrentDesktop(topo, excludedHwnds);
 
-            // 全部屏幕同时创建全屏切片覆盖窗
+            // 全部屏幕同时创建全屏切片覆盖窗（单屏直接移交所有权零显存拷贝）
             for (int i = 0; i < topo.Monitors.Count; i++)
             {
                 var mon = topo.Monitors[i];
-                var slice = _captured.CreateMonitorSliceBitmap(mon);
+                var slice = _captured.DetachOrCreateMonitorSliceBitmap(mon);
                 var win = new ScreenshotScreenWindow(this, mon, slice, _device);
                 _screenWindows.Add(win);
             }
@@ -203,8 +209,9 @@ namespace MicroWinUI.Screenshot
             UpdateHoverSnapTarget(GetVirtualCursorPx(), resetIndexIfPrimaryChanged: true, animate: false);
 
             RenderAllScreensNow(syncVBlank: true);
+            _captured?.EnsureRawFp16Bytes();
             UpdateColorPickerAt(GetVirtualCursorPx(), Cursor.Position, showDetail: false, showClickForDetailHint: false);
-            _captured?.ReleaseFullGpuBitmapIfLinearCached();
+            _captured?.ReleaseFullGpuBitmapIfCpuCached();
         }
 
         private EditorStateSnapshot CaptureCurrentSnapshot(string actionName)
@@ -2028,10 +2035,12 @@ namespace MicroWinUI.Screenshot
 
         private void UpdateColorPickerAt(Point vPt, System.Drawing.Point screenPt, bool showDetail = false, bool showClickForDetailHint = true)
         {
-            var fullDoc = _captured.EnsureFullLinearDocument();
+            byte[] fp16Bytes = _captured.EnsureRawFp16Bytes();
+            int imgW = _captured.PixelWidth;
+            int imgH = _captured.PixelHeight;
 
-            int px = Math.Max(0, Math.Min(fullDoc.PixelWidth - 1, (int)Math.Floor(vPt.X)));
-            int py = Math.Max(0, Math.Min(fullDoc.PixelHeight - 1, (int)Math.Floor(vPt.Y)));
+            int px = Math.Max(0, Math.Min(imgW - 1, (int)Math.Floor(vPt.X)));
+            int py = Math.Max(0, Math.Min(imgH - 1, (int)Math.Floor(vPt.Y)));
             MagnifierSelectionBoundaryOverlay? selBoundary = null;
             bool isResizing = _activeTool == ScreenshotToolMode.Select && _dragMode == DragMode.ResizingSelection;
             bool isDraggingNew = _activeTool == ScreenshotToolMode.Select &&
@@ -2074,10 +2083,10 @@ namespace MicroWinUI.Screenshot
                 }
 
                 ColorPickerMagnifierRenderer.ComputeSelectionResizeSamplePixel(
-                    px, py, _selectionVirtualPx, fullDoc.PixelWidth, fullDoc.PixelHeight,
+                    px, py, _selectionVirtualPx, imgW, imgH,
                     pinLeft, pinRight, pinTop, pinBottom, out px, out py);
                 selBoundary = ColorPickerMagnifierRenderer.ComputeSelectionBoundaryOverlay(
-                    px, py, _selectionVirtualPx, fullDoc.PixelWidth, fullDoc.PixelHeight);
+                    px, py, _selectionVirtualPx, imgW, imgH);
             }
 
             var analysis = _captured.Topology.AnalyzeSelectionRegion(new Rect(px, py, 1, 1));
@@ -2085,27 +2094,13 @@ namespace MicroWinUI.Screenshot
             var peakMode = ColorPickerPreferences.CurrentPeakMode;
 
             bool useSdrLayer = _previewSdrLayer && disp != null && disp.IsHdrDisplay;
-            float[] sourceLinear = fullDoc.WorkingLinearRgba;
-            if (useSdrLayer)
-            {
-                if (_cachedSdrLinearBuffer == null)
-                {
-                    var sdrSettings = new UltraHdrSdrLayerSettings
-                    {
-                        ReferenceWhiteMode = SdrReferenceWhiteMode.SystemSdrWhite,
-                        PreserveSdrUnchanged = true
-                    };
-                    _cachedSdrLinearBuffer = ImageEditorPipeline.BuildUltraHdrSdrBaseLinearRgba(fullDoc, sdrSettings, disp);
-                }
-                sourceLinear = _cachedSdrLinearBuffer;
-            }
 
-            var sample = ColorSampler.SamplePixel(
-                sourceLinear, fullDoc.PixelWidth, fullDoc.PixelHeight, px, py,
-                fullDoc.ColorInfo, disp, previewSdrLayer: useSdrLayer, peakMode);
-            var grid = ColorSampler.BuildMagnifierWorkingLinearBuffer(
-                sourceLinear, fullDoc.PixelWidth, fullDoc.PixelHeight, px, py,
-                fullDoc.ColorInfo, disp, previewSdrLayer: useSdrLayer);
+            var sample = ColorSampler.SamplePixelFromFp16(
+                fp16Bytes, imgW, imgH, px, py,
+                FullCaptureColorInfo, disp, previewSdrLayer: useSdrLayer, peakMode);
+            var grid = ColorSampler.BuildMagnifierWorkingLinearBufferFromFp16(
+                fp16Bytes, imgW, imgH, px, py,
+                FullCaptureColorInfo, disp, previewSdrLayer: useSdrLayer, reuseBuffer: _magnifierLinearReuseBuf);
 
             _lastSampledPixel = sample;
 
@@ -2114,7 +2109,7 @@ namespace MicroWinUI.Screenshot
                 _colorPickerPopup = new ScreenshotColorPickerPopupWindow(_device, _captured.Topology);
             }
             bool justShown = _colorPickerPopup.UpdateSampleAndPosition(
-                screenPt, sample, grid, fullDoc.ColorInfo, disp, ColorPickerPreferences.CurrentFormat, peakMode,
+                screenPt, sample, grid, FullCaptureColorInfo, disp, ColorPickerPreferences.CurrentFormat, peakMode,
                 previewSdrLayer: useSdrLayer, showClickForDetailHint: showClickForDetailHint, selectionBoundary: selBoundary);
             if (justShown)
             {
@@ -2128,7 +2123,7 @@ namespace MicroWinUI.Screenshot
                     _colorDetailWindow = new ColorDetailWindow(_device);
                 }
                 bool wasDetailVisible = _colorDetailWindow.Visible;
-                _colorDetailWindow.UpdateColor(sample, fullDoc.ColorInfo, disp, peakMode, previewSdrLayer: useSdrLayer);
+                _colorDetailWindow.UpdateColor(sample, FullCaptureColorInfo, disp, peakMode, previewSdrLayer: useSdrLayer);
                 if (!wasDetailVisible)
                 {
                     _colorDetailWindow.PositionNearScreenPoint(screenPt);
@@ -2246,7 +2241,7 @@ namespace MicroWinUI.Screenshot
             bool createGpuBitmap = true)
         {
             CommitTextEditingIfActive();
-            var fullDoc = _captured.EnsureFullLinearDocument();
+            byte[] fp16Bytes = _captured.EnsureRawFp16Bytes();
             var analysis = _captured.Topology.AnalyzeSelectionRegion(_selectionVirtualPx);
             effectiveDisplay = analysis.EffectiveDisplayState;
 
@@ -2272,8 +2267,10 @@ namespace MicroWinUI.Screenshot
                 };
             }
 
-            return _session.ExportSubRegion(
-                fullDoc,
+            return _session.ExportSubRegionFromFp16(
+                fp16Bytes,
+                _captured.PixelWidth,
+                _captured.PixelHeight,
                 _selectionVirtualPx,
                 analysis.IsPureSdrRegion,
                 _device,
@@ -2348,13 +2345,7 @@ namespace MicroWinUI.Screenshot
                     float[] hdrOrMain = ImageEditorPipeline.CompositeInkToLinearRgba(
                         subDoc, strokes, subDoc.PixelWidth, subDoc.PixelHeight, disp, _device, anns, zOrders);
 
-                    float[] sdrBase = null;
-                    if (subDoc.ColorInfo.IsHdr)
-                    {
-                        sdrBase = ImageEditorPipeline.CompositeUltraHdrSdrLayerRgba(
-                            subDoc, strokes, subDoc.PixelWidth, subDoc.PixelHeight, _device, anns, disp, zOrders);
-                    }
-
+                    // 贴图无需预先烘焙并常驻整张 SDR 层 float[]（保存/复制时按默认参数实时生成，节省 50% 贴图常驻内存与创建时间）
                     bakedDoc = new LoadedImageDocument(
                         subDoc.OriginalFormat,
                         subDoc.PixelWidth,
@@ -2368,10 +2359,6 @@ namespace MicroWinUI.Screenshot
                         ExifBytes = subDoc.ExifBytes,
                         HasAlpha = subDoc.HasAlpha
                     };
-                    if (sdrBase != null)
-                    {
-                        bakedDoc.SetOriginalSdrBase(sdrBase);
-                    }
                 }
             }
             catch (Exception ex)
@@ -2674,7 +2661,6 @@ namespace MicroWinUI.Screenshot
                 _toolbarWindow = null;
             }
 
-            _cachedSdrLinearBuffer = null;
             _windowSnapshot = null;
             _activeSnapGuides = null;
             _isHoverSnapAnimating = false;

@@ -185,6 +185,12 @@ namespace MicroWinUI.Pin
             Location = new System.Drawing.Point(initX, initY);
             Size = new System.Drawing.Size(initW, initH);
             UpdateCurrentMonitorDisplay();
+
+            // 贴图仅作只读展示与按需 GPU 回读导出，上传 GPU 后立即释放大块托管 CPU 像素数组
+            if (_payload.Kind == PinContentKind.Image && _payload.ImageDocument != null)
+            {
+                _payload.ImageDocument.ReleaseCpuPixelsKeepGpu(releaseOriginalSdrBase: false);
+            }
         }
 
         private void ComputeInitialGeometry(
@@ -780,7 +786,7 @@ namespace MicroWinUI.Pin
             ShowHud(enabled ? "阴影已开启" : "阴影已关闭");
         }
 
-        private LoadedImageDocument BuildExportableDocumentForCopyOrSave()
+        private LoadedImageDocument BuildExportableDocumentForCopyOrSave(bool createGpuBitmap = true)
         {
             if (_payload.Kind == PinContentKind.Image && _payload.ImageDocument != null)
             {
@@ -792,7 +798,14 @@ namespace MicroWinUI.Pin
                 int h = (int)bmp.SizeInPixels.Height;
                 float[] lin = ExtractLinearRgbaFromBitmap(bmp, w, h);
 
-                var outDoc = new LoadedImageDocument(doc.OriginalFormat, w, h, lin, doc.ColorInfo, _device)
+                var outDoc = new LoadedImageDocument(
+                    doc.OriginalFormat,
+                    w,
+                    h,
+                    lin,
+                    doc.ColorInfo.Clone(),
+                    createGpuBitmap ? _device : null,
+                    calculateLuminanceStats: createGpuBitmap)
                 {
                     DpiX = doc.DpiX,
                     DpiY = doc.DpiY,
@@ -840,7 +853,14 @@ namespace MicroWinUI.Pin
                     }
                 }
                 float[] lin = ExtractLinearRgbaFromBitmap(rt, pxW, pxH);
-                return new LoadedImageDocument(isHdrColor ? ImageFileFormat.UltraHdrPng : ImageFileFormat.Png, pxW, pxH, lin, info, _device);
+                return new LoadedImageDocument(
+                    isHdrColor ? ImageFileFormat.UltraHdrPng : ImageFileFormat.Png,
+                    pxW,
+                    pxH,
+                    lin,
+                    info,
+                    createGpuBitmap ? _device : null,
+                    calculateLuminanceStats: createGpuBitmap);
             }
         }
 
@@ -854,7 +874,7 @@ namespace MicroWinUI.Pin
         {
             try
             {
-                using (var exportDoc = BuildExportableDocumentForCopyOrSave())
+                using (var exportDoc = BuildExportableDocumentForCopyOrSave(createGpuBitmap: false))
                 {
                     if (exportDoc == null) return;
                     bool ok = await ImageSaveHelper.CopyDocumentToClipboardAsync(
@@ -894,7 +914,7 @@ namespace MicroWinUI.Pin
             _isSaving = true;
             try
             {
-                using (var exportDoc = BuildExportableDocumentForCopyOrSave())
+                using (var exportDoc = BuildExportableDocumentForCopyOrSave(createGpuBitmap: false))
                 {
                     if (exportDoc == null) return;
                     string stamp = DateTime.Now.ToString("yyyy-MM-dd_HHmmss");
@@ -925,7 +945,7 @@ namespace MicroWinUI.Pin
         private void OpenInEditor()
         {
             if (_payload.Kind != PinContentKind.Image || _payload.ImageDocument == null) return;
-            var exportDoc = BuildExportableDocumentForCopyOrSave();
+            var exportDoc = BuildExportableDocumentForCopyOrSave(createGpuBitmap: true);
             if (exportDoc != null)
             {
                 OpenInEditorRequested?.Invoke(this, exportDoc);

@@ -23,6 +23,19 @@ namespace MicroWinUI.Rendering
             IntPtr dwMaximumWorkingSetSize,
             uint flags);
 
+        /// <summary>
+        /// 仅压缩托管 LOH 回收已废弃的大数组（不 Trim GPU 设备也不强缩活跃工作集），适用于刚结束截图但仍有贴图或编辑器活跃时。
+        /// </summary>
+        public static void CompactManagedLohOnly()
+        {
+            try
+            {
+                GCSettings.LargeObjectHeapCompactionMode = GCLargeObjectHeapCompactionMode.CompactOnce;
+                GC.Collect(GC.MaxGeneration, GCCollectionMode.Forced, blocking: true, compacting: true);
+            }
+            catch { }
+        }
+
         public static void TrimForIdle(
             bool trimGpuDevice = true,
             bool compactLoh = true,

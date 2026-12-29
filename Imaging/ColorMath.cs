@@ -832,18 +832,42 @@ namespace MicroWinUI.Imaging
 
         public static float[] UnpackFp16PremulToLinearStraight(byte[] fp16Bytes, int width, int height)
         {
-            int pixelCount = width * height;
+            return UnpackFp16PremulRegionToLinearStraight(fp16Bytes, width, height, 0, 0, width, height);
+        }
+
+        /// <summary>
+        /// 仅从紧凑 FP16 预乘缓冲中解包并反预乘指定矩形区域到线性光 Straight Alpha float[]，
+        /// 避免为了导出选区而整张全屏解包产生 132–265 MB 临时 LOH 分配。
+        /// </summary>
+        public static float[] UnpackFp16PremulRegionToLinearStraight(
+            byte[] fp16Bytes,
+            int srcWidth,
+            int srcHeight,
+            int cropX,
+            int cropY,
+            int cropWidth,
+            int cropHeight)
+        {
+            if (fp16Bytes == null) throw new ArgumentNullException(nameof(fp16Bytes));
+            if (srcWidth <= 0 || srcHeight <= 0) throw new ArgumentOutOfRangeException(nameof(srcWidth));
+            if (cropX < 0 || cropY < 0 || cropWidth <= 0 || cropHeight <= 0 ||
+                cropX + cropWidth > srcWidth || cropY + cropHeight > srcHeight)
+                throw new ArgumentOutOfRangeException(nameof(cropWidth), "裁剪区域超出 FP16 源图像边界");
+            if (fp16Bytes.Length < srcWidth * srcHeight * 8)
+                throw new ArgumentException("FP16 缓冲长度不足", nameof(fp16Bytes));
+
+            int pixelCount = cropWidth * cropHeight;
             float[] dst = new float[pixelCount * 4];
             var lut = HalfToFloatLut;
 
             void UnpackRow(int row)
             {
-                int rowStart = row * width;
-                int rowEnd = rowStart + width;
-                for (int p = rowStart; p < rowEnd; p++)
+                int srcRowBase = ((cropY + row) * srcWidth + cropX) * 8;
+                int dstRowBase = row * cropWidth * 4;
+                for (int col = 0; col < cropWidth; col++)
                 {
-                    int si = p * 8;
-                    int di = p * 4;
+                    int si = srcRowBase + col * 8;
+                    int di = dstRowBase + col * 4;
                     float r = lut[fp16Bytes[si] | (fp16Bytes[si + 1] << 8)];
                     float g = lut[fp16Bytes[si + 2] | (fp16Bytes[si + 3] << 8)];
                     float b = lut[fp16Bytes[si + 4] | (fp16Bytes[si + 5] << 8)];
@@ -867,11 +891,11 @@ namespace MicroWinUI.Imaging
 
             if (pixelCount >= 65536)
             {
-                Parallel.For(0, height, UnpackRow);
+                Parallel.For(0, cropHeight, UnpackRow);
             }
             else
             {
-                for (int row = 0; row < height; row++)
+                for (int row = 0; row < cropHeight; row++)
                 {
                     UnpackRow(row);
                 }

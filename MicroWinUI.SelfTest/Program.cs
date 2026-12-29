@@ -4731,7 +4731,103 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                 }
             }
 
-            Console.WriteLine("  20A-20J 共享会话、异形双屏切片、切割导出、实机拓扑、共享交互几何、文字增量无残影、防重叠避让、SDR 80 nits 捕获、窗口吸附与跨屏白点归一化全部通过。");
+            // 20K. 紧凑 FP16 直解选区、直采色（含在线 SDR 层预览与复用缓冲）及 ExportSubRegionFromFp16 等价性验证
+            {
+                const int fw = 32, fh = 24;
+                float[] fullLin = new float[fw * fh * 4];
+                for (int y = 0; y < fh; y++)
+                {
+                    for (int x = 0; x < fw; x++)
+                    {
+                        int idx = (y * fw + x) * 4;
+                        fullLin[idx] = (x < 16 ? 2.0f : 1.0f) + y * 0.05f;
+                        fullLin[idx + 1] = 0.25f + (x % 8) * 0.1f;
+                        fullLin[idx + 2] = (x < 16 ? 5.0f : 0.8f);
+                        fullLin[idx + 3] = (x == 5 && y == 5) ? 0.5f : 1.0f;
+                    }
+                }
+                byte[] fullFp16 = ColorMath.PackLinearStraightToFp16Premul(fullLin, fw, fh);
+                float[] roundLin = ColorMath.UnpackFp16PremulToLinearStraight(fullFp16, fw, fh);
+
+                // 验证局部直解与全图解包+裁切逐像素误差为 0
+                const int cx = 6, cy = 4, cw = 18, ch = 12;
+                float[] reg = ColorMath.UnpackFp16PremulRegionToLinearStraight(fullFp16, fw, fh, cx, cy, cw, ch);
+                double maxRegErr = 0.0;
+                for (int y = 0; y < ch; y++)
+                {
+                    for (int x = 0; x < cw; x++)
+                    {
+                        int si = ((cy + y) * fw + (cx + x)) * 4;
+                        int di = (y * cw + x) * 4;
+                        for (int c = 0; c < 4; c++)
+                        {
+                            double err = Math.Abs(reg[di + c] - roundLin[si + c]);
+                            if (err > maxRegErr) maxRegErr = err;
+                        }
+                    }
+                }
+                AssertNear(maxRegErr, 0.0, 1e-6, "20K FP16 局部直解 vs 全图解包裁切");
+
+                // 验证 SamplePixelFromFp16 与 BuildMagnifierWorkingLinearBufferFromFp16（HDR 与在线 SDR 预览双模式 + 缓冲复用）
+                var hdrInfo20K = new ImageColorInfo { Kind = ColorEncodingKind.ScRgbLinear, LuminanceReference = LuminanceReference.HdrAbsolute80Nits, IsHdr = true };
+                var hdrDisp20K = DisplayColorState.CreateSimulatedHdr(160f, 1000f);
+                var sdrSettings20K = new UltraHdrSdrLayerSettings { ReferenceWhiteMode = SdrReferenceWhiteMode.SystemSdrWhite, PreserveSdrUnchanged = true };
+                var reuseBuf = new float[ColorSampler.MagnifierCols * ColorSampler.MagnifierRows * 4];
+
+                using (var fullDocK = new LoadedImageDocument(ImageFileFormat.Jxr, fw, fh, roundLin, hdrInfo20K, device: null, calculateLuminanceStats: false))
+                {
+                    float[] sdrFullRef = ImageEditorPipeline.BuildUltraHdrSdrBaseLinearRgba(fullDocK, sdrSettings20K, hdrDisp20K);
+
+                    foreach (bool previewSdr in new[] { false, true })
+                    {
+                        float[] refSrc = previewSdr ? sdrFullRef : roundLin;
+                        var refSample = ColorSampler.SamplePixel(refSrc, fw, fh, 5, 5, hdrInfo20K, hdrDisp20K, previewSdrLayer: previewSdr);
+                        var fpSample = ColorSampler.SamplePixelFromFp16(fullFp16, fw, fh, 5, 5, hdrInfo20K, hdrDisp20K, previewSdrLayer: previewSdr);
+                        AssertNear(fpSample.Float32R, refSample.Float32R, 1e-5, $"20K 采样 R (sdr={previewSdr})");
+                        AssertNear(fpSample.Float32G, refSample.Float32G, 1e-5, $"20K 采样 G (sdr={previewSdr})");
+                        AssertNear(fpSample.Float32B, refSample.Float32B, 1e-5, $"20K 采样 B (sdr={previewSdr})");
+                        AssertNear(fpSample.Alpha, refSample.Alpha, 1e-5, $"20K 采样 A (sdr={previewSdr})");
+
+                        var refGrid = ColorSampler.BuildMagnifierWorkingLinearBuffer(refSrc, fw, fh, 2, 2, hdrInfo20K, hdrDisp20K, previewSdrLayer: previewSdr);
+                        var fpGrid = ColorSampler.BuildMagnifierWorkingLinearBufferFromFp16(fullFp16, fw, fh, 2, 2, hdrInfo20K, hdrDisp20K, previewSdrLayer: previewSdr, reuseBuffer: reuseBuf);
+                        Assert(ReferenceEquals(fpGrid, reuseBuf), "20K 放大镜缓冲应严格复用传入数组");
+
+                        double maxGridErr = 0.0;
+                        for (int i = 0; i < refGrid.Length; i++)
+                        {
+                            double err = Math.Abs(fpGrid[i] - refGrid[i]);
+                            if (err > maxGridErr) maxGridErr = err;
+                        }
+                        AssertNear(maxGridErr, 0.0, 1e-5, $"20K 放大镜网格 (sdr={previewSdr})");
+                    }
+
+                    // 验证 ExportSubRegionFromFp16 与 ExportSubRegion（含跨屏归一化 + 矢量标注平移）等价
+                    var topo20K = new DisplayMonitorTopology { VirtualLeft = 0, VirtualTop = 0, VirtualWidth = fw, VirtualHeight = fh };
+                    topo20K.Monitors.Add(new MonitorSliceInfo { DeviceName = "HDR_P", Left = 0, Top = 0, Width = 16, Height = fh, SliceOffsetX = 0, SliceOffsetY = 0, IsPrimary = true, ColorState = DisplayColorState.CreateSimulatedHdr(160f, 1000f) });
+                    topo20K.Monitors.Add(new MonitorSliceInfo { DeviceName = "SDR_S", Left = 16, Top = 0, Width = 16, Height = fh, SliceOffsetX = 16, SliceOffsetY = 0, IsPrimary = false, ColorState = DisplayColorState.CreateSimulatedSdr() });
+                    var sess20K = new EditorDocumentSession();
+                    sess20K.VectorAnnotations.Add(new VectorAnnotation { Kind = AnnotationKind.Rectangle, X = 8, Y = 6, Width = 12, Height = 8, ZOrder = 1 });
+                    var cropRect = new Rect(cx, cy, cw, ch);
+                    var an20K = topo20K.AnalyzeSelectionRegion(cropRect);
+                    var plan20K = topo20K.BuildCrossScreenNormalizationPlan(cropRect, an20K, CrossScreenSdrWhiteNormalizationMode.PrimaryMonitorSdrWhite, normalizeHdrMonitors: false);
+
+                    using (var subRef = sess20K.ExportSubRegion(fullDocK, cropRect, an20K.IsPureSdrRegion, null, out _, out _, out var annRef, createGpuBitmap: false, normalizationPlan: plan20K))
+                    using (var subFp = sess20K.ExportSubRegionFromFp16(fullFp16, fw, fh, cropRect, an20K.IsPureSdrRegion, null, out _, out _, out var annFp, createGpuBitmap: false, normalizationPlan: plan20K))
+                    {
+                        Assert(subFp.PixelWidth == subRef.PixelWidth && subFp.PixelHeight == subRef.PixelHeight, "20K FP16 导出尺寸一致");
+                        Assert(annFp.Count == annRef.Count && Math.Abs(annFp[0].X - annRef[0].X) < 1e-6, "20K FP16 导出矢量平移一致");
+                        double maxExpErr = 0.0;
+                        for (int i = 0; i < subRef.WorkingLinearRgba.Length; i++)
+                        {
+                            double err = Math.Abs(subFp.WorkingLinearRgba[i] - subRef.WorkingLinearRgba[i]);
+                            if (err > maxExpErr) maxExpErr = err;
+                        }
+                        AssertNear(maxExpErr, 0.0, 1e-6, "20K ExportSubRegionFromFp16 vs ExportSubRegion");
+                    }
+                }
+            }
+
+            Console.WriteLine("  20A-20K 共享会话、异形双屏切片、切割导出、实机拓扑、共享交互几何、文字增量无残影、防重叠避让、SDR 80 nits 捕获、窗口吸附、跨屏白点归一化与紧凑 FP16 直解直采色全部通过。");
         }
 
         #endregion
@@ -5179,7 +5275,37 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                 Console.WriteLine($"  23D. 1080p HDR 剪贴板载荷耗时: Ultra HDR PNG={swPngOnly.Elapsed.TotalMilliseconds:F0} ms, PNG+JPEG={swPngJpg.Elapsed.TotalMilliseconds:F0} ms");
             }
 
-            Console.WriteLine("  23A-23D 文档释放置空、全屏重复 GPU 纹理消除、空闲回收与并行编码基准全部通过。");
+            // 23E. 贴图文档释放 CPU 像素保留 GPU 纹理 + 4K FP16 选区直解与放大镜直采色基准
+            float[] gpuOnlyPx = new float[16 * 16 * 4];
+            for (int i = 0; i < gpuOnlyPx.Length; i += 4)
+            {
+                gpuOnlyPx[i] = 1.5f; gpuOnlyPx[i + 1] = 0.5f; gpuOnlyPx[i + 2] = 0.25f; gpuOnlyPx[i + 3] = 1.0f;
+            }
+            using (var pinDoc = new LoadedImageDocument(ImageFileFormat.Jxr, 16, 16, gpuOnlyPx, info, _device))
+            {
+                pinDoc.ReleaseCpuPixelsKeepGpu();
+                Assert(pinDoc.WorkingLinearRgba == null && pinDoc.WorkingGpuBitmap != null, "23E ReleaseCpuPixelsKeepGpu 应清空 CPU 像素并保留 GPU 纹理");
+            }
+
+            var swRegCrop = Stopwatch.StartNew();
+            float[] crop800 = ColorMath.UnpackFp16PremulRegionToLinearStraight(fp16Bench, bw, bh, 400, 300, 800, 600);
+            swRegCrop.Stop();
+            Assert(crop800.Length == 800 * 600 * 4 && Math.Abs(crop800[0] - 1.0f) < 1e-4f, "23E 4K FP16 选区直解结果有效");
+
+            var benchDisp = DisplayColorState.CreateSimulatedHdr(160f, 1000f);
+            var magReuse = new float[ColorSampler.MagnifierCols * ColorSampler.MagnifierRows * 4];
+            var swMag = Stopwatch.StartNew();
+            for (int i = 0; i < 1000; i++)
+            {
+                int px = 100 + (i % 1000);
+                int py = 100 + ((i * 3) % 800);
+                ColorSampler.SamplePixelFromFp16(fp16Bench, bw, bh, px, py, info, benchDisp, previewSdrLayer: true);
+                ColorSampler.BuildMagnifierWorkingLinearBufferFromFp16(fp16Bench, bw, bh, px, py, info, benchDisp, previewSdrLayer: true, reuseBuffer: magReuse);
+            }
+            swMag.Stop();
+            Console.WriteLine($"  23E. 4K FP16 局部直解(800x600)耗时: {swRegCrop.Elapsed.TotalMilliseconds:F2} ms, 1000次在线SDR取色+放大镜: {swMag.Elapsed.TotalMilliseconds:F2} ms ({swMag.Elapsed.TotalMilliseconds / 1000.0:F4} ms/次)");
+
+            Console.WriteLine("  23A-23E 文档释放置空、全屏重复 GPU 纹理消除、空闲回收、并行编码与紧凑 FP16 零解包基准全部通过。");
         }
 
         #endregion
