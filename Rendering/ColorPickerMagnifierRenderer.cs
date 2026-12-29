@@ -171,6 +171,7 @@ namespace MicroWinUI.Rendering
         private CanvasRenderTarget _managed15x9Rt;
         private CanvasSwapChain _swapChain;
         private DirectXPixelFormat _currentFormat;
+        private byte[] _fp16Buf;
         private bool _disposed;
 
         public CanvasDevice Device => _device;
@@ -290,16 +291,21 @@ namespace MicroWinUI.Rendering
             int rows = ColorSampler.MagnifierRows;
             DirectXPixelFormat targetFormat = SelectTargetPixelFormat(display);
 
-            byte[] fp16Bytes = ColorMath.PackLinearStraightToFp16Premul(workingLinear15x9, cols, rows);
+            int requiredBytes = cols * rows * 8;
+            if (_fp16Buf == null || _fp16Buf.Length != requiredBytes)
+            {
+                _fp16Buf = new byte[requiredBytes];
+            }
+            ColorMath.PackLinearStraightToFp16Premul(workingLinear15x9, cols, rows, _fp16Buf);
             if (_src15x9Bmp == null)
             {
                 _src15x9Bmp = CanvasBitmap.CreateFromBytes(
-                    _device, fp16Bytes, cols, rows,
+                    _device, _fp16Buf, cols, rows,
                     DirectXPixelFormat.R16G16B16A16Float, 96.0f, CanvasAlphaMode.Premultiplied);
             }
             else
             {
-                _src15x9Bmp.SetPixelBytes(fp16Bytes);
+                _src15x9Bmp.SetPixelBytes(_fp16Buf);
             }
 
             if (_managed15x9Rt == null || _swapChain == null || _currentFormat != targetFormat)

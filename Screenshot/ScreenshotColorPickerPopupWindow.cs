@@ -38,6 +38,8 @@ namespace MicroWinUI.Screenshot
         private Point _lastScreenCursorPos;
         private bool _isAdjustingSize;
         private bool _lastClickDetailHintVisible = true;
+        private Windows.Foundation.Size _cachedLogicalSize;
+        private bool _logicalSizeDirty = true;
 
         protected override bool ShowWithoutActivation => true;
 
@@ -94,6 +96,11 @@ namespace MicroWinUI.Screenshot
 
             _presenter.SizeChanged += (s, e) =>
             {
+                if (e.NewSize.Width > 10 && e.NewSize.Height > 10)
+                {
+                    _cachedLogicalSize = e.NewSize;
+                    _logicalSizeDirty = false;
+                }
                 if (_hasLastCursorPos)
                 {
                     ApplyBoundsForCursor(_lastScreenCursorPos, showWindow: false);
@@ -169,17 +176,26 @@ namespace MicroWinUI.Screenshot
 
         private Windows.Foundation.Size MeasureDesiredLogicalSize()
         {
+            if (!_logicalSizeDirty && _cachedLogicalSize.Width > 10 && _cachedLogicalSize.Height > 10)
+            {
+                return _cachedLogicalSize;
+            }
+
             double w = _presenter.ActualWidth;
             double h = _presenter.ActualHeight;
-            if (w <= 10 || h <= 10)
+            if (w <= 10 || h <= 10 || _logicalSizeDirty)
             {
                 _presenter.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
                 w = _presenter.DesiredSize.Width;
                 h = _presenter.DesiredSize.Height;
             }
-            if (w <= 10) w = 248;
-            if (h <= 10) h = 366;
-            return new Windows.Foundation.Size(w, h);
+            if (w > 10 && h > 10)
+            {
+                _cachedLogicalSize = new Windows.Foundation.Size(w, h);
+                _logicalSizeDirty = false;
+                return _cachedLogicalSize;
+            }
+            return new Windows.Foundation.Size(w > 10 ? w : 248, h > 10 ? h : 366);
         }
 
         private void ApplyBoundsForCursor(Point screenCursorPos, bool showWindow, bool ensureTopMost = false)
@@ -232,7 +248,7 @@ namespace MicroWinUI.Screenshot
             }
         }
 
-        public void UpdateSampleAndPosition(
+        public bool UpdateSampleAndPosition(
             Point screenCursorPos,
             SampledPixelInfo sample,
             float[] linearGrid,
@@ -252,6 +268,13 @@ namespace MicroWinUI.Screenshot
             bool wasVisible = Visible;
             if (!wasVisible)
             {
+                var mon = _topology?.FindMonitorAtScreenPoint(screenCursorPos.X, screenCursorPos.Y);
+                if (mon != null)
+                {
+                    int initX = Math.Max(mon.Left + 6, Math.Min(screenCursorPos.X + 24, mon.Left + Math.Max(6, mon.Width - 260)));
+                    int initY = Math.Max(mon.Top + 6, Math.Min(screenCursorPos.Y + 24, mon.Top + Math.Max(6, mon.Height - 370)));
+                    Location = new Point(initX, initY);
+                }
                 Show();
             }
 
@@ -261,10 +284,12 @@ namespace MicroWinUI.Screenshot
             if (_lastClickDetailHintVisible != showClickForDetailHint)
             {
                 _lastClickDetailHintVisible = showClickForDetailHint;
+                _logicalSizeDirty = true;
                 try { _presenter.UpdateLayout(); } catch { }
             }
 
             ApplyBoundsForCursor(screenCursorPos, showWindow: !wasVisible, ensureTopMost: !wasVisible);
+            return !wasVisible;
         }
 
         public void EnsureTopMostNoActivate()

@@ -788,8 +788,14 @@ namespace MicroWinUI.Imaging
 
         public static byte[] PackLinearStraightToFp16Premul(float[] linearStraightRgba, int width, int height)
         {
+            byte[] bytes = new byte[width * height * 8];
+            PackLinearStraightToFp16Premul(linearStraightRgba, width, height, bytes);
+            return bytes;
+        }
+
+        public static void PackLinearStraightToFp16Premul(float[] linearStraightRgba, int width, int height, byte[] bytes)
+        {
             int pixelCount = width * height;
-            byte[] bytes = new byte[pixelCount * 8];
 
             void PackRow(int row)
             {
@@ -822,7 +828,6 @@ namespace MicroWinUI.Imaging
                     PackRow(row);
                 }
             }
-            return bytes;
         }
 
         public static float[] UnpackFp16PremulToLinearStraight(byte[] fp16Bytes, int width, int height)

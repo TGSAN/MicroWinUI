@@ -48,7 +48,9 @@ namespace MicroWinUI.Screenshot
         private bool _hasSelection;
         private Windows.Foundation.Rect _lastSelectionVirtualPx;
         private bool _isAdjustingSize;
-        private bool _isPrewarming;
+        private Windows.Foundation.Size _cachedDesiredLogicalSize;
+        private bool _desiredSizeDirty = true;
+        private bool _lastShowToggle = true;
 
         protected override bool ShowWithoutActivation => true;
 
@@ -82,6 +84,8 @@ namespace MicroWinUI.Screenshot
                 FontFamily = new Windows.UI.Xaml.Media.FontFamily("Consolas"),
                 FontSize = 14,
                 FontWeight = FontWeights.SemiBold,
+                MinWidth = 84,
+                TextAlignment = Windows.UI.Xaml.TextAlignment.Center,
                 VerticalAlignment = VerticalAlignment.Center
             };
 
@@ -141,9 +145,14 @@ namespace MicroWinUI.Screenshot
             };
             _rootBorder.SizeChanged += (s, e) =>
             {
-                if (_hasSelection && e.NewSize.Width > 10 && e.NewSize.Height > 10)
+                if (e.NewSize.Width > 10 && e.NewSize.Height > 10)
                 {
-                    ApplyPositionForSelection(_lastSelectionVirtualPx);
+                    _cachedDesiredLogicalSize = e.NewSize;
+                    _desiredSizeDirty = false;
+                    if (_hasSelection)
+                    {
+                        ApplyPositionForSelection(_lastSelectionVirtualPx);
+                    }
                 }
             };
 
@@ -277,26 +286,9 @@ namespace MicroWinUI.Screenshot
             catch { }
         }
 
-        public void PrewarmHidden()
-        {
-            if (IsDisposed || IsHandleCreated) return;
-            _isPrewarming = true;
-            try
-            {
-                Location = new Point(-32000, -32000);
-                Show();
-                Hide();
-            }
-            finally
-            {
-                _isPrewarming = false;
-            }
-        }
-
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            if (_isPrewarming) return;
             if (_hasSelection)
             {
                 ApplyPositionForSelection(_lastSelectionVirtualPx);
@@ -336,13 +328,22 @@ namespace MicroWinUI.Screenshot
 
         private Windows.Foundation.Size MeasureDesiredLogicalSize()
         {
-            // 始终以无约束尺寸测量真实 DesiredSize，避免被先前较窄窗口宽度截断过的 ActualWidth 卡死
-            _rootBorder.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
-            double w = _rootBorder.DesiredSize.Width;
-            double h = _rootBorder.DesiredSize.Height;
-            if (w <= 10) w = 220;
-            if (h <= 10) h = 38;
-            return new Windows.Foundation.Size(w, h);
+            if (_desiredSizeDirty || _cachedDesiredLogicalSize.Width <= 10 || _cachedDesiredLogicalSize.Height <= 10)
+            {
+                _rootBorder.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
+                double w = _rootBorder.DesiredSize.Width;
+                double h = _rootBorder.DesiredSize.Height;
+                if (w > 10 && h > 10)
+                {
+                    _cachedDesiredLogicalSize = new Windows.Foundation.Size(w, h);
+                    _desiredSizeDirty = false;
+                }
+                else
+                {
+                    return new Windows.Foundation.Size(w > 10 ? w : 220, h > 10 ? h : 38);
+                }
+            }
+            return _cachedDesiredLogicalSize;
         }
 
         public void UpdateSelection(Windows.Foundation.Rect selectionVirtualPx, bool showToggle = true)
@@ -350,13 +351,36 @@ namespace MicroWinUI.Screenshot
             _lastSelectionVirtualPx = selectionVirtualPx;
             _hasSelection = true;
 
-            _sizeText.Text = $"{(int)Math.Round(selectionVirtualPx.Width)} × {(int)Math.Round(selectionVirtualPx.Height)}";
-            Visibility vis = showToggle ? Visibility.Visible : Visibility.Collapsed;
-            _separator.Visibility = vis;
-            _toggleContainer.Visibility = vis;
+            string sizeStr = $"{(int)Math.Round(selectionVirtualPx.Width)} × {(int)Math.Round(selectionVirtualPx.Height)}";
+            if (_sizeText.Text != sizeStr)
+            {
+                _sizeText.Text = sizeStr;
+                if (sizeStr.Length > 11)
+                {
+                    _desiredSizeDirty = true;
+                }
+            }
+
+            if (_lastShowToggle != showToggle)
+            {
+                _lastShowToggle = showToggle;
+                Visibility vis = showToggle ? Visibility.Visible : Visibility.Collapsed;
+                _separator.Visibility = vis;
+                _toggleContainer.Visibility = vis;
+                _desiredSizeDirty = true;
+            }
 
             if (!Visible)
             {
+                if (_topology != null && _topology.Monitors.Count > 0)
+                {
+                    int selLeft = _topology.VirtualLeft + (int)Math.Round(selectionVirtualPx.Left);
+                    int selTop = _topology.VirtualTop + (int)Math.Round(selectionVirtualPx.Top);
+                    var anchorMon = _topology.FindMonitorAtScreenPoint(selLeft, selTop) ?? _topology.Monitors[0];
+                    int initX = Math.Max(anchorMon.Left + 4, Math.Min(selLeft, anchorMon.Left + anchorMon.Width - Math.Min(220, anchorMon.Width) - 4));
+                    int initY = Math.Max(anchorMon.Top + 4, Math.Min(selTop - 48, anchorMon.Top + anchorMon.Height - 48));
+                    Location = new Point(initX, initY);
+                }
                 Show();
             }
 

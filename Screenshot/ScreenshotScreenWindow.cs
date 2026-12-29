@@ -34,6 +34,7 @@ namespace MicroWinUI.Screenshot
         public Rect HoverSnapTargetRectVirtualPx { get; set; }
         public IReadOnlyList<SnapGuideLine> ActiveSnapGuides { get; set; }
         public bool PreviewSdrLayer { get; set; }
+        public bool ShowGpuSelectionSizeBadge { get; set; }
 
         public VectorAnnotation SelectedAnnotation { get; set; }
         public VectorAnnotation HoveredTextAnnotation { get; set; }
@@ -595,6 +596,25 @@ namespace MicroWinUI.Screenshot
                             continue;
                         ds.FillCircle(hp, hr, whiteBrush);
                         ds.DrawCircle(hp, hr, borderBrush, Math.Max(1.2f, (float)dpiScale * 1.4f));
+                    }
+                }
+
+                if (state.ShowGpuSelectionSizeBadge &&
+                    state.SelectionVirtualPx.Width >= 2.0 &&
+                    state.SelectionVirtualPx.Height >= 2.0)
+                {
+                    bool isTopLeftOwner =
+                        state.SelectionVirtualPx.Left >= offset.X && state.SelectionVirtualPx.Left < offset.X + monW &&
+                        state.SelectionVirtualPx.Top >= offset.Y && state.SelectionVirtualPx.Top < offset.Y + monH;
+                    if (isTopLeftOwner)
+                    {
+                        DrawHoverSizeBadgeOverlay(ds, state.SelectionVirtualPx, localSel, monW, monH, dpiScale, isFp16, uiWhiteScale);
+                    }
+                    else if (clippedSel.Width > 0 && clippedSel.Height > 0 &&
+                             Math.Abs(clippedSel.Left - localSel.Left) < 1.0 &&
+                             Math.Abs(clippedSel.Top - localSel.Top) < 1.0)
+                    {
+                        DrawHoverSizeBadgeOverlay(ds, state.SelectionVirtualPx, clippedSel, monW, monH, dpiScale, isFp16, uiWhiteScale);
                     }
                 }
             }

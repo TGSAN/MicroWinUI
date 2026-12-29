@@ -27,7 +27,6 @@ namespace MicroWinUI.Screenshot
         private bool _hasSelectionRect;
         private Windows.Foundation.Rect _lastSelectionVirtualPx;
         private bool _isAdjustingSize;
-        private bool _isPrewarming;
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -76,26 +75,36 @@ namespace MicroWinUI.Screenshot
             ClientSize = new Size(720, 50);
         }
 
-        public void PrewarmHidden()
+        public void PrepareInitialLocationForSelection(Windows.Foundation.Rect selectionVirtualPx)
         {
-            if (IsDisposed || IsHandleCreated) return;
-            _isPrewarming = true;
-            try
+            if (IsDisposed || _topology == null || _topology.Monitors.Count == 0)
+                return;
+
+            int selLeft = _topology.VirtualLeft + (int)Math.Round(selectionVirtualPx.Left);
+            int selTop = _topology.VirtualTop + (int)Math.Round(selectionVirtualPx.Top);
+            int selRight = _topology.VirtualLeft + (int)Math.Round(selectionVirtualPx.Right);
+            int selBottom = _topology.VirtualTop + (int)Math.Round(selectionVirtualPx.Bottom);
+            int selCenterX = (selLeft + selRight) / 2;
+            var anchorMon = _topology.FindMonitorAtScreenPoint(selCenterX, Math.Max(selTop, selBottom - 1)) ?? _topology.Monitors[0];
+
+            int initX = Math.Max(anchorMon.Left + 8, Math.Min(selCenterX - 200, anchorMon.Left + Math.Max(8, anchorMon.Width - 120)));
+            int initY = Math.Max(anchorMon.Top + 8, Math.Min(selBottom + 8, anchorMon.Top + Math.Max(8, anchorMon.Height - 60)));
+            Location = new Point(initX, initY);
+        }
+
+        public void ShowNearSelection(Windows.Foundation.Rect selectionVirtualPx, bool force = false)
+        {
+            if (!Visible)
             {
-                Location = new Point(-32000, -32000);
+                PrepareInitialLocationForSelection(selectionVirtualPx);
                 Show();
-                Hide();
             }
-            finally
-            {
-                _isPrewarming = false;
-            }
+            PositionNearSelection(selectionVirtualPx, force);
         }
 
         protected override void OnShown(EventArgs e)
         {
             base.OnShown(e);
-            if (_isPrewarming) return;
             SyncWindowSizeToContent();
             EnsureTopMostNoActivate();
         }
