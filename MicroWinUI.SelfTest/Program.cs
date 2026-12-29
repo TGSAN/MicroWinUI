@@ -4591,7 +4591,145 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             }
             Console.WriteLine($"  20I. 窗口检测吸附与边缘磁吸验证通过（实机检测到 {liveSnap.Windows.Count} 个可见窗口）。");
 
-            Console.WriteLine("  20A-20I 共享会话、异形双屏切片、切割导出、实机拓扑、共享交互几何、文字增量无残影、防重叠避让、SDR 80 nits 捕获与窗口检测吸附全部通过。");
+            // 20J. 跨屏截图 SDR 白点归一化（仅跨屏含 HDR 生效）
+            {
+                const int w = 20, h = 10;
+                var hdrInfo = new ImageColorInfo
+                {
+                    Kind = ColorEncodingKind.ScRgbLinear,
+                    LuminanceReference = LuminanceReference.HdrAbsolute80Nits,
+                    IsHdr = true
+                };
+
+                // 辅助：构造左 10px + 右 10px 图像，并包含高光像素 (x=2,y=5)=10.0
+                float[] BuildDualPixels(float leftWhite, float leftPeak, float rightWhite, float rightPeak)
+                {
+                    float[] px = new float[w * h * 4];
+                    for (int y = 0; y < h; y++)
+                    {
+                        for (int x = 0; x < w; x++)
+                        {
+                            int i = (y * w + x) * 4;
+                            bool isLeft = x < 10;
+                            float val = isLeft ? ((x == 2 && y == 5) ? leftPeak : leftWhite) : ((x == 12 && y == 5) ? rightPeak : rightWhite);
+                            px[i] = val; px[i + 1] = val; px[i + 2] = val; px[i + 3] = 1.0f;
+                        }
+                    }
+                    return px;
+                }
+
+                // 场景 1: HDR 主屏(160 nits) + SDR 副屏(80 nits)
+                var topoHdrPri = new DisplayMonitorTopology { VirtualLeft = 0, VirtualTop = 0, VirtualWidth = w, VirtualHeight = h };
+                topoHdrPri.Monitors.Add(new MonitorSliceInfo
+                {
+                    DeviceName = "HDR_PRI", IsPrimary = true, Left = 0, Top = 0, Width = 10, Height = h, SliceOffsetX = 0, SliceOffsetY = 0,
+                    ColorState = new DisplayColorState { ColorKind = Windows.Graphics.Display.AdvancedColorKind.HighDynamicRange, SdrWhiteLevelInNits = 160f, MaxLuminanceInNits = 1000f }
+                });
+                topoHdrPri.Monitors.Add(new MonitorSliceInfo
+                {
+                    DeviceName = "SDR_SEC", IsPrimary = false, Left = 10, Top = 0, Width = 10, Height = h, SliceOffsetX = 10, SliceOffsetY = 0,
+                    ColorState = DisplayColorState.CreateSimulatedSdr()
+                });
+
+                var crossRect = new Rect(0, 0, w, h);
+                var crossAnalysis = topoHdrPri.AnalyzeSelectionRegion(crossRect);
+                var sessNorm = new EditorDocumentSession();
+                using (var fullDoc = new LoadedImageDocument(ImageFileFormat.Jxr, w, h, BuildDualPixels(2.0f, 10.0f, 1.0f, 1.0f), hdrInfo, null, false))
+                {
+                    var pDefault = topoHdrPri.BuildCrossScreenNormalizationPlan(crossRect, crossAnalysis, CrossScreenSdrWhiteNormalizationMode.PrimaryMonitorSdrWhite, normalizeHdrMonitors: false);
+                    Assert(pDefault.IsApplied && Math.Abs(pDefault.TargetSdrWhiteNits - 160f) < 1e-3, "20J 默认计划应归一化至主屏 160 nits");
+                    using (var sub = sessNorm.ExportSubRegion(fullDoc, crossRect, crossAnalysis.IsPureSdrRegion, null, out _, out _, out _, createGpuBitmap: false, normalizationPlan: pDefault))
+                    {
+                        AssertNear(sub.WorkingLinearRgba[(0 * w + 0) * 4], 2.0, 1e-4, "20J HDR 主屏白点保持 2.0");
+                        AssertNear(sub.WorkingLinearRgba[(5 * w + 2) * 4], 10.0, 1e-4, "20J HDR 主屏高光保持 10.0");
+                        AssertNear(sub.WorkingLinearRgba[(0 * w + 15) * 4], 2.0, 1e-4, "20J SDR 副屏白点应归一化至 2.0");
+                    }
+
+                    var pNone = topoHdrPri.BuildCrossScreenNormalizationPlan(crossRect, crossAnalysis, CrossScreenSdrWhiteNormalizationMode.None, normalizeHdrMonitors: true);
+                    Assert(!pNone.IsApplied, "20J 不统一模式不应生成缩放计划");
+                    using (var sub = sessNorm.ExportSubRegion(fullDoc, crossRect, crossAnalysis.IsPureSdrRegion, null, out _, out _, out _, createGpuBitmap: false, normalizationPlan: pNone))
+                    {
+                        AssertNear(sub.WorkingLinearRgba[(0 * w + 15) * 4], 1.0, 1e-4, "20J 不统一模式下 SDR 副屏保持 1.0");
+                    }
+
+                    // 单屏纯 SDR 与单屏纯 HDR 均不触发归一化（仅跨屏生效）
+                    var sdrOnlyRect = new Rect(10, 0, 10, h);
+                    var sdrOnlyPlan = topoHdrPri.BuildCrossScreenNormalizationPlan(sdrOnlyRect, topoHdrPri.AnalyzeSelectionRegion(sdrOnlyRect), CrossScreenSdrWhiteNormalizationMode.Bt2408_203Nits, true);
+                    Assert(!sdrOnlyPlan.IsApplied, "20J 单屏纯 SDR 不应归一化");
+
+                    var hdrOnlyRect = new Rect(0, 0, 10, h);
+                    var hdrOnlyPlan = topoHdrPri.BuildCrossScreenNormalizationPlan(hdrOnlyRect, topoHdrPri.AnalyzeSelectionRegion(hdrOnlyRect), CrossScreenSdrWhiteNormalizationMode.Bt2408_203Nits, true);
+                    Assert(!hdrOnlyPlan.IsApplied, "20J 单屏纯 HDR 在 BT.2408 模式下也不应归一化（仅跨屏生效）");
+                }
+
+                // 场景 2: SDR 主屏(80 nits) + HDR 副屏(160 nits)
+                var topoSdrPri = new DisplayMonitorTopology { VirtualLeft = 0, VirtualTop = 0, VirtualWidth = w, VirtualHeight = h };
+                topoSdrPri.Monitors.Add(new MonitorSliceInfo
+                {
+                    DeviceName = "SDR_PRI", IsPrimary = true, Left = 0, Top = 0, Width = 10, Height = h, SliceOffsetX = 0, SliceOffsetY = 0,
+                    ColorState = DisplayColorState.CreateSimulatedSdr()
+                });
+                topoSdrPri.Monitors.Add(new MonitorSliceInfo
+                {
+                    DeviceName = "HDR_SEC", IsPrimary = false, Left = 10, Top = 0, Width = 10, Height = h, SliceOffsetX = 10, SliceOffsetY = 0,
+                    ColorState = new DisplayColorState { ColorKind = Windows.Graphics.Display.AdvancedColorKind.HighDynamicRange, SdrWhiteLevelInNits = 160f, MaxLuminanceInNits = 1000f }
+                });
+                var sdrPriAnalysis = topoSdrPri.AnalyzeSelectionRegion(crossRect);
+                using (var fullDoc2 = new LoadedImageDocument(ImageFileFormat.Jxr, w, h, BuildDualPixels(1.0f, 1.0f, 2.0f, 10.0f), hdrInfo, null, false))
+                {
+                    var pDown = topoSdrPri.BuildCrossScreenNormalizationPlan(crossRect, sdrPriAnalysis, CrossScreenSdrWhiteNormalizationMode.PrimaryMonitorSdrWhite, normalizeHdrMonitors: true);
+                    Assert(pDown.IsApplied && Math.Abs(pDown.TargetSdrWhiteNits - 80f) < 1e-3, "20J SDR 主屏+勾选归一化 HDR 时目标白点应为 80 nits");
+                    using (var sub = sessNorm.ExportSubRegion(fullDoc2, crossRect, sdrPriAnalysis.IsPureSdrRegion, null, out _, out _, out _, createGpuBitmap: false, normalizationPlan: pDown))
+                    {
+                        AssertNear(sub.WorkingLinearRgba[(0 * w + 0) * 4], 1.0, 1e-4, "20J SDR 主屏保持 1.0");
+                        AssertNear(sub.WorkingLinearRgba[(0 * w + 15) * 4], 1.0, 1e-4, "20J HDR 副屏 SDR 白点降至 1.0");
+                        AssertNear(sub.WorkingLinearRgba[(5 * w + 12) * 4], 5.0, 1e-4, "20J HDR 副屏高光 10.0 同步缩放为 5.0");
+                    }
+
+                    var pKeepHdr = topoSdrPri.BuildCrossScreenNormalizationPlan(crossRect, sdrPriAnalysis, CrossScreenSdrWhiteNormalizationMode.PrimaryMonitorSdrWhite, normalizeHdrMonitors: false);
+                    Assert(!pKeepHdr.IsApplied, "20J SDR 主屏且不勾选 HDR 归一化时不应改动 HDR 副屏");
+                }
+
+                // 场景 3: 双 HDR 屏（主屏 160 nits + 副屏 240 nits）
+                var topoDualHdr = new DisplayMonitorTopology { VirtualLeft = 0, VirtualTop = 0, VirtualWidth = w, VirtualHeight = h };
+                topoDualHdr.Monitors.Add(new MonitorSliceInfo
+                {
+                    DeviceName = "HDR_160", IsPrimary = true, Left = 0, Top = 0, Width = 10, Height = h, SliceOffsetX = 0, SliceOffsetY = 0,
+                    ColorState = new DisplayColorState { ColorKind = Windows.Graphics.Display.AdvancedColorKind.HighDynamicRange, SdrWhiteLevelInNits = 160f, MaxLuminanceInNits = 1000f }
+                });
+                topoDualHdr.Monitors.Add(new MonitorSliceInfo
+                {
+                    DeviceName = "HDR_240", IsPrimary = false, Left = 10, Top = 0, Width = 10, Height = h, SliceOffsetX = 10, SliceOffsetY = 0,
+                    ColorState = new DisplayColorState { ColorKind = Windows.Graphics.Display.AdvancedColorKind.HighDynamicRange, SdrWhiteLevelInNits = 240f, MaxLuminanceInNits = 1000f }
+                });
+                var dualAnalysis = topoDualHdr.AnalyzeSelectionRegion(crossRect);
+                using (var fullDoc3 = new LoadedImageDocument(ImageFileFormat.Jxr, w, h, BuildDualPixels(2.0f, 10.0f, 3.0f, 12.0f), hdrInfo, null, false))
+                {
+                    var pPri = topoDualHdr.BuildCrossScreenNormalizationPlan(crossRect, dualAnalysis, CrossScreenSdrWhiteNormalizationMode.PrimaryMonitorSdrWhite, normalizeHdrMonitors: true);
+                    using (var sub = sessNorm.ExportSubRegion(fullDoc3, crossRect, dualAnalysis.IsPureSdrRegion, null, out _, out _, out _, createGpuBitmap: false, normalizationPlan: pPri))
+                    {
+                        AssertNear(sub.WorkingLinearRgba[(0 * w + 0) * 4], 2.0, 1e-4, "20J 双 HDR 主屏保持 2.0");
+                        AssertNear(sub.WorkingLinearRgba[(0 * w + 15) * 4], 2.0, 1e-4, "20J 双 HDR 副屏 240->160 归一化至 2.0");
+                    }
+
+                    var p203 = topoDualHdr.BuildCrossScreenNormalizationPlan(crossRect, dualAnalysis, CrossScreenSdrWhiteNormalizationMode.Bt2408_203Nits, normalizeHdrMonitors: true);
+                    using (var sub = sessNorm.ExportSubRegion(fullDoc3, crossRect, dualAnalysis.IsPureSdrRegion, null, out _, out _, out _, createGpuBitmap: false, normalizationPlan: p203))
+                    {
+                        AssertNear(sub.WorkingLinearRgba[(0 * w + 0) * 4], 203.0 / 80.0, 1e-3, "20J BT.2408 主屏对齐 203 nits");
+                        AssertNear(sub.WorkingLinearRgba[(0 * w + 15) * 4], 203.0 / 80.0, 1e-3, "20J BT.2408 副屏对齐 203 nits");
+                        Assert(sub.SdrLayerSettings.ReferenceWhiteMode == SdrReferenceWhiteMode.Standard203Nits, "20J BT.2408 应同步 SDR 层参考白点为 203 nits");
+                    }
+
+                    var p80 = topoDualHdr.BuildCrossScreenNormalizationPlan(crossRect, dualAnalysis, CrossScreenSdrWhiteNormalizationMode.ScRgb80Nits, normalizeHdrMonitors: true);
+                    using (var sub = sessNorm.ExportSubRegion(fullDoc3, crossRect, dualAnalysis.IsPureSdrRegion, null, out _, out _, out _, createGpuBitmap: false, normalizationPlan: p80))
+                    {
+                        AssertNear(sub.WorkingLinearRgba[(0 * w + 0) * 4], 1.0, 1e-3, "20J scRGB80 主屏对齐 80 nits");
+                        AssertNear(sub.WorkingLinearRgba[(0 * w + 15) * 4], 1.0, 1e-3, "20J scRGB80 副屏对齐 80 nits");
+                    }
+                }
+            }
+
+            Console.WriteLine("  20A-20J 共享会话、异形双屏切片、切割导出、实机拓扑、共享交互几何、文字增量无残影、防重叠避让、SDR 80 nits 捕获、窗口吸附与跨屏白点归一化全部通过。");
         }
 
         #endregion
@@ -4742,7 +4880,38 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             var recovered = new AppSettingsStore(corruptPath);
             Assert(recovered.GetSettingsSnapshot().ScreenshotHotkey.EqualsBinding(HotkeyBinding.CreateDefaultScreenshot()), "21F 损坏 JSON 应回退默认值不崩溃");
 
-            Console.WriteLine("  21A-21F settings.json 结构、7 工具参数记忆、无填充/无描边、三种重置、快捷键冲突检测与损坏容错全部通过。");
+            // 21G. 跨屏 SDR 白点归一化设置持久化、旧版缺省兼容与重置往返
+            string normPath = Path.Combine(_tempDir, "settings_white_norm.json");
+            var normStore = new AppSettingsStore(normPath);
+            var defNorm = normStore.GetSettingsSnapshot();
+            Assert(defNorm.CrossScreenSdrWhiteNormalizationMode == CrossScreenSdrWhiteNormalizationMode.PrimaryMonitorSdrWhite &&
+                   !defNorm.CrossScreenNormalizeHdrMonitors, "21G 默认应为主屏白点且不勾选归一化 HDR 屏幕");
+
+            normStore.UpdateCrossScreenSdrWhiteNormalization(CrossScreenSdrWhiteNormalizationMode.Bt2408_203Nits);
+            normStore.UpdateCrossScreenNormalizeHdrMonitors(true);
+            var normReloaded = new AppSettingsStore(normPath).GetSettingsSnapshot();
+            Assert(normReloaded.CrossScreenSdrWhiteNormalizationMode == CrossScreenSdrWhiteNormalizationMode.Bt2408_203Nits &&
+                   normReloaded.CrossScreenNormalizeHdrMonitors, "21G bt2408 + true 往返");
+
+            normStore.UpdateCrossScreenSdrWhiteNormalization(CrossScreenSdrWhiteNormalizationMode.ScRgb80Nits);
+            Assert(new AppSettingsStore(normPath).GetSettingsSnapshot().CrossScreenSdrWhiteNormalizationMode == CrossScreenSdrWhiteNormalizationMode.ScRgb80Nits, "21G scrgb80 往返");
+
+            normStore.UpdateCrossScreenSdrWhiteNormalization(CrossScreenSdrWhiteNormalizationMode.None);
+            Assert(new AppSettingsStore(normPath).GetSettingsSnapshot().CrossScreenSdrWhiteNormalizationMode == CrossScreenSdrWhiteNormalizationMode.None, "21G none 往返");
+
+            normStore.ResetSettingsOnly();
+            var normReset = new AppSettingsStore(normPath).GetSettingsSnapshot();
+            Assert(normReset.CrossScreenSdrWhiteNormalizationMode == CrossScreenSdrWhiteNormalizationMode.PrimaryMonitorSdrWhite &&
+                   !normReset.CrossScreenNormalizeHdrMonitors, "21G 重置设置项应恢复默认值");
+
+            string legacyPath = Path.Combine(_tempDir, "settings_legacy.json");
+            File.WriteAllText(legacyPath, "{\"settings\":{\"clipboardIncludeUltraHdrJpeg\":true},\"status\":{}}", Encoding.UTF8);
+            var legacyLoaded = new AppSettingsStore(legacyPath).GetSettingsSnapshot();
+            Assert(legacyLoaded.ClipboardIncludeUltraHdrJpeg &&
+                   legacyLoaded.CrossScreenSdrWhiteNormalizationMode == CrossScreenSdrWhiteNormalizationMode.PrimaryMonitorSdrWhite &&
+                   !legacyLoaded.CrossScreenNormalizeHdrMonitors, "21G 旧版 JSON 缺字段应自动补齐默认值");
+
+            Console.WriteLine("  21A-21G settings.json 结构、7 工具参数记忆、无填充/无描边、三种重置、快捷键冲突检测、损坏容错与跨屏白点归一化配置全部通过。");
         }
 
         #endregion

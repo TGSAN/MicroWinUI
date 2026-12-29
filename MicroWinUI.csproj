@@ -17,7 +17,7 @@
 		<Platforms>x64</Platforms>
 		<DisableEmbeddedXbf>false</DisableEmbeddedXbf>
 		<GenerateLibraryLayout>true</GenerateLibraryLayout>
-		<AssemblyName>WinPtrSc</AssemblyName>
+		<AssemblyName>WinPrintScreen</AssemblyName>
 	</PropertyGroup>
 
 	<ItemGroup>

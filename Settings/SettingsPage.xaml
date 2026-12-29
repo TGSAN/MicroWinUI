@@ -179,6 +179,66 @@
                         </StackPanel>
 
                         <StackPanel Spacing="8">
+                            <TextBlock Text="截图" FontSize="14" FontWeight="SemiBold"/>
+
+                            <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="16,14">
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <FontIcon Grid.Column="0" Glyph="&#xE7F4;" FontSize="18" VerticalAlignment="Center"/>
+                                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="跨屏截图时归一化 SDR 白点值基准值" FontSize="14" FontWeight="Medium"/>
+                                        <TextBlock Text="在跨屏截图时统一不同屏幕的 SDR 白点值，使最终画面的 SDR 内容亮度统一" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    </StackPanel>
+                                    <ComboBox x:Name="CrossScreenWhiteNormComboBox"
+                                              Grid.Column="2"
+                                              MinWidth="250"
+                                              VerticalAlignment="Center"
+                                              SelectionChanged="CrossScreenWhiteNormComboBox_SelectionChanged">
+                                        <ComboBoxItem x:Name="PrimaryMonitorWhiteComboItem" Tag="primary" Content="主屏幕 SDR 白点（80 nits，默认）"/>
+                                        <ComboBoxItem Tag="bt2408" Content="BT. 2408（203 nits）"/>
+                                        <ComboBoxItem Tag="scrgb80" Content="scRGB（80 nits）"/>
+                                        <ComboBoxItem Tag="none" Content="不统一"/>
+                                    </ComboBox>
+                                </Grid>
+                            </Border>
+
+                            <Border x:Name="NormalizeHdrMonitorsCard"
+                                    Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
+                                    BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
+                                    BorderThickness="1"
+                                    CornerRadius="6"
+                                    Padding="16,14">
+                                <Grid ColumnSpacing="16">
+                                    <Grid.ColumnDefinitions>
+                                        <ColumnDefinition Width="Auto"/>
+                                        <ColumnDefinition Width="*"/>
+                                        <ColumnDefinition Width="Auto"/>
+                                    </Grid.ColumnDefinitions>
+                                    <FontIcon Grid.Column="0" Glyph="&#xE706;" FontSize="18" VerticalAlignment="Center"/>
+                                    <StackPanel Grid.Column="1" Spacing="2" VerticalAlignment="Center">
+                                        <TextBlock Text="同时归一化 HDR 屏幕的 SDR 白点值" FontSize="14" FontWeight="Medium"/>
+                                        <TextBlock Text="开启后，不同亮度设置的 HDR 屏幕也会按白点比例归一化以统一跨屏 SDR 内容亮度（会改变该屏 HDR 内容的绝对亮度）；关闭则仅处理 SDR 屏幕，确保 HDR 屏幕的内容亮度为绝对值" FontSize="12" TextWrapping="Wrap" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
+                                    </StackPanel>
+                                    <ToggleSwitch x:Name="NormalizeHdrMonitorsToggle"
+                                                  Grid.Column="2"
+                                                  MinWidth="0"
+                                                  OnContent="开"
+                                                  OffContent="关"
+                                                  VerticalAlignment="Center"
+                                                  Toggled="NormalizeHdrMonitorsToggle_Toggled"/>
+                                </Grid>
+                            </Border>
+                        </StackPanel>
+
+                        <StackPanel Spacing="8">
                             <TextBlock Text="剪贴板" FontSize="14" FontWeight="SemiBold"/>
                             <Border Background="{ThemeResource CardBackgroundFillColorDefaultBrush}"
                                     BorderBrush="{ThemeResource CardStrokeColorDefaultBrush}"
@@ -333,7 +393,7 @@
                                         <FontIcon Glyph="&#xE7A8;" FontSize="24" Foreground="White" HorizontalAlignment="Center" VerticalAlignment="Center"/>
                                     </Border>
                                     <StackPanel Spacing="4" VerticalAlignment="Center">
-                                        <TextBlock Text="WinPtrSc" FontSize="18" FontWeight="SemiBold"/>
+                                        <TextBlock Text="WinPrintScreen" FontSize="18" FontWeight="SemiBold"/>
                                         <TextBlock Text="版本 DEV" FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                     </StackPanel>
                                 </StackPanel>
@@ -363,7 +423,7 @@
                                     <TextBlock Grid.Row="2" Grid.Column="0" Text="图像格式" FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
                                     <TextBlock Grid.Row="2" Grid.Column="1" Text="JXR / PNG (cICP) / Ultra HDR PNG / JPEG / Ultra HDR JPEG / JXL (libjxl)" FontSize="12.5"/>
                                     <TextBlock Grid.Row="3" Grid.Column="0" Text="版权信息" FontSize="12.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
-                                    <TextBlock Grid.Row="3" Grid.Column="1" Text="© 2026 CloudMoe Network" FontSize="12.5"/>
+                                    <TextBlock Grid.Row="3" Grid.Column="1" Text="© 2026 CloudMoe Network &amp; TGSAN" FontSize="12.5"/>
                                 </Grid>
                             </StackPanel>
                         </Border>

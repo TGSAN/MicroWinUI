@@ -498,6 +498,17 @@ namespace MicroWinUI.Settings
     }
 
     /// <summary>
+    /// 跨屏截图时归一化 SDR 白点值基准模式
+    /// </summary>
+    public enum CrossScreenSdrWhiteNormalizationMode
+    {
+        PrimaryMonitorSdrWhite = 0,
+        Bt2408_203Nits = 1,
+        ScRgb80Nits = 2,
+        None = 3
+    }
+
+    /// <summary>
     /// 用户显式设置项（对应 settings.json 的 settings 字段）
     /// </summary>
     [DataContract]
@@ -512,24 +523,74 @@ namespace MicroWinUI.Settings
         [DataMember(Name = "clipboardIncludeUltraHdrJpeg", Order = 3)]
         public bool ClipboardIncludeUltraHdrJpeg { get; set; } = false;
 
+        [DataMember(Name = "crossScreenSdrWhiteNormalization", Order = 4)]
+        public string CrossScreenSdrWhiteNormalization { get; set; } = "primary";
+
+        [DataMember(Name = "crossScreenNormalizeHdrMonitors", Order = 5)]
+        public bool CrossScreenNormalizeHdrMonitors { get; set; } = false;
+
+        [IgnoreDataMember]
+        public CrossScreenSdrWhiteNormalizationMode CrossScreenSdrWhiteNormalizationMode
+        {
+            get => ParseNormalizationMode(CrossScreenSdrWhiteNormalization);
+            set => CrossScreenSdrWhiteNormalization = ModeToConfigString(value);
+        }
+
+        public static string ModeToConfigString(CrossScreenSdrWhiteNormalizationMode mode)
+        {
+            switch (mode)
+            {
+                case CrossScreenSdrWhiteNormalizationMode.Bt2408_203Nits:
+                    return "bt2408";
+                case CrossScreenSdrWhiteNormalizationMode.ScRgb80Nits:
+                    return "scrgb80";
+                case CrossScreenSdrWhiteNormalizationMode.None:
+                    return "none";
+                default:
+                    return "primary";
+            }
+        }
+
+        public static CrossScreenSdrWhiteNormalizationMode ParseNormalizationMode(string raw)
+        {
+            if (string.IsNullOrWhiteSpace(raw))
+                return CrossScreenSdrWhiteNormalizationMode.PrimaryMonitorSdrWhite;
+            switch (raw.Trim().ToLowerInvariant())
+            {
+                case "bt2408":
+                    return CrossScreenSdrWhiteNormalizationMode.Bt2408_203Nits;
+                case "scrgb80":
+                    return CrossScreenSdrWhiteNormalizationMode.ScRgb80Nits;
+                case "none":
+                    return CrossScreenSdrWhiteNormalizationMode.None;
+                default:
+                    return CrossScreenSdrWhiteNormalizationMode.PrimaryMonitorSdrWhite;
+            }
+        }
+
         public static AppUserSettings CreateDefault() => new AppUserSettings
         {
             ScreenshotHotkey = HotkeyBinding.CreateDefaultScreenshot(),
             PinHotkey = HotkeyBinding.CreateDefaultPin(),
-            ClipboardIncludeUltraHdrJpeg = false
+            ClipboardIncludeUltraHdrJpeg = false,
+            CrossScreenSdrWhiteNormalization = "primary",
+            CrossScreenNormalizeHdrMonitors = false
         };
 
         public AppUserSettings Clone() => new AppUserSettings
         {
             ScreenshotHotkey = (ScreenshotHotkey ?? HotkeyBinding.CreateDefaultScreenshot()).Clone(),
             PinHotkey = (PinHotkey ?? HotkeyBinding.CreateDefaultPin()).Clone(),
-            ClipboardIncludeUltraHdrJpeg = ClipboardIncludeUltraHdrJpeg
+            ClipboardIncludeUltraHdrJpeg = ClipboardIncludeUltraHdrJpeg,
+            CrossScreenSdrWhiteNormalization = ModeToConfigString(ParseNormalizationMode(CrossScreenSdrWhiteNormalization)),
+            CrossScreenNormalizeHdrMonitors = CrossScreenNormalizeHdrMonitors
         };
 
         public void EnsureDefaults()
         {
             if (ScreenshotHotkey == null) ScreenshotHotkey = HotkeyBinding.CreateDefaultScreenshot();
             if (PinHotkey == null) PinHotkey = HotkeyBinding.CreateDefaultPin();
+            CrossScreenSdrWhiteNormalization = ModeToConfigString(ParseNormalizationMode(CrossScreenSdrWhiteNormalization));
         }
     }
 

@@ -106,7 +106,7 @@ namespace MicroWinUI.Tray
             _notifyIcon = new NotifyIcon
             {
                 Icon = _trayIcon,
-                Text = "WinPtrSc",
+                Text = "WinPrintScreen",
                 Visible = true
             };
             _notifyIcon.MouseUp += NotifyIcon_MouseUp;
@@ -451,7 +451,7 @@ namespace MicroWinUI.Tray
                 _editorPage = new MainPage(_editorWindow, initialImagePath);
                 _editorWindow.Content = _editorPage;
                 _editorWindow.ClientSize = new Size(1280, 720);
-                _editorWindow.Text = "HDR Image Editor - WinPtrSc";
+                _editorWindow.Text = "HDR Image Editor - WinPrintScreen";
                 _editorWindow.Icon = _trayIcon;
                 _editorWindow.ShowIcon = true;
                 _editorWindow.FormClosed += (s, e) =>

@@ -44,7 +44,8 @@ namespace MicroWinUI.Settings
                     try
                     {
                         byte[] bytes = File.ReadAllBytes(_filePath);
-                        using (var ms = new MemoryStream(bytes))
+                        int offset = (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF) ? 3 : 0;
+                        using (var ms = new MemoryStream(bytes, offset, bytes.Length - offset))
                         {
                             var ser = new DataContractJsonSerializer(typeof(AppSettingsDocument), new DataContractJsonSerializerSettings
                             {
@@ -144,6 +145,43 @@ namespace MicroWinUI.Settings
                 if (_document.Settings.ClipboardIncludeUltraHdrJpeg != enabled)
                 {
                     _document.Settings.ClipboardIncludeUltraHdrJpeg = enabled;
+                    SaveToDiskNoLock();
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                SettingsChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        public void UpdateCrossScreenSdrWhiteNormalization(CrossScreenSdrWhiteNormalizationMode mode)
+        {
+            string val = AppUserSettings.ModeToConfigString(mode);
+            bool changed = false;
+            lock (_syncLock)
+            {
+                if (!string.Equals(_document.Settings.CrossScreenSdrWhiteNormalization, val, StringComparison.Ordinal))
+                {
+                    _document.Settings.CrossScreenSdrWhiteNormalization = val;
+                    SaveToDiskNoLock();
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                SettingsChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
+        public void UpdateCrossScreenNormalizeHdrMonitors(bool enabled)
+        {
+            bool changed = false;
+            lock (_syncLock)
+            {
+                if (_document.Settings.CrossScreenNormalizeHdrMonitors != enabled)
+                {
+                    _document.Settings.CrossScreenNormalizeHdrMonitors = enabled;
                     SaveToDiskNoLock();
                     changed = true;
                 }

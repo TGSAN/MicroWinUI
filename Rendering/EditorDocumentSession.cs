@@ -1,8 +1,10 @@
 using Microsoft.Graphics.Canvas;
+using MicroWinUI.Capture;
 using MicroWinUI.Imaging;
 using System;
 using System.Collections.Generic;
 using System.Numerics;
+using System.Threading.Tasks;
 using Windows.Foundation;
 using Windows.UI.Input.Inking;
 
@@ -359,7 +361,8 @@ namespace MicroWinUI.Rendering
             out List<InkStroke> outStrokes,
             out List<long> outZOrders,
             out List<VectorAnnotation> outAnnotations,
-            bool createGpuBitmap = true)
+            bool createGpuBitmap = true,
+            CrossScreenNormalizationPlan normalizationPlan = null)
         {
             if (fullDoc == null) throw new ArgumentNullException(nameof(fullDoc));
 
@@ -378,6 +381,11 @@ namespace MicroWinUI.Rendering
                 int srcOff = ((y + row) * srcW + x) * 4;
                 int dstOff = row * rowFloats;
                 Buffer.BlockCopy(src, srcOff * sizeof(float), dst, dstOff * sizeof(float), rowFloats * sizeof(float));
+            }
+
+            if (!isPureSdrRegion && normalizationPlan != null && normalizationPlan.IsApplied)
+            {
+                ApplyCrossScreenNormalization(dst, x, y, w, h, normalizationPlan);
             }
 
             ImageFileFormat outFormat = isPureSdrRegion ? ImageFileFormat.Png : ImageFileFormat.Jxr;
@@ -409,6 +417,11 @@ namespace MicroWinUI.Rendering
                 outColorInfo,
                 createGpuBitmap ? device : null,
                 calculateLuminanceStats: createGpuBitmap);
+
+            if (!isPureSdrRegion && normalizationPlan != null && normalizationPlan.IsApplied && normalizationPlan.UseStandard203SdrLayerReference)
+            {
+                subDoc.SdrLayerSettings.ReferenceWhiteMode = SdrReferenceWhiteMode.Standard203Nits;
+            }
 
             // 若源全图带有原 SDR 层（少见，主要用于自测或编辑回传），同步裁切
             if (fullDoc.OriginalSdrBaseLinearRgba != null && fullDoc.OriginalSdrBaseLinearRgba.Length == srcW * srcH * 4)
@@ -461,6 +474,64 @@ namespace MicroWinUI.Rendering
             }
 
             return subDoc;
+        }
+
+        private static void ApplyCrossScreenNormalization(
+            float[] dst,
+            int cropX,
+            int cropY,
+            int cropW,
+            int cropH,
+            CrossScreenNormalizationPlan plan)
+        {
+            int cropR = cropX + cropW;
+            int cropB = cropY + cropH;
+
+            for (int i = 0; i < plan.Regions.Count; i++)
+            {
+                var region = plan.Regions[i];
+                if (region?.Monitor == null || Math.Abs(region.Scale - 1.0f) <= 1e-4f)
+                    continue;
+
+                var mr = region.Monitor.VirtualPixelRect;
+                int interL = Math.Max(cropX, (int)Math.Round(mr.Left));
+                int interT = Math.Max(cropY, (int)Math.Round(mr.Top));
+                int interR = Math.Min(cropR, (int)Math.Round(mr.Right));
+                int interB = Math.Min(cropB, (int)Math.Round(mr.Bottom));
+                if (interR <= interL || interB <= interT)
+                    continue;
+
+                int localL = interL - cropX;
+                int localT = interT - cropY;
+                int localR = interR - cropX;
+                int localB = interB - cropY;
+                int regionPixels = (localR - localL) * (localB - localT);
+                float scale = region.Scale;
+
+                void ScaleRow(int row)
+                {
+                    int rowBase = row * cropW * 4;
+                    for (int col = localL; col < localR; col++)
+                    {
+                        int idx = rowBase + col * 4;
+                        dst[idx] *= scale;
+                        dst[idx + 1] *= scale;
+                        dst[idx + 2] *= scale;
+                    }
+                }
+
+                if (regionPixels >= 65536)
+                {
+                    Parallel.For(localT, localB, ScaleRow);
+                }
+                else
+                {
+                    for (int row = localT; row < localB; row++)
+                    {
+                        ScaleRow(row);
+                    }
+                }
+            }
         }
 
         private static bool RectsIntersect(Rect a, Rect b)

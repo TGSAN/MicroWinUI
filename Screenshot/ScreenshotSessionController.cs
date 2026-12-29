@@ -2194,6 +2194,28 @@ namespace MicroWinUI.Screenshot
             var analysis = _captured.Topology.AnalyzeSelectionRegion(_selectionVirtualPx);
             effectiveDisplay = analysis.EffectiveDisplayState;
 
+            var userSettings = AppSettingsStore.Instance.GetSettingsSnapshot();
+            var normMode = userSettings.CrossScreenSdrWhiteNormalizationMode;
+            var normPlan = _captured.Topology.BuildCrossScreenNormalizationPlan(
+                _selectionVirtualPx,
+                analysis,
+                normMode,
+                userSettings.CrossScreenNormalizeHdrMonitors);
+
+            if (normPlan.IsApplied && effectiveDisplay != null && effectiveDisplay.IsHdrDisplay &&
+                (normPlan.NormalizedHdrMonitors || normMode == CrossScreenSdrWhiteNormalizationMode.PrimaryMonitorSdrWhite))
+            {
+                effectiveDisplay = new DisplayColorState
+                {
+                    ColorKind = effectiveDisplay.ColorKind,
+                    SdrWhiteLevelInNits = normPlan.TargetSdrWhiteNits,
+                    MaxLuminanceInNits = effectiveDisplay.MaxLuminanceInNits,
+                    MinLuminanceInNits = effectiveDisplay.MinLuminanceInNits,
+                    LogicalDpi = effectiveDisplay.LogicalDpi,
+                    RawPixelsPerViewPixel = effectiveDisplay.RawPixelsPerViewPixel
+                };
+            }
+
             return _session.ExportSubRegion(
                 fullDoc,
                 _selectionVirtualPx,
@@ -2202,7 +2224,8 @@ namespace MicroWinUI.Screenshot
                 out strokes,
                 out zOrders,
                 out annotations,
-                createGpuBitmap);
+                createGpuBitmap,
+                normPlan);
         }
 
         private async Task CompleteCopyToClipboardAsync()

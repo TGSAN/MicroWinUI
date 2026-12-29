@@ -14,7 +14,7 @@ namespace MicroWinUI.Settings
 
         public SettingsWindow(GlobalHotkeyManager hotkeyManager, Icon appIcon = null)
         {
-            Text = "WinPtrSc Settings";
+            Text = "WinPrintScreen Settings";
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(920, 640);
             MinimumSize = new Size(720, 500);

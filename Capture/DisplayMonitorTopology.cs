@@ -1,4 +1,5 @@
 using MicroWinUI.Rendering;
+using MicroWinUI.Settings;
 using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
@@ -45,6 +46,27 @@ namespace MicroWinUI.Capture
         public bool TouchesHdrMonitor { get; set; } = false;
         public MonitorSliceInfo PrimaryMatchedMonitor { get; set; }
         public DisplayColorState EffectiveDisplayState { get; set; } = DisplayColorState.CreateSimulatedSdr();
+    }
+
+    /// <summary>
+    /// 跨屏归一化时单个显示器切片对应的线性增益系数
+    /// </summary>
+    public sealed class MonitorLinearScaleRegion
+    {
+        public MonitorSliceInfo Monitor { get; set; }
+        public float Scale { get; set; }
+    }
+
+    /// <summary>
+    /// 跨屏截图 SDR 白点归一化执行计划
+    /// </summary>
+    public sealed class CrossScreenNormalizationPlan
+    {
+        public bool IsApplied { get; set; }
+        public float TargetSdrWhiteNits { get; set; }
+        public bool UseStandard203SdrLayerReference { get; set; }
+        public bool NormalizedHdrMonitors { get; set; }
+        public List<MonitorLinearScaleRegion> Regions { get; } = new List<MonitorLinearScaleRegion>();
     }
 
     /// <summary>
@@ -136,6 +158,104 @@ namespace MicroWinUI.Capture
             result.PrimaryMatchedMonitor = bestHdrMonitor ?? bestAnyMonitor ?? Monitors[0];
             result.EffectiveDisplayState = result.PrimaryMatchedMonitor?.ColorState ?? DisplayColorState.CreateSimulatedSdr();
             return result;
+        }
+
+        public MonitorSliceInfo GetPrimaryMonitor()
+        {
+            for (int i = 0; i < Monitors.Count; i++)
+            {
+                if (Monitors[i].IsPrimary)
+                    return Monitors[i];
+            }
+            return Monitors.Count > 0 ? Monitors[0] : null;
+        }
+
+        public float GetPrimaryMonitorSdrWhiteNits()
+        {
+            var primary = GetPrimaryMonitor();
+            if (primary != null && primary.ColorState != null && primary.ColorState.IsHdrDisplay &&
+                primary.ColorState.SdrWhiteLevelInNits > 10.0f)
+            {
+                return primary.ColorState.SdrWhiteLevelInNits;
+            }
+            return 80.0f;
+        }
+
+        /// <summary>
+        /// 按用户设置与选区多屏交集计算跨屏 SDR 白点归一化计划（仅跨屏且包含 HDR 屏幕时生效）
+        /// </summary>
+        public CrossScreenNormalizationPlan BuildCrossScreenNormalizationPlan(
+            Rect selectionInVirtualPx,
+            SelectionDisplayAnalysis analysis,
+            CrossScreenSdrWhiteNormalizationMode mode,
+            bool normalizeHdrMonitors)
+        {
+            var plan = new CrossScreenNormalizationPlan();
+            if (mode == CrossScreenSdrWhiteNormalizationMode.None ||
+                analysis == null ||
+                !analysis.TouchesMultipleMonitors ||
+                !analysis.TouchesHdrMonitor)
+            {
+                return plan;
+            }
+
+            float targetWhiteNits;
+            switch (mode)
+            {
+                case CrossScreenSdrWhiteNormalizationMode.Bt2408_203Nits:
+                    targetWhiteNits = 203.0f;
+                    break;
+                case CrossScreenSdrWhiteNormalizationMode.ScRgb80Nits:
+                    targetWhiteNits = 80.0f;
+                    break;
+                default:
+                    targetWhiteNits = GetPrimaryMonitorSdrWhiteNits();
+                    break;
+            }
+
+            for (int i = 0; i < Monitors.Count; i++)
+            {
+                var m = Monitors[i];
+                double left = Math.Max(selectionInVirtualPx.Left, m.SliceOffsetX);
+                double top = Math.Max(selectionInVirtualPx.Top, m.SliceOffsetY);
+                double right = Math.Min(selectionInVirtualPx.Right, m.SliceOffsetX + m.Width);
+                double bottom = Math.Min(selectionInVirtualPx.Bottom, m.SliceOffsetY + m.Height);
+                if (right <= left || bottom <= top)
+                    continue;
+
+                bool isHdrMon = m.ColorState != null && m.ColorState.IsHdrDisplay;
+                float scale;
+                if (!isHdrMon)
+                {
+                    scale = targetWhiteNits / 80.0f;
+                }
+                else if (!normalizeHdrMonitors)
+                {
+                    scale = 1.0f;
+                }
+                else
+                {
+                    float monWhite = m.ColorState.SdrWhiteLevelInNits > 10.0f
+                        ? m.ColorState.SdrWhiteLevelInNits
+                        : 200.0f;
+                    scale = targetWhiteNits / monWhite;
+                }
+
+                if (Math.Abs(scale - 1.0f) > 1e-4f)
+                {
+                    plan.Regions.Add(new MonitorLinearScaleRegion
+                    {
+                        Monitor = m,
+                        Scale = scale
+                    });
+                }
+            }
+
+            plan.IsApplied = plan.Regions.Count > 0;
+            plan.TargetSdrWhiteNits = targetWhiteNits;
+            plan.NormalizedHdrMonitors = normalizeHdrMonitors;
+            plan.UseStandard203SdrLayerReference = (mode == CrossScreenSdrWhiteNormalizationMode.Bt2408_203Nits);
+            return plan;
         }
 
         /// <summary>

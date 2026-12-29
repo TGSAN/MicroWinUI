@@ -1,3 +1,4 @@
+using MicroWinUI.Capture;
 using System;
 using System.Diagnostics;
 using System.IO;
@@ -119,6 +120,49 @@ namespace MicroWinUI.Settings
             {
                 var settings = _store.GetSettingsSnapshot();
                 ClipboardUltraHdrJpgToggle.IsOn = settings.ClipboardIncludeUltraHdrJpeg;
+
+                if (PrimaryMonitorWhiteComboItem != null)
+                {
+                    int primaryWhite = 80;
+                    try
+                    {
+                        primaryWhite = (int)Math.Round(DisplayMonitorTopology.CaptureCurrent().GetPrimaryMonitorSdrWhiteNits());
+                    }
+                    catch { }
+                    PrimaryMonitorWhiteComboItem.Content = $"主屏幕 SDR 白点（{primaryWhite} nits，默认）";
+                }
+
+                if (CrossScreenWhiteNormComboBox != null)
+                {
+                    int targetIdx = 0;
+                    switch (settings.CrossScreenSdrWhiteNormalizationMode)
+                    {
+                        case CrossScreenSdrWhiteNormalizationMode.Bt2408_203Nits:
+                            targetIdx = 1;
+                            break;
+                        case CrossScreenSdrWhiteNormalizationMode.ScRgb80Nits:
+                            targetIdx = 2;
+                            break;
+                        case CrossScreenSdrWhiteNormalizationMode.None:
+                            targetIdx = 3;
+                            break;
+                        default:
+                            targetIdx = 0;
+                            break;
+                    }
+                    if (CrossScreenWhiteNormComboBox.SelectedIndex == targetIdx && targetIdx == 0)
+                    {
+                        CrossScreenWhiteNormComboBox.SelectedIndex = -1;
+                    }
+                    CrossScreenWhiteNormComboBox.SelectedIndex = targetIdx;
+                }
+
+                if (NormalizeHdrMonitorsToggle != null)
+                {
+                    NormalizeHdrMonitorsToggle.IsOn = settings.CrossScreenNormalizeHdrMonitors;
+                }
+
+                UpdateNormalizeHdrToggleEnabled(settings.CrossScreenSdrWhiteNormalizationMode != CrossScreenSdrWhiteNormalizationMode.None);
             }
             finally
             {
@@ -126,10 +170,39 @@ namespace MicroWinUI.Settings
             }
         }
 
+        private void UpdateNormalizeHdrToggleEnabled(bool enabled)
+        {
+            if (NormalizeHdrMonitorsToggle != null)
+            {
+                NormalizeHdrMonitorsToggle.IsEnabled = enabled;
+            }
+            if (NormalizeHdrMonitorsCard != null)
+            {
+                NormalizeHdrMonitorsCard.Opacity = enabled ? 1.0 : 0.55;
+            }
+        }
+
         private void ClipboardUltraHdrJpgToggle_Toggled(object sender, RoutedEventArgs e)
         {
             if (_isUpdatingConfigUi || !_isLoaded) return;
             _store.UpdateClipboardIncludeUltraHdrJpeg(ClipboardUltraHdrJpgToggle.IsOn);
+        }
+
+        private void CrossScreenWhiteNormComboBox_SelectionChanged(object sender, SelectionChangedEventArgs e)
+        {
+            if (_isUpdatingConfigUi || !_isLoaded || CrossScreenWhiteNormComboBox == null) return;
+            if (CrossScreenWhiteNormComboBox.SelectedItem is ComboBoxItem item)
+            {
+                var mode = AppUserSettings.ParseNormalizationMode(item.Tag?.ToString());
+                UpdateNormalizeHdrToggleEnabled(mode != CrossScreenSdrWhiteNormalizationMode.None);
+                _store.UpdateCrossScreenSdrWhiteNormalization(mode);
+            }
+        }
+
+        private void NormalizeHdrMonitorsToggle_Toggled(object sender, RoutedEventArgs e)
+        {
+            if (_isUpdatingConfigUi || !_isLoaded || NormalizeHdrMonitorsToggle == null) return;
+            _store.UpdateCrossScreenNormalizeHdrMonitors(NormalizeHdrMonitorsToggle.IsOn);
         }
 
         private void HotkeyManager_RegistrationStatusesChanged(object sender, EventArgs e)
@@ -146,6 +219,11 @@ namespace MicroWinUI.Settings
             HotkeysSection.Visibility = tag == "Hotkeys" ? Visibility.Visible : Visibility.Collapsed;
             ConfigSection.Visibility = tag == "Config" ? Visibility.Visible : Visibility.Collapsed;
             AboutSection.Visibility = tag == "About" ? Visibility.Visible : Visibility.Collapsed;
+
+            if (tag == "Config" && _isLoaded)
+            {
+                RefreshConfigToggles();
+            }
 
             ContentScrollViewer?.ChangeView(null, 0, null, disableAnimation: true);
 
