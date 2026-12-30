@@ -84,9 +84,19 @@ namespace MicroWinUI.Pin
         private long _lastLeftPressTick;
         private System.Drawing.Point _lastLeftPressScreenPt;
         private bool _hasLastLeftPress;
+        private static readonly ImageColorInfo SdrRelativeRenderColorInfo = new ImageColorInfo
+        {
+            Kind = ColorEncodingKind.ScRgbLinear,
+            LuminanceReference = LuminanceReference.SdrRelative,
+            IsHdr = false
+        };
+
         private bool _isDisposed;
         private bool _isSaving;
         private bool _isUpdatingMenuChecks;
+        private readonly bool _useSdrSwapChain;
+
+        public bool UsesSdrSwapChain => _useSdrSwapChain;
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -185,6 +195,52 @@ namespace MicroWinUI.Pin
             Location = new System.Drawing.Point(initX, initY);
             Size = new System.Drawing.Size(initW, initH);
             UpdateCurrentMonitorDisplay();
+
+            // 无真实 HDR 高光内容的贴图统一走 SDR (BGRA8) 交换链，由 DWM 自动适配各屏 SDR 白点，防止跨屏过曝
+            if (_payload.Kind == PinContentKind.Text)
+            {
+                _useSdrSwapChain = true;
+            }
+            else if (_payload.Kind == PinContentKind.ColorSwatch)
+            {
+                _useSdrSwapChain = !(_payload.ColorInfo?.IsHdrColor ?? false);
+            }
+            else
+            {
+                var doc = _payload.ImageDocument;
+                if (doc == null || !doc.ColorInfo.IsHdr)
+                {
+                    _useSdrSwapChain = true;
+                }
+                else
+                {
+                    float refWhite = ImageEditorPipeline.ResolveSdrReferenceWhiteNits(doc.SdrLayerSettings, _currentDisplay);
+                    bool hasHdr = ImageEditorPipeline.ContainsHdrContent(
+                        doc.WorkingLinearRgba,
+                        doc.ColorInfo.LuminanceReference,
+                        refWhite);
+                    if (!hasHdr)
+                    {
+                        _useSdrSwapChain = true;
+                        if (doc.ColorInfo.LuminanceReference == LuminanceReference.HdrAbsolute80Nits)
+                        {
+                            ImageEditorPipeline.NormalizeAbsoluteSdrPixelsInPlace(doc.WorkingLinearRgba, refWhite);
+                            doc.OriginalFormat = ImageFileFormat.Png;
+                            doc.ColorInfo = new ImageColorInfo
+                            {
+                                Kind = ColorEncodingKind.Srgb,
+                                LuminanceReference = LuminanceReference.SdrRelative,
+                                IsHdr = false
+                            };
+                            doc.RebuildGpuBitmap(_device);
+                        }
+                    }
+                    else
+                    {
+                        _useSdrSwapChain = false;
+                    }
+                }
+            }
 
             // 贴图仅作只读展示与按需 GPU 回读导出，上传 GPU 后立即释放大块托管 CPU 像素数组
             if (_payload.Kind == PinContentKind.Image && _payload.ImageDocument != null)
@@ -502,6 +558,7 @@ namespace MicroWinUI.Pin
                 var doc = _payload.ImageDocument;
                 var bmp = EnsureTransformedImageBitmap();
                 if (bmp == null) return;
+                var renderColorInfo = (_useSdrSwapChain && doc.ColorInfo.IsHdr) ? SdrRelativeRenderColorInfo : doc.ColorInfo;
 
                 if (_isThumbnailMode)
                 {
@@ -523,14 +580,15 @@ namespace MicroWinUI.Pin
                         _renderer.RenderSliceToPanel(
                             _swapChainPanel,
                             thumbRt,
-                            doc.ColorInfo,
+                            renderColorInfo,
                             disp,
                             pxW,
                             pxH,
                             logicalW,
                             logicalH,
                             drawCheckerboard: doc.HasAlpha,
-                            syncVBlank: false);
+                            syncVBlank: false,
+                            forceSdrSwapChain: _useSdrSwapChain);
                     }
                 }
                 else
@@ -538,14 +596,15 @@ namespace MicroWinUI.Pin
                     _renderer.RenderSliceToPanel(
                         _swapChainPanel,
                         bmp,
-                        doc.ColorInfo,
+                        renderColorInfo,
                         disp,
                         Math.Max(1, Width),
                         Math.Max(1, Height),
                         logicalW,
                         logicalH,
                         drawCheckerboard: doc.HasAlpha,
-                        syncVBlank: false);
+                        syncVBlank: false,
+                        forceSdrSwapChain: _useSdrSwapChain);
                 }
                 return;
             }
@@ -602,7 +661,8 @@ namespace MicroWinUI.Pin
                     logicalW,
                     logicalH,
                     drawCheckerboard: false,
-                    syncVBlank: false);
+                    syncVBlank: false,
+                    forceSdrSwapChain: _useSdrSwapChain);
             }
         }
 
@@ -1288,8 +1348,9 @@ namespace MicroWinUI.Pin
             var prevDisplay = _currentDisplay;
             Win32API.SetWindowPos(Handle, IntPtr.Zero, nx, ny, 0, 0, Win32API.SWP_NOSIZE | Win32API.SWP_NOZORDER | Win32API.SWP_NOACTIVATE);
             UpdateCurrentMonitorDisplay();
-            if (prevDisplay == null || _currentDisplay == null || prevDisplay.IsHdrDisplay != _currentDisplay.IsHdrDisplay ||
-                Math.Abs(prevDisplay.SdrWhiteLevelInNits - _currentDisplay.SdrWhiteLevelInNits) > 1.0f)
+            if (!_useSdrSwapChain &&
+                (prevDisplay == null || _currentDisplay == null || prevDisplay.IsHdrDisplay != _currentDisplay.IsHdrDisplay ||
+                 Math.Abs(prevDisplay.SdrWhiteLevelInNits - _currentDisplay.SdrWhiteLevelInNits) > 1.0f))
             {
                 RenderNow();
             }

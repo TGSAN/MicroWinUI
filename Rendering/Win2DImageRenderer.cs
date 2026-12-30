@@ -870,7 +870,8 @@ namespace MicroWinUI.Rendering
             double logicalHeight,
             bool drawCheckerboard = false,
             bool syncVBlank = true,
-            Action<CanvasDrawingSession, Rect, DisplayColorState, DirectXPixelFormat> afterRenderOverlay = null)
+            Action<CanvasDrawingSession, Rect, DisplayColorState, DirectXPixelFormat> afterRenderOverlay = null,
+            bool forceSdrSwapChain = false)
         {
             if (_disposed || panel == null || displayBitmap == null)
                 return;
@@ -878,7 +879,9 @@ namespace MicroWinUI.Rendering
             if (logicalWidth <= 0 || logicalHeight <= 0 || targetPxW <= 0 || targetPxH <= 0)
                 return;
 
-            DirectXPixelFormat targetFormat = SelectTargetPixelFormat(display);
+            DirectXPixelFormat targetFormat = forceSdrSwapChain
+                ? DirectXPixelFormat.B8G8R8A8UIntNormalized
+                : SelectTargetPixelFormat(display);
 
             if (_swapChain == null ||
                 _currentSwapChainFormat != targetFormat ||
@@ -904,8 +907,7 @@ namespace MicroWinUI.Rendering
             // 将 SwapChain 物理像素映射到面板逻辑尺寸（SwapChainPanel 会自动叠加 CompositionScale）
             _swapChain.TransformMatrix = ComputeSwapChainTransform(logicalWidth, logicalHeight, targetPxW, targetPxH);
 
-            bool needColorProfiles = targetFormat != DirectXPixelFormat.R16G16B16A16Float &&
-                (display == null || display.ColorKind == AdvancedColorKind.StandardDynamicRange);
+            bool needColorProfiles = targetFormat != DirectXPixelFormat.R16G16B16A16Float;
             if (needColorProfiles)
             {
                 EnsureCachedColorProfiles(targetFormat);

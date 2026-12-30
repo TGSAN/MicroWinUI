@@ -98,6 +98,94 @@ namespace MicroWinUI.Rendering
         }
 
         /// <summary>
+        /// 检测线性光 RGBA 缓冲中是否包含超过 SDR 白点上限的真实 HDR 高光内容（忽略全透明像素）。
+        /// </summary>
+        public static bool ContainsHdrContent(
+            float[] linearStraightRgba,
+            LuminanceReference lumRef,
+            float sdrReferenceWhiteNits = 203.0f,
+            float toleranceRatio = 0.015f)
+        {
+            if (linearStraightRgba == null || linearStraightRgba.Length < 4 || lumRef == LuminanceReference.SdrRelative)
+                return false;
+
+            float sdrLimit;
+            if (lumRef == LuminanceReference.HdrAbsolute80Nits)
+            {
+                float safeWhite = sdrReferenceWhiteNits > 10.0f
+                    ? sdrReferenceWhiteNits
+                    : (float)ColorMath.ScRgbWhiteNits;
+                sdrLimit = safeWhite / (float)ColorMath.ScRgbWhiteNits;
+            }
+            else
+            {
+                sdrLimit = 1.0f;
+            }
+
+            float threshold = sdrLimit * (1.0f + Math.Max(0.0f, toleranceRatio));
+            int len = linearStraightRgba.Length;
+            for (int i = 0; i + 3 < len; i += 4)
+            {
+                float a = linearStraightRgba[i + 3];
+                if (a <= 1e-4f || float.IsNaN(a))
+                    continue;
+
+                float r = linearStraightRgba[i];
+                float g = linearStraightRgba[i + 1];
+                float b = linearStraightRgba[i + 2];
+                if ((!float.IsNaN(r) && !float.IsInfinity(r) && r > threshold) ||
+                    (!float.IsNaN(g) && !float.IsInfinity(g) && g > threshold) ||
+                    (!float.IsNaN(b) && !float.IsInfinity(b) && b > threshold))
+                {
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        /// <summary>
+        /// 将已判定为无 HDR 高光的绝对亮度像素缓冲（1.0 = 80 nits）原地归一化至标准 SDR [0, 1]（保留 Alpha）。
+        /// </summary>
+        public static void NormalizeAbsoluteSdrPixelsInPlace(float[] linearStraightRgba, float sdrReferenceWhiteNits)
+        {
+            if (linearStraightRgba == null || linearStraightRgba.Length < 4)
+                return;
+
+            float safeWhite = sdrReferenceWhiteNits > 10.0f
+                ? sdrReferenceWhiteNits
+                : (float)ColorMath.ScRgbWhiteNits;
+            float invScale = (float)(ColorMath.ScRgbWhiteNits / safeWhite);
+            int pixelCount = linearStraightRgba.Length / 4;
+
+            void NormalizeRange(int startPixel, int endPixel)
+            {
+                for (int p = startPixel; p < endPixel; p++)
+                {
+                    int i = p * 4;
+                    linearStraightRgba[i] = ColorMath.Clamp01(linearStraightRgba[i] * invScale);
+                    linearStraightRgba[i + 1] = ColorMath.Clamp01(linearStraightRgba[i + 1] * invScale);
+                    linearStraightRgba[i + 2] = ColorMath.Clamp01(linearStraightRgba[i + 2] * invScale);
+                }
+            }
+
+            if (pixelCount >= 65536)
+            {
+                const int chunk = 16384;
+                int numChunks = (pixelCount + chunk - 1) / chunk;
+                Parallel.For(0, numChunks, c =>
+                {
+                    int s = c * chunk;
+                    int e = Math.Min(pixelCount, s + chunk);
+                    NormalizeRange(s, e);
+                });
+            }
+            else
+            {
+                NormalizeRange(0, pixelCount);
+            }
+        }
+
+        /// <summary>
         /// 解析当前 SDR 层重算所使用的参考白点（nits）。
         /// SystemSdrWhite 模式优先跟随当前 HDR 显示器系统 SDR 内容亮度，非 HDR 或无效值回退 203 nits。
         /// </summary>

@@ -2345,13 +2345,33 @@ namespace MicroWinUI.Screenshot
                     float[] hdrOrMain = ImageEditorPipeline.CompositeInkToLinearRgba(
                         subDoc, strokes, subDoc.PixelWidth, subDoc.PixelHeight, disp, _device, anns, zOrders);
 
+                    var outFormat = subDoc.OriginalFormat;
+                    var outColorInfo = subDoc.ColorInfo;
+
+                    // 若选区不包含超过 SDR 白点的真实 HDR 高光，自动降级归一化为标准 SDR 贴图，防止跨屏过曝
+                    if (outColorInfo.IsHdr && outColorInfo.LuminanceReference == LuminanceReference.HdrAbsolute80Nits)
+                    {
+                        float refWhite = ImageEditorPipeline.ResolveSdrReferenceWhiteNits(subDoc.SdrLayerSettings, disp);
+                        if (!ImageEditorPipeline.ContainsHdrContent(hdrOrMain, LuminanceReference.HdrAbsolute80Nits, refWhite))
+                        {
+                            ImageEditorPipeline.NormalizeAbsoluteSdrPixelsInPlace(hdrOrMain, refWhite);
+                            outFormat = ImageFileFormat.Png;
+                            outColorInfo = new ImageColorInfo
+                            {
+                                Kind = ColorEncodingKind.Srgb,
+                                LuminanceReference = LuminanceReference.SdrRelative,
+                                IsHdr = false
+                            };
+                        }
+                    }
+
                     // 贴图无需预先烘焙并常驻整张 SDR 层 float[]（保存/复制时按默认参数实时生成，节省 50% 贴图常驻内存与创建时间）
                     bakedDoc = new LoadedImageDocument(
-                        subDoc.OriginalFormat,
+                        outFormat,
                         subDoc.PixelWidth,
                         subDoc.PixelHeight,
                         hdrOrMain,
-                        subDoc.ColorInfo,
+                        outColorInfo,
                         _device)
                     {
                         DpiX = subDoc.DpiX,

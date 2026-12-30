@@ -5221,6 +5221,56 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                 }
             }
             Console.WriteLine("  22E 160/240 nits HDR 屏 Ultra HDR PNG/JPEG 复制再贴图白点一致性（纯白 #FFFFFF 不变暗）全部通过。");
+
+            // 22F. 贴图无 HDR 内容自动判定、绝对白点归一化及 HDR 屏 BGRA8 SDR 渲染防过曝验证
+            {
+                float[] absSdrOnly = { 2.0f, 1.0f, 2.0f, 1.0f, 10.0f, 10.0f, 10.0f, 0.0f }; // 第二像素全透明超标应忽略
+                Assert(!ImageEditorPipeline.ContainsHdrContent(absSdrOnly, LuminanceReference.HdrAbsolute80Nits, 160f),
+                    "22F 160 nits 纯 SDR（含全透明超标像素）不应判定为 HDR");
+
+                float[] absWithHdr = { 2.0f, 2.0f, 2.0f, 1.0f, 3.0f, 2.0f, 2.0f, 1.0f };
+                Assert(ImageEditorPipeline.ContainsHdrContent(absWithHdr, LuminanceReference.HdrAbsolute80Nits, 160f),
+                    "22F 160 nits 含 240 nits 高光应判定为 HDR");
+
+                float[] relSdrOnly = { 1.0f, 0.5f, 1.0f, 1.0f };
+                Assert(!ImageEditorPipeline.ContainsHdrContent(relSdrOnly, LuminanceReference.HdrRelative, 160f),
+                    "22F HdrRelative 纯 SDR (<=1.0) 不应判定为 HDR");
+
+                float[] relWithHdr = { 1.5f, 0.5f, 0.5f, 1.0f };
+                Assert(ImageEditorPipeline.ContainsHdrContent(relWithHdr, LuminanceReference.HdrRelative, 160f),
+                    "22F HdrRelative 含 1.5x 高光应判定为 HDR");
+
+                float[] normBuf = { 2.0f, 1.0f, 0.0f, 0.6f };
+                ImageEditorPipeline.NormalizeAbsoluteSdrPixelsInPlace(normBuf, 160f);
+                AssertNear(normBuf[0], 1.0, 1e-5, "22F 原地归一化 2.0 -> 1.0");
+                AssertNear(normBuf[1], 0.5, 1e-5, "22F 原地归一化 1.0 -> 0.5");
+                AssertNear(normBuf[2], 0.0, 1e-5, "22F 原地归一化 0.0 -> 0.0");
+                AssertNear(normBuf[3], 0.6, 1e-5, "22F 原地归一化保留 Alpha");
+
+                var sdrRelInfo = new ImageColorInfo
+                {
+                    Kind = ColorEncodingKind.Srgb,
+                    LuminanceReference = LuminanceReference.SdrRelative,
+                    IsHdr = false
+                };
+                var hdrDispF = DisplayColorState.CreateSimulatedHdr(160f, 1000f);
+                float[] solidWhite = new float[4 * 4 * 4];
+                for (int i = 0; i < solidWhite.Length; i++) solidWhite[i] = 1.0f;
+                using (var sdrDoc = new LoadedImageDocument(ImageFileFormat.Png, 4, 4, solidWhite, sdrRelInfo, _device))
+                using (var outBgra = new CanvasRenderTarget(_device, 4, 4, 96.0f, DirectXPixelFormat.B8G8R8A8UIntNormalized, CanvasAlphaMode.Premultiplied))
+                {
+                    using (var ds = outBgra.CreateDrawingSession())
+                    {
+                        Win2DImageRenderer.RenderToSession(
+                            ds, sdrDoc.WorkingGpuBitmap, sdrDoc.ColorInfo, hdrDispF,
+                            DirectXPixelFormat.B8G8R8A8UIntNormalized, new Rect(0, 0, 4, 4));
+                    }
+                    byte[] px = outBgra.GetPixelBytes();
+                    Assert(px[0] == 255 && px[1] == 255 && px[2] == 255 && px[3] == 255,
+                        $"22F HDR 屏上 BGRA8 SDR 渲染纯白应精确为 (255,255,255,255)，实际 ({px[2]},{px[1]},{px[0]},{px[3]})");
+                }
+            }
+            Console.WriteLine("  22F 贴图无 HDR 内容判定、原地归一化与 SDR 交换链防跨屏过曝验证全部通过。");
         }
 
         #endregion
