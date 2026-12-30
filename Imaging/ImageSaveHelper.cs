@@ -105,6 +105,8 @@ namespace MicroWinUI.Imaging
                     strokeZOrders);
             }
 
+            double refWhiteNits = ImageEditorPipeline.ResolveSdrReferenceWhiteNits(document.SdrLayerSettings, displayState);
+
             await ImageCodecService.SaveToPathAsync(
                 savePath,
                 composited,
@@ -117,7 +119,8 @@ namespace MicroWinUI.Imaging
                 document.ExifBytes,
                 device,
                 jxlLossless: true,
-                explicitSdrBaseLinearRgba: explicitSdrBase);
+                explicitSdrBaseLinearRgba: explicitSdrBase,
+                sdrReferenceWhiteNits: refWhiteNits);
 
             return new SaveResult
             {

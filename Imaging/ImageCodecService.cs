@@ -96,7 +96,8 @@ namespace MicroWinUI.Imaging
             byte[] exifBytes,
             CanvasDevice device,
             bool jxlLossless = true,
-            float[] explicitSdrBaseLinearRgba = null)
+            float[] explicitSdrBaseLinearRgba = null,
+            double sdrReferenceWhiteNits = ColorMath.DefaultSdrReferenceWhiteNits)
         {
             switch (targetFormat)
             {
@@ -105,7 +106,8 @@ namespace MicroWinUI.Imaging
                     return await PngMetadataCodec.EncodeAsync(
                         workingLinearStraightRgba, width, height, sourceColorInfo, dpiX, dpiY, exifBytes, device,
                         forceUltraHdr: targetFormat == ImageFileFormat.UltraHdrPng,
-                        explicitSdrBaseLinearRgba: explicitSdrBaseLinearRgba);
+                        explicitSdrBaseLinearRgba: explicitSdrBaseLinearRgba,
+                        sdrReferenceWhiteNits: sdrReferenceWhiteNits);
 
                 case ImageFileFormat.Jxr:
                     return await JxrMetadataCodec.EncodeAsync(
@@ -116,7 +118,8 @@ namespace MicroWinUI.Imaging
                     return await UltraHdrJpegCodec.EncodeAsync(
                         workingLinearStraightRgba, width, height, sourceColorInfo, dpiX, dpiY, exifBytes, device,
                         forceUltraHdr: targetFormat == ImageFileFormat.UltraHdrJpeg || (sourceColorInfo?.IsHdr ?? false),
-                        explicitSdrBaseLinearRgba: explicitSdrBaseLinearRgba);
+                        explicitSdrBaseLinearRgba: explicitSdrBaseLinearRgba,
+                        sdrReferenceWhiteNits: sdrReferenceWhiteNits);
 
                 case ImageFileFormat.Jxl:
                     return await JxlCodec.EncodeAsync(
@@ -140,10 +143,11 @@ namespace MicroWinUI.Imaging
             byte[] exifBytes,
             CanvasDevice device,
             bool jxlLossless = true,
-            float[] explicitSdrBaseLinearRgba = null)
+            float[] explicitSdrBaseLinearRgba = null,
+            double sdrReferenceWhiteNits = ColorMath.DefaultSdrReferenceWhiteNits)
         {
             byte[] bytes = await EncodeToBytesAsync(
-                workingLinearStraightRgba, width, height, sourceColorInfo, targetFormat, dpiX, dpiY, exifBytes, device, jxlLossless, explicitSdrBaseLinearRgba);
+                workingLinearStraightRgba, width, height, sourceColorInfo, targetFormat, dpiX, dpiY, exifBytes, device, jxlLossless, explicitSdrBaseLinearRgba, sdrReferenceWhiteNits);
 
             using (var stream = await file.OpenAsync(FileAccessMode.ReadWrite))
             {
@@ -274,10 +278,11 @@ namespace MicroWinUI.Imaging
             byte[] exifBytes,
             CanvasDevice device,
             bool jxlLossless = true,
-            float[] explicitSdrBaseLinearRgba = null)
+            float[] explicitSdrBaseLinearRgba = null,
+            double sdrReferenceWhiteNits = ColorMath.DefaultSdrReferenceWhiteNits)
         {
             byte[] bytes = await EncodeToBytesAsync(
-                workingLinearStraightRgba, width, height, sourceColorInfo, targetFormat, dpiX, dpiY, exifBytes, device, jxlLossless, explicitSdrBaseLinearRgba);
+                workingLinearStraightRgba, width, height, sourceColorInfo, targetFormat, dpiX, dpiY, exifBytes, device, jxlLossless, explicitSdrBaseLinearRgba, sdrReferenceWhiteNits);
             File.WriteAllBytes(filePath, bytes);
         }
 

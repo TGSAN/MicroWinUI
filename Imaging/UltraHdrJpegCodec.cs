@@ -176,7 +176,8 @@ namespace MicroWinUI.Imaging
             CanvasDevice device,
             bool forceUltraHdr = false,
             float[] explicitSdrBaseLinearRgba = null,
-            GainMapHelper.EncodedGainMapResult precomputedGainMap = null)
+            GainMapHelper.EncodedGainMapResult precomputedGainMap = null,
+            double sdrReferenceWhiteNits = ColorMath.DefaultSdrReferenceWhiteNits)
         {
             var colorInfo = sourceColorInfo ?? new ImageColorInfo();
             bool saveAsUltraHdr = forceUltraHdr || colorInfo.IsHdr || colorInfo.GainMap != null;
@@ -209,7 +210,7 @@ namespace MicroWinUI.Imaging
 
             // 构建 SDR 底图编码像素、Gain Map 像素及 ISO 21496-1 元数据（共享 GainMapHelper）
             var gmResult = precomputedGainMap ?? GainMapHelper.BuildSdrAndGainMap(
-                workingLinearStraightRgba, width, height, colorInfo, device, explicitSdrBaseLinearRgba);
+                workingLinearStraightRgba, width, height, colorInfo, device, explicitSdrBaseLinearRgba, sdrReferenceWhiteNits);
             var outMeta = gmResult.Metadata;
             outPrimaryIccBytes = gmResult.EffectivePrimaryIcc?.RawBytes;
 

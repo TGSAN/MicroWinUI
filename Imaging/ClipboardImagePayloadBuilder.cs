@@ -99,9 +99,12 @@ namespace MicroWinUI.Imaging
 
             if (isHdr)
             {
+                // 与生成 sdrLinear 使用完全一致的参考白点，防止非 203 nits 的 HDR 屏（如 160 nits）反算出负增益导致纯白变灰
+                double refWhiteNits = ImageEditorPipeline.ResolveSdrReferenceWhiteNits(document.SdrLayerSettings, displayState);
+
                 // 仅计算一次 Gain Map，然后并发执行 SDR BGRA 转换、Ultra HDR PNG 与可选 Ultra HDR JPEG 编码
                 var gmResult = await Task.Run(() => GainMapHelper.BuildSdrAndGainMap(
-                    hdrLinear, w, h, document.ColorInfo, device, sdrLinear)).ConfigureAwait(false);
+                    hdrLinear, w, h, document.ColorInfo, device, sdrLinear, refWhiteNits)).ConfigureAwait(false);
 
                 var bgraTask = Task.Run(() => ConvertLinearToSdrBgra(sdrLinear, w, h));
                 var pngTask = Task.Run(() => PngMetadataCodec.EncodeAsync(
@@ -115,7 +118,8 @@ namespace MicroWinUI.Imaging
                     device,
                     forceUltraHdr: true,
                     explicitSdrBaseLinearRgba: sdrLinear,
-                    precomputedGainMap: gmResult));
+                    precomputedGainMap: gmResult,
+                    sdrReferenceWhiteNits: refWhiteNits));
 
                 Task<byte[]> jpgTask = includeUltraHdrJpeg
                     ? Task.Run(() => UltraHdrJpegCodec.EncodeAsync(
@@ -129,7 +133,8 @@ namespace MicroWinUI.Imaging
                         device,
                         forceUltraHdr: true,
                         explicitSdrBaseLinearRgba: sdrLinear,
-                        precomputedGainMap: gmResult))
+                        precomputedGainMap: gmResult,
+                        sdrReferenceWhiteNits: refWhiteNits))
                     : null;
 
                 if (jpgTask != null)

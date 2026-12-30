@@ -450,7 +450,8 @@ namespace MicroWinUI.Imaging
             CanvasDevice device,
             bool forceUltraHdr = false,
             float[] explicitSdrBaseLinearRgba = null,
-            GainMapHelper.EncodedGainMapResult precomputedGainMap = null)
+            GainMapHelper.EncodedGainMapResult precomputedGainMap = null,
+            double sdrReferenceWhiteNits = ColorMath.DefaultSdrReferenceWhiteNits)
         {
             int pixelCount = width * height;
             var targetColor = sourceColorInfo ?? new ImageColorInfo();
@@ -460,7 +461,7 @@ namespace MicroWinUI.Imaging
             if (saveAsUltraHdrPng)
             {
                 var gmResult = precomputedGainMap ?? GainMapHelper.BuildSdrAndGainMap(
-                    workingLinearStraightRgba, width, height, targetColor, device, explicitSdrBaseLinearRgba);
+                    workingLinearStraightRgba, width, height, targetColor, device, explicitSdrBaseLinearRgba, sdrReferenceWhiteNits);
 
                 if (gmResult.EffectivePrimaryIcc != null && gmResult.EffectivePrimaryIcc.RawBytes != null)
                 {

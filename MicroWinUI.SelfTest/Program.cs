@@ -5169,6 +5169,58 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
                     "22D 仅含空白与对象占位符 \\uFFFC 的伴随文本应被过滤");
             }
             Console.WriteLine("  22D 复合剪贴板图片伴随文本载荷与占位符过滤全部通过。");
+
+            // 22E. 回归验证：非 203 nits 的 HDR 屏（160/240 nits）复制 Ultra HDR PNG/JPEG 再解码贴图，SDR 纯白保持 1.0 (#FFFFFF) 不变暗
+            foreach (float sdrWhite in new[] { 160f, 240f })
+            {
+                const int ew = 32, eh = 16;
+                float sdrUnit = sdrWhite / 80.0f;
+                float[] hdrPx = new float[ew * eh * 4];
+                for (int y = 0; y < eh; y++)
+                {
+                    for (int x = 0; x < ew; x++)
+                    {
+                        int i = (y * ew + x) * 4;
+                        float v = (x < ew / 2) ? sdrUnit : (sdrUnit * 4.0f);
+                        hdrPx[i] = v; hdrPx[i + 1] = v; hdrPx[i + 2] = v; hdrPx[i + 3] = 1.0f;
+                    }
+                }
+                var hdrInfoE = new ImageColorInfo
+                {
+                    Kind = ColorEncodingKind.ScRgbLinear,
+                    LuminanceReference = LuminanceReference.HdrAbsolute80Nits,
+                    IsHdr = true
+                };
+                var dispE = DisplayColorState.CreateSimulatedHdr(sdrWhite, 1000f);
+                using (var srcDoc = new LoadedImageDocument(ImageFileFormat.Jxr, ew, eh, hdrPx, hdrInfoE, device: null, calculateLuminanceStats: false))
+                {
+                    var payload = await ClipboardImagePayloadBuilder.BuildAsync(
+                        srcDoc,
+                        Array.Empty<InkStroke>(),
+                        Array.Empty<long>(),
+                        Array.Empty<VectorAnnotation>(),
+                        ew, eh,
+                        dispE,
+                        _device,
+                        includeUltraHdrJpeg: true);
+
+                    Assert(payload.SdrBgraPixels[0] == 255 && payload.SdrBgraPixels[1] == 255 && payload.SdrBgraPixels[2] == 255 && payload.SdrBgraPixels[3] == 255,
+                        $"22E ({sdrWhite} nits) SDR BGRA 纯白应为 (255,255,255,255)");
+
+                    using (var pngDoc = await ImageCodecService.LoadFromBytesAsync(payload.PngBytes, _device, "clip.png"))
+                    using (var jpgDoc = await ImageCodecService.LoadFromBytesAsync(payload.JpegBytes, _device, "clip.jpg"))
+                    {
+                        int whiteIdx = (4 * ew + 4) * 4;
+                        int peakIdx = (4 * ew + (ew - 5)) * 4;
+
+                        AssertNear(pngDoc.WorkingLinearRgba[whiteIdx], 1.0, 0.015, $"22E PNG ({sdrWhite} nits) SDR 纯白应为 1.0");
+                        AssertRelNear(pngDoc.WorkingLinearRgba[peakIdx], 4.0, 0.03, 0.05, $"22E PNG ({sdrWhite} nits) 4x HDR 高光应为 4.0");
+                        AssertNear(jpgDoc.WorkingLinearRgba[whiteIdx], 1.0, 0.02, $"22E JPEG ({sdrWhite} nits) SDR 纯白应为 1.0");
+                        AssertRelNear(jpgDoc.WorkingLinearRgba[peakIdx], 4.0, 0.04, 0.05, $"22E JPEG ({sdrWhite} nits) 4x HDR 高光应为 4.0");
+                    }
+                }
+            }
+            Console.WriteLine("  22E 160/240 nits HDR 屏 Ultra HDR PNG/JPEG 复制再贴图白点一致性（纯白 #FFFFFF 不变暗）全部通过。");
         }
 
         #endregion

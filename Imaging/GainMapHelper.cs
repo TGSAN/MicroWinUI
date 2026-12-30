@@ -60,7 +60,8 @@ namespace MicroWinUI.Imaging
             int height,
             ImageColorInfo colorInfo,
             CanvasDevice device,
-            float[] explicitSdrBaseLinearRgba = null)
+            float[] explicitSdrBaseLinearRgba = null,
+            double sdrReferenceWhiteNits = ColorMath.DefaultSdrReferenceWhiteNits)
         {
             int pixelCount = width * height;
             colorInfo ??= new ImageColorInfo();
@@ -74,9 +75,12 @@ namespace MicroWinUI.Imaging
                 primaryIcc = null;
             }
 
-            // 1. 将工作空间 HDR 像素转为相对 SDR 白点标度 (1.0 = SDR 纸白)
+            // 1. 将工作空间 HDR 像素转为相对 SDR 白点标度 (1.0 = SDR 纸白，必须与生成 SDR Base 所用参考白点严格一致)
+            double safeRefWhite = sdrReferenceWhiteNits > 10.0
+                ? sdrReferenceWhiteNits
+                : ColorMath.DefaultSdrReferenceWhiteNits;
             double toRelative = colorInfo.LuminanceReference == LuminanceReference.HdrAbsolute80Nits
-                ? ColorMath.ScRgbWhiteNits / ColorMath.DefaultSdrReferenceWhiteNits
+                ? ColorMath.ScRgbWhiteNits / safeRefWhite
                 : 1.0;
 
             bool workInBaseSpace = primaryIcc != null && primaryIcc.IsMatrixShaper && !primaryIcc.HasLut;
