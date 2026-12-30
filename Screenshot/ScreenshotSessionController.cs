@@ -467,6 +467,13 @@ namespace MicroWinUI.Screenshot
             _pendingColorPickerScreenPt = screenPt;
             _pendingColorPickerShowClickHint = showClickForDetailHint;
             _pendingColorPickerUpdate = true;
+
+            // 已可见状态下在 PointerMoved 中即时平移浮窗坐标（SWP_NOSIZE 零布局开销），消除低刷新率屏幕下的跟随滞后与光标追尾
+            if (_colorPickerPopup != null && !_colorPickerPopup.IsDisposed && _colorPickerPopup.Visible)
+            {
+                _colorPickerPopup.UpdatePositionFast(screenPt);
+            }
+
             if (!_isRenderHooked)
             {
                 CompositionTarget.Rendering += OnRenderFrame;

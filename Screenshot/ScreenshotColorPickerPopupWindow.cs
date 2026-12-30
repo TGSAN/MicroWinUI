@@ -53,6 +53,7 @@ namespace MicroWinUI.Screenshot
         private bool _lastClickDetailHintVisible = true;
         private Windows.Foundation.Size _cachedLogicalSize;
         private bool _logicalSizeDirty = true;
+        private double _lastResolvedScale;
 
         protected override bool ShowWithoutActivation => true;
 
@@ -282,6 +283,7 @@ namespace MicroWinUI.Screenshot
             {
                 var mon = _topology?.FindMonitorAtScreenPoint(screenCursorPos.X, screenCursorPos.Y);
                 double scale = ResolveScale(mon);
+                _lastResolvedScale = scale;
                 var desired = MeasureDesiredLogicalSize();
                 int minW = Math.Max(100, (int)Math.Ceiling(MinValidLogicalWidth * scale));
                 int minH = Math.Max(100, (int)Math.Ceiling(MinValidLogicalHeight * scale));
@@ -322,6 +324,52 @@ namespace MicroWinUI.Screenshot
             {
                 _isAdjustingSize = false;
             }
+        }
+
+        /// <summary>
+        /// 高频 PointerMoved 即时轻量更新已可见浮窗坐标（纯 Win32 SWP_NOSIZE 平移，零 XAML 测量与重绘开销），
+        /// 使 30Hz/60Hz 低刷新率显示器下浮窗位置依然紧贴硬件光标，而放大镜 GPU 渲染继续按 VSync 帧合并。
+        /// </summary>
+        public void UpdatePositionFast(Point screenCursorPos)
+        {
+            _lastScreenCursorPos = screenCursorPos;
+            _hasLastCursorPos = true;
+
+            if (_isAdjustingSize || IsDisposed || !IsHandleCreated || !Visible)
+                return;
+
+            var curBounds = Bounds;
+            int w = curBounds.Width;
+            int h = curBounds.Height;
+            if (w < 100 || h < 100)
+                return;
+
+            var mon = _topology?.FindMonitorAtScreenPoint(screenCursorPos.X, screenCursorPos.Y);
+            double scale = _lastResolvedScale > 0.1 ? _lastResolvedScale : (mon?.DpiScale > 0.1 ? mon.DpiScale : 1.0);
+            if (mon != null && mon.DpiScale > 0.1 && Math.Abs(mon.DpiScale - scale) > 0.01)
+            {
+                scale = mon.DpiScale;
+            }
+
+            int offset = (int)Math.Round(22 * scale);
+            int x = screenCursorPos.X + offset;
+            int y = screenCursorPos.Y + offset;
+            if (mon != null)
+            {
+                if (x + w + 8 > mon.Left + mon.Width) x = screenCursorPos.X - w - offset;
+                if (y + h + 8 > mon.Top + mon.Height) y = screenCursorPos.Y - h - offset;
+                x = Math.Max(mon.Left + 6, Math.Min(x, mon.Left + mon.Width - w - 6));
+                y = Math.Max(mon.Top + 6, Math.Min(y, mon.Top + mon.Height - h - 6));
+            }
+
+            if (curBounds.X == x && curBounds.Y == y)
+                return;
+
+            Win32API.SetWindowPos(
+                Handle,
+                IntPtr.Zero,
+                x, y, 0, 0,
+                Win32API.SWP_NOSIZE | Win32API.SWP_NOZORDER | Win32API.SWP_NOACTIVATE);
         }
 
         public bool UpdateSampleAndPosition(
