@@ -500,3 +500,5 @@
     - [Win2DImageRenderer.cs](file:///e:/source/MicroWinUIScreenshots/Rendering/Win2DImageRenderer.cs)：`RenderSliceToPanel` 新增可选参数 `forceSdrSwapChain`，并对 HDR 屏上强制 `BGRA8` 路径同样复用 `_scRgbProfile`/`_srgbProfile` 实例缓存。
     - [ScreenshotSessionController.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotSessionController.cs) 与 [PinWindow.cs](file:///e:/source/MicroWinUIScreenshots/Pin/PinWindow.cs)：文本贴图、普通色号贴图、普通 SDR 图以及不含真实 HDR 高光的截图/Ultra HDR/JXR 贴图统一降级为标准 SDR `BGRA8` 交换链绘制，由 DWM 按各屏 SDR 白点自动合成防跨屏过曝；无 HDR 高光的贴图跨屏拖动时无需重建/重绘交换链。
     - 验证：在 [Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs) 新增 `22F`。
+44. **截图双击吸附窗体/整屏预览直接两击完成并复制（无需三击）**：
+    - 在 [ScreenshotSessionController.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotSessionController.cs) 中新增 `_dragStartPressTick` 记录每次按下时间戳；在 `OnScreenPointerReleased`（`DragMode.SelectingRegion`）完成吸附单击选区时同步记录 `_hasLastSelectInsidePress` 起点时间与坐标（手动拖拽选区置 `false`），并将 `OnScreenPointerPressed` 中选择工具的双击完成检测提前到 `HitTestSelectionHandles` 之前，确保双击窄标题栏/窗口边缘吸附区域也能两击直接完成并复制。

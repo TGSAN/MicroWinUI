@@ -133,6 +133,7 @@ namespace MicroWinUI.Screenshot
         private bool _hasLastSelectInsidePress = false;
         private long _lastSelectInsidePressTick = 0;
         private Point _lastSelectInsidePressVirtualPx;
+        private long _dragStartPressTick = 0;
 
         public bool IsActive => !_isDisposed && !_isEnding && _captured != null;
 
@@ -941,6 +942,7 @@ namespace MicroWinUI.Screenshot
             Point vPt = GetVirtualCursorPx();
             double tol = 8.0 * srcWin.Monitor.DpiScale;
             _dragStartVirtualPx = vPt;
+            _dragStartPressTick = Stopwatch.GetTimestamp();
 
             // 1. 尚未选定选区：记录待定单击吸附窗口，延迟到拖拽超过阈值后再进入自由拉选区（防单击闪黑）
             if (!_hasSelection)
@@ -970,12 +972,26 @@ namespace MicroWinUI.Screenshot
                 return;
             }
 
-            // 3. 选区模式：缩放把手 / 选区移动 / 若点在选区外重新拉选区
+            // 3. 选区模式：双击完成并复制（优先于边缘把手容差，确保双击吸附窗口边缘/窄标题栏两击即完成） / 缩放把手 / 选区移动 / 若点在选区外重新拉选区
             if (_activeTool == ScreenshotToolMode.Select)
             {
+                double dpi = srcWin.Monitor.DpiScale > 0 ? srcWin.Monitor.DpiScale : 1.0;
+                if (_hasLastSelectInsidePress && _selectionVirtualPx.Contains(vPt))
+                {
+                    double elapsedMs = (_dragStartPressTick - _lastSelectInsidePressTick) * 1000.0 / Stopwatch.Frequency;
+                    if (elapsedMs <= SystemInformation.DoubleClickTime &&
+                        Dist(vPt, _lastSelectInsidePressVirtualPx) <= 8.0 * dpi)
+                    {
+                        _hasLastSelectInsidePress = false;
+                        _ = CompleteCopyToClipboardAsync();
+                        return;
+                    }
+                }
+
                 int mask = HitTestSelectionHandles(vPt, tol);
                 if (mask != 0)
                 {
+                    _hasLastSelectInsidePress = false;
                     _dragMode = DragMode.ResizingSelection;
                     _selectionHandleMask = mask;
                     _hasResizingSelectionMoved = false;
@@ -985,22 +1001,8 @@ namespace MicroWinUI.Screenshot
                 }
                 if (_selectionVirtualPx.Contains(vPt))
                 {
-                    long nowTick = Stopwatch.GetTimestamp();
-                    double dpi = srcWin.Monitor.DpiScale > 0 ? srcWin.Monitor.DpiScale : 1.0;
-                    if (_hasLastSelectInsidePress)
-                    {
-                        double elapsedMs = (nowTick - _lastSelectInsidePressTick) * 1000.0 / Stopwatch.Frequency;
-                        if (elapsedMs <= SystemInformation.DoubleClickTime &&
-                            Dist(vPt, _lastSelectInsidePressVirtualPx) <= 8.0 * dpi)
-                        {
-                            _hasLastSelectInsidePress = false;
-                            _ = CompleteCopyToClipboardAsync();
-                            return;
-                        }
-                    }
-
                     _hasLastSelectInsidePress = true;
-                    _lastSelectInsidePressTick = nowTick;
+                    _lastSelectInsidePressTick = _dragStartPressTick;
                     _lastSelectInsidePressVirtualPx = vPt;
                     _dragMode = DragMode.MovingSelection;
                     _dragOrigSelection = _selectionVirtualPx;
@@ -1588,6 +1590,8 @@ namespace MicroWinUI.Screenshot
             {
                 case DragMode.SelectingRegion:
                 {
+                    bool wasSnapClick = (_hasPendingSnapClick && !_isDraggingNewSelection) ||
+                                        (_selectionVirtualPx.Width < 5 && _selectionVirtualPx.Height < 5);
                     if (_hasPendingSnapClick && !_isDraggingNewSelection)
                     {
                         _hasSelection = true;
@@ -1609,6 +1613,17 @@ namespace MicroWinUI.Screenshot
                                 _selectionVirtualPx = mon.VirtualPixelRect;
                             }
                         }
+                    }
+                    if (wasSnapClick && _hasSelection)
+                    {
+                        // 记录吸附单击起点时间与坐标，使快速第二击直接完成并复制（无需三击）
+                        _hasLastSelectInsidePress = true;
+                        _lastSelectInsidePressTick = _dragStartPressTick;
+                        _lastSelectInsidePressVirtualPx = _dragStartVirtualPx;
+                    }
+                    else
+                    {
+                        _hasLastSelectInsidePress = false;
                     }
                     _hasPendingSnapClick = false;
                     _isDraggingNewSelection = false;
