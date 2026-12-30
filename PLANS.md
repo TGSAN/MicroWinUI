@@ -502,3 +502,6 @@
     - 验证：在 [Program.cs](file:///e:/source/MicroWinUIScreenshots/MicroWinUI.SelfTest/Program.cs) 新增 `22F`。
 44. **截图双击吸附窗体/整屏预览直接两击完成并复制（无需三击）**：
     - 在 [ScreenshotSessionController.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotSessionController.cs) 中新增 `_dragStartPressTick` 记录每次按下时间戳；在 `OnScreenPointerReleased`（`DragMode.SelectingRegion`）完成吸附单击选区时同步记录 `_hasLastSelectInsidePress` 起点时间与坐标（手动拖拽选区置 `false`），并将 `OnScreenPointerPressed` 中选择工具的双击完成检测提前到 `HitTestSelectionHandles` 之前，确保双击窄标题栏/窗口边缘吸附区域也能两击直接完成并复制。
+45. **修复取色器悬浮窗捕获鼠标事件导致快速移入其上方后卡住不跟随的问题**：
+    - 根因：[ScreenshotColorPickerPopupWindow.cs](file:///e:/source/MicroWinUIScreenshots/Screenshot/ScreenshotColorPickerPopupWindow.cs) 此前仅设置了 `WS_EX_TRANSPARENT` 而缺少 `WS_EX_LAYERED`；在 Win32 中，没有 `WS_EX_LAYERED` 的顶层窗体及其内部 XAML Island `DesktopWindowContentBridge` 子窗口仍会截获鼠标命中测试，导致快速移动进入 flyout 上方后下层全屏覆盖窗收不到 `PointerMoved`。
+    - 修复：在 `CreateParams` 补齐 `WS_EX_LAYERED | WS_EX_TRANSPARENT`，在 `OnHandleCreated` 显式调用 `SetLayeredWindowAttributes(Handle, 0, 255, LWA_ALPHA)`，并在 `WndProc` 中对 `WM_NCHITTEST` 返回 `HTTRANSPARENT`、对 `WM_MOUSEACTIVATE` 返回 `MA_NOACTIVATE`，实现内核级彻底鼠标穿透。

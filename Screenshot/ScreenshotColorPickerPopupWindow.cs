@@ -23,14 +23,24 @@ namespace MicroWinUI.Screenshot
     {
         private const int WS_EX_TOPMOST = 0x00000008;
         private const int WS_EX_TOOLWINDOW = 0x00000080;
+        private const int WS_EX_LAYERED = 0x00080000;
         private const int WS_EX_TRANSPARENT = 0x00000020;
         private const int WS_EX_NOACTIVATE = 0x08000000;
+        private const uint LWA_ALPHA = 0x00000002;
+        private const int WM_NCHITTEST = 0x0084;
+        private const int HTTRANSPARENT = -1;
+        private const int WM_MOUSEACTIVATE = 0x0021;
+        private const int MA_NOACTIVATE = 3;
         private const int DWMWCP_ROUND = 2;
         private const double MinValidLogicalWidth = 226.0;
         private const double MinValidLogicalHeight = 260.0;
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
+
+        [DllImport("user32.dll", SetLastError = true)]
+        [return: MarshalAs(UnmanagedType.Bool)]
+        private static extern bool SetLayeredWindowAttributes(IntPtr hwnd, uint crKey, byte bAlpha, uint dwFlags);
 
         private readonly ColorPickerOverlay _overlay;
         private readonly FlyoutPresenter _presenter;
@@ -51,7 +61,7 @@ namespace MicroWinUI.Screenshot
             get
             {
                 var cp = base.CreateParams;
-                cp.ExStyle |= WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
+                cp.ExStyle |= WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE;
                 return cp;
             }
         }
@@ -143,6 +153,12 @@ namespace MicroWinUI.Screenshot
             base.OnHandleCreated(e);
             try
             {
+                // 分层窗口需显式设置 LWA_ALPHA = 255，配合 WS_EX_TRANSPARENT 在内核命中测试阶段彻底穿透包括 XAML Island 子桥接窗口在内的鼠标事件
+                SetLayeredWindowAttributes(Handle, 0, 255, LWA_ALPHA);
+            }
+            catch { }
+            try
+            {
                 int pref = DWMWCP_ROUND;
                 var handle = GCHandle.Alloc(pref, GCHandleType.Pinned);
                 try
@@ -159,6 +175,21 @@ namespace MicroWinUI.Screenshot
                 }
             }
             catch { }
+        }
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == WM_NCHITTEST)
+            {
+                m.Result = new IntPtr(HTTRANSPARENT);
+                return;
+            }
+            if (m.Msg == WM_MOUSEACTIVATE)
+            {
+                m.Result = new IntPtr(MA_NOACTIVATE);
+                return;
+            }
+            base.WndProc(ref m);
         }
 
         protected override void OnShown(EventArgs e)
