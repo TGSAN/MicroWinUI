@@ -1,4 +1,6 @@
 using Microsoft.Graphics.Canvas;
+using Microsoft.Graphics.Canvas.Effects;
+using Microsoft.Graphics.Canvas.Geometry;
 using Microsoft.Graphics.Canvas.UI.Xaml;
 using MicroWinUI.Imaging;
 using System;
@@ -172,7 +174,44 @@ namespace MicroWinUI.Rendering
         private CanvasSwapChain _swapChain;
         private DirectXPixelFormat _currentFormat;
         private byte[] _fp16Buf;
+        private ColorManagementProfile _scRgbProfile;
+        private ColorManagementProfile _srgbProfile;
         private bool _disposed;
+
+        private static readonly object GridGeomLock = new object();
+        private static CanvasDevice _cachedCellsGeomDevice;
+        private static CanvasGeometry _cachedCellsGeometry;
+
+        private static CanvasGeometry GetOrCreateCellsGeometry(CanvasDevice device)
+        {
+            lock (GridGeomLock)
+            {
+                if (_cachedCellsGeometry != null && ReferenceEquals(_cachedCellsGeomDevice, device))
+                {
+                    return _cachedCellsGeometry;
+                }
+
+                _cachedCellsGeometry?.Dispose();
+                var rects = new CanvasGeometry[ColorSampler.MagnifierRows * ColorSampler.MagnifierCols];
+                int idx = 0;
+                for (int row = 0; row < ColorSampler.MagnifierRows; row++)
+                {
+                    for (int col = 0; col < ColorSampler.MagnifierCols; col++)
+                    {
+                        rects[idx++] = CanvasGeometry.CreateRectangle(
+                            device,
+                            new Rect(GridLine + col * Step, GridLine + row * Step, CellSize, CellSize));
+                    }
+                }
+                _cachedCellsGeometry = CanvasGeometry.CreateGroup(device, rects);
+                for (int i = 0; i < rects.Length; i++)
+                {
+                    rects[i].Dispose();
+                }
+                _cachedCellsGeomDevice = device;
+                return _cachedCellsGeometry;
+            }
+        }
 
         public CanvasDevice Device => _device;
 
@@ -219,14 +258,15 @@ namespace MicroWinUI.Rendering
             if (ds == null || managed15x9 == null) return;
 
             ds.Clear(Colors.Transparent);
-            for (int row = 0; row < ColorSampler.MagnifierRows; row++)
+            var cellsGeom = GetOrCreateCellsGeometry(ds.Device);
+            using (ds.CreateLayer(1.0f, cellsGeom))
             {
-                for (int col = 0; col < ColorSampler.MagnifierCols; col++)
-                {
-                    var dest = new Rect(GridLine + col * Step, GridLine + row * Step, CellSize, CellSize);
-                    var src = new Rect(col, row, 1, 1);
-                    ds.DrawImage(managed15x9, dest, src, 1.0f, CanvasImageInterpolation.NearestNeighbor);
-                }
+                ds.DrawImage(
+                    managed15x9,
+                    new Rect(0, 0, ColorSampler.MagnifierCols * Step, ColorSampler.MagnifierRows * Step),
+                    new Rect(0, 0, ColorSampler.MagnifierCols, ColorSampler.MagnifierRows),
+                    1.0f,
+                    CanvasImageInterpolation.NearestNeighbor);
             }
         }
 
@@ -326,13 +366,22 @@ namespace MicroWinUI.Rendering
 
             _swapChain.TransformMatrix = Matrix3x2.Identity;
 
+            bool needProfiles = targetFormat != DirectXPixelFormat.R16G16B16A16Float;
+            if (needProfiles)
+            {
+                if (_scRgbProfile == null) _scRgbProfile = new ColorManagementProfile(CanvasColorSpace.ScRgb);
+                if (_srgbProfile == null) _srgbProfile = new ColorManagementProfile(CanvasColorSpace.Srgb);
+            }
+
             var effectiveInfo = ResolveEffectiveColorInfo(colorInfo, previewSdrLayer);
             using (var ds = _managed15x9Rt.CreateDrawingSession())
             {
                 ds.Clear(Colors.Transparent);
                 Win2DImageRenderer.RenderToSession(
                     ds, _src15x9Bmp, effectiveInfo, display, targetFormat,
-                    new Rect(0, 0, cols, rows), drawCheckerboard: false);
+                    new Rect(0, 0, cols, rows), drawCheckerboard: false,
+                    cachedScRgbProfile: needProfiles ? _scRgbProfile : null,
+                    cachedSrgbProfile: needProfiles ? _srgbProfile : null);
             }
 
             using (var dsOut = _swapChain.CreateDrawingSession(Colors.Transparent))
@@ -367,6 +416,10 @@ namespace MicroWinUI.Rendering
             _managed15x9Rt = null;
             _src15x9Bmp?.Dispose();
             _src15x9Bmp = null;
+            _scRgbProfile?.Dispose();
+            _scRgbProfile = null;
+            _srgbProfile?.Dispose();
+            _srgbProfile = null;
         }
     }
 
@@ -396,6 +449,8 @@ namespace MicroWinUI.Rendering
         private DirectXPixelFormat _currentFormat;
         private int _scW;
         private int _scH;
+        private ColorManagementProfile _scRgbProfile;
+        private ColorManagementProfile _srgbProfile;
         private bool _disposed;
 
         public ColorPickerSwatchRenderer(CanvasDevice device = null)
@@ -684,12 +739,20 @@ namespace MicroWinUI.Rendering
             }
             else
             {
+                bool needProfiles = targetFormat != DirectXPixelFormat.R16G16B16A16Float;
+                if (needProfiles)
+                {
+                    if (_scRgbProfile == null) _scRgbProfile = new ColorManagementProfile(CanvasColorSpace.ScRgb);
+                    if (_srgbProfile == null) _srgbProfile = new ColorManagementProfile(CanvasColorSpace.Srgb);
+                }
                 var effectiveInfo = ResolveEffectiveColorInfo(colorInfo, previewSdrLayer);
                 using (var ds = _swapChain.CreateDrawingSession(Colors.Transparent))
                 {
                     Win2DImageRenderer.RenderToSession(
                         ds, _srcBmp, effectiveInfo, display, targetFormat,
-                        new Rect(0, 0, scW, scH), drawCheckerboard: false);
+                        new Rect(0, 0, scW, scH), drawCheckerboard: false,
+                        cachedScRgbProfile: needProfiles ? _scRgbProfile : null,
+                        cachedSrgbProfile: needProfiles ? _srgbProfile : null);
                 }
             }
 
@@ -720,6 +783,10 @@ namespace MicroWinUI.Rendering
             _swapChain = null;
             _srcBmp?.Dispose();
             _srcBmp = null;
+            _scRgbProfile?.Dispose();
+            _scRgbProfile = null;
+            _srgbProfile?.Dispose();
+            _srgbProfile = null;
         }
     }
 }

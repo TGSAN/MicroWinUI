@@ -78,9 +78,22 @@ namespace MicroWinUI.Screenshot
         public Win2DImageRenderer Renderer { get; }
 
         private readonly ScreenshotSessionController _controller;
+        private readonly CanvasDevice _sharedDevice;
         private readonly Grid _rootGrid;
+        private readonly Grid _inputLayer;
         private readonly Microsoft.Graphics.Canvas.UI.Xaml.CanvasSwapChainPanel _swapChainPanel;
         private readonly Windows.UI.Xaml.Controls.TextBox _imeTextBox;
+        private FlyoutPresenter _colorPickerPresenter;
+        private ColorPickerOverlay _colorPickerOverlay;
+        private Windows.Foundation.Size _cachedColorPickerDipSize;
+        private bool _colorPickerSizeDirty = true;
+        private bool _lastColorPickerClickHint = true;
+        private float _lastColorPickerTransX = float.NaN;
+        private float _lastColorPickerTransY = float.NaN;
+        private System.Drawing.Point _lastColorPickerScreenPt;
+        private bool _hasLastColorPickerScreenPt;
+        private const double MinValidPickerDipW = 226.0;
+        private const double MinValidPickerDipH = 260.0;
         private bool _isSyncingImeText = false;
         private bool _isPointerCaptured = false;
         private bool _isRightButtonCaptured = false;
@@ -129,7 +142,8 @@ namespace MicroWinUI.Screenshot
             _controller = controller ?? throw new ArgumentNullException(nameof(controller));
             Monitor = monitor ?? throw new ArgumentNullException(nameof(monitor));
             BaseSliceBitmap = baseSliceBitmap ?? throw new ArgumentNullException(nameof(baseSliceBitmap));
-            Renderer = new Win2DImageRenderer(sharedDevice);
+            _sharedDevice = sharedDevice ?? Win2DImageRenderer.GetOrCreateSharedDevice();
+            Renderer = new Win2DImageRenderer(_sharedDevice);
 
             ManageCoreWindowPosition = false;
             FormBorderStyle = FormBorderStyle.None;
@@ -188,7 +202,7 @@ namespace MicroWinUI.Screenshot
             _imeTextBox.LostFocus += ImeTextBox_LostFocus;
 
             // 顶层透明命中层接管全部鼠标悬停/点击/边框拖动，确保中层可聚焦 _imeTextBox 既能拿 UWP 焦点又不抢鼠标事件
-            var inputLayer = new Grid
+            _inputLayer = new Grid
             {
                 Background = new SolidColorBrush(Colors.Transparent),
                 HorizontalAlignment = Windows.UI.Xaml.HorizontalAlignment.Stretch,
@@ -197,7 +211,7 @@ namespace MicroWinUI.Screenshot
 
             _rootGrid.Children.Add(_swapChainPanel);
             _rootGrid.Children.Add(_imeTextBox);
-            _rootGrid.Children.Add(inputLayer);
+            _rootGrid.Children.Add(_inputLayer);
 
             _rootGrid.PointerEntered += RootGrid_PointerEntered;
             _rootGrid.PointerExited += RootGrid_PointerExited;
@@ -417,6 +431,308 @@ namespace MicroWinUI.Screenshot
         public void ClearLiveInkPreview()
         {
             Renderer.ClearLiveInkOverlay();
+        }
+
+        public bool IsColorPickerOverlayVisible =>
+            _colorPickerPresenter != null && _colorPickerPresenter.Visibility == Visibility.Visible;
+
+        private void EnsureColorPickerVisual()
+        {
+            if (_colorPickerPresenter != null)
+                return;
+
+            _colorPickerOverlay = new ColorPickerOverlay
+            {
+                IsHitTestVisible = false
+            };
+            _colorPickerOverlay.Initialize(_sharedDevice);
+
+            _colorPickerPresenter = new FlyoutPresenter
+            {
+                Content = _colorPickerOverlay,
+                HorizontalAlignment = Windows.UI.Xaml.HorizontalAlignment.Left,
+                VerticalAlignment = Windows.UI.Xaml.VerticalAlignment.Top,
+                IsHitTestVisible = false,
+                Visibility = Visibility.Collapsed
+            };
+
+            if (Windows.UI.Xaml.Application.Current?.Resources != null &&
+                Windows.UI.Xaml.Application.Current.Resources.TryGetValue("ColorPickerFlyoutPresenterStyle", out object styleObj) &&
+                styleObj is Style style)
+            {
+                _colorPickerPresenter.Style = style;
+            }
+            else
+            {
+                _colorPickerPresenter.Padding = new Thickness(10);
+                _colorPickerPresenter.MinWidth = 0;
+                _colorPickerPresenter.MinHeight = 0;
+                _colorPickerPresenter.CornerRadius = new CornerRadius(8);
+                ScrollViewer.SetHorizontalScrollBarVisibility(_colorPickerPresenter, ScrollBarVisibility.Disabled);
+                ScrollViewer.SetVerticalScrollBarVisibility(_colorPickerPresenter, ScrollBarVisibility.Disabled);
+            }
+
+            try
+            {
+                var shadow = new ThemeShadow();
+                shadow.Receivers.Add(_swapChainPanel);
+                _colorPickerPresenter.Shadow = shadow;
+                _colorPickerPresenter.Translation = new Vector3(0, 0, 32);
+            }
+            catch { }
+
+            _colorPickerOverlay.SizeChanged += (s, e) =>
+            {
+                if (e.NewSize.Width >= 220.0 && e.NewSize.Height >= 240.0)
+                {
+                    _colorPickerSizeDirty = true;
+                    if (_hasLastColorPickerScreenPt && IsColorPickerOverlayVisible)
+                    {
+                        UpdateColorPickerPositionFast(_lastColorPickerScreenPt, null);
+                    }
+                }
+            };
+
+            _colorPickerPresenter.SizeChanged += (s, e) =>
+            {
+                if (e.NewSize.Width >= MinValidPickerDipW && e.NewSize.Height >= MinValidPickerDipH)
+                {
+                    _cachedColorPickerDipSize = e.NewSize;
+                    _colorPickerSizeDirty = false;
+                }
+                else
+                {
+                    _colorPickerSizeDirty = true;
+                }
+                if (_hasLastColorPickerScreenPt && IsColorPickerOverlayVisible)
+                {
+                    UpdateColorPickerPositionFast(_lastColorPickerScreenPt, null);
+                }
+            };
+
+            // 插入在透明 _inputLayer 下方，且自身 IsHitTestVisible=false，确保 100% 零成本鼠标穿透
+            int inputIdx = _rootGrid.Children.IndexOf(_inputLayer);
+            if (inputIdx >= 0)
+                _rootGrid.Children.Insert(inputIdx, _colorPickerPresenter);
+            else
+                _rootGrid.Children.Add(_colorPickerPresenter);
+        }
+
+        private double GetEffectiveXamlScale()
+        {
+            if (_rootGrid.ActualWidth > 10.0 && Monitor.Width > 10)
+            {
+                double s = Monitor.Width / _rootGrid.ActualWidth;
+                if (s > 0.1) return s;
+            }
+            try
+            {
+                var xr = _rootGrid.XamlRoot;
+                if (xr != null && xr.RasterizationScale > 0.1)
+                    return xr.RasterizationScale;
+            }
+            catch { }
+            return Monitor.DpiScale > 0.1 ? Monitor.DpiScale : 1.0;
+        }
+
+        private Windows.Foundation.Size MeasureColorPickerDipSize()
+        {
+            if (!_colorPickerSizeDirty &&
+                _cachedColorPickerDipSize.Width >= MinValidPickerDipW &&
+                _cachedColorPickerDipSize.Height >= MinValidPickerDipH)
+            {
+                return _cachedColorPickerDipSize;
+            }
+
+            if (_colorPickerPresenter != null && _colorPickerOverlay != null)
+            {
+                if (!_colorPickerSizeDirty &&
+                    _colorPickerPresenter.ActualWidth >= MinValidPickerDipW &&
+                    _colorPickerPresenter.ActualHeight >= MinValidPickerDipH)
+                {
+                    _cachedColorPickerDipSize = new Windows.Foundation.Size(
+                        _colorPickerPresenter.ActualWidth,
+                        _colorPickerPresenter.ActualHeight);
+                    return _cachedColorPickerDipSize;
+                }
+
+                var inf = new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity);
+                _colorPickerOverlay.Measure(inf);
+                _colorPickerPresenter.Measure(inf);
+
+                var pad = _colorPickerPresenter.Padding;
+                var brd = _colorPickerPresenter.BorderThickness;
+                double ow = _colorPickerOverlay.DesiredSize.Width + pad.Left + pad.Right + brd.Left + brd.Right;
+                double oh = _colorPickerOverlay.DesiredSize.Height + pad.Top + pad.Bottom + brd.Top + brd.Bottom;
+                double w = Math.Max(_colorPickerPresenter.DesiredSize.Width, ow);
+                double h = Math.Max(_colorPickerPresenter.DesiredSize.Height, oh);
+
+                if (w >= MinValidPickerDipW && h >= MinValidPickerDipH)
+                {
+                    _cachedColorPickerDipSize = new Windows.Foundation.Size(w, h);
+                    _colorPickerSizeDirty = false;
+                    return _cachedColorPickerDipSize;
+                }
+            }
+
+            _colorPickerSizeDirty = true;
+            return new Windows.Foundation.Size(248.0, _lastColorPickerClickHint ? 366.0 : 348.0);
+        }
+
+        private static double ComputeRectOverlapArea(Rect a, Rect b)
+        {
+            double l = Math.Max(a.Left, b.Left);
+            double t = Math.Max(a.Top, b.Top);
+            double r = Math.Min(a.Right, b.Right);
+            double bt = Math.Min(a.Bottom, b.Bottom);
+            return (r > l && bt > t) ? (r - l) * (bt - t) : 0.0;
+        }
+
+        /// <summary>
+        /// 在同一 XAML Island DirectComposition 视觉树内零布局开销更新取色器 Translation（自动四象限避让屏幕边缘与悬浮工具栏）。
+        /// </summary>
+        public void UpdateColorPickerPositionFast(
+            System.Drawing.Point screenCursorPos,
+            IReadOnlyList<System.Drawing.Rectangle> avoidScreenRects)
+        {
+            _lastColorPickerScreenPt = screenCursorPos;
+            _hasLastColorPickerScreenPt = true;
+
+            if (IsDisposed || _colorPickerPresenter == null || _colorPickerPresenter.Visibility != Visibility.Visible)
+                return;
+
+            double scale = GetEffectiveXamlScale();
+            double hostW = _rootGrid.ActualWidth > 10.0 ? _rootGrid.ActualWidth : (Monitor.Width / scale);
+            double hostH = _rootGrid.ActualHeight > 10.0 ? _rootGrid.ActualHeight : (Monitor.Height / scale);
+            if (hostW <= 10.0 || hostH <= 10.0)
+                return;
+
+            var sz = MeasureColorPickerDipSize();
+            double w = sz.Width;
+            double h = sz.Height;
+            double cx = (screenCursorPos.X - Monitor.Left) / scale;
+            double cy = (screenCursorPos.Y - Monitor.Top) / scale;
+            const double offset = 22.0;
+            const double margin = 6.0;
+            double maxX = Math.Max(margin, hostW - w - margin);
+            double maxY = Math.Max(margin, hostH - h - margin);
+
+            double bestX = cx + offset;
+            double bestY = cy + offset;
+            if (bestX + w + 8.0 > hostW) bestX = cx - w - offset;
+            if (bestY + h + 8.0 > hostH) bestY = cy - h - offset;
+            bestX = Math.Max(margin, Math.Min(bestX, maxX));
+            bestY = Math.Max(margin, Math.Min(bestY, maxY));
+
+            if (avoidScreenRects != null && avoidScreenRects.Count > 0)
+            {
+                double TotalOverlap(Rect candidate)
+                {
+                    double sum = 0.0;
+                    for (int i = 0; i < avoidScreenRects.Count; i++)
+                    {
+                        var sr = avoidScreenRects[i];
+                        if (sr.Width <= 0 || sr.Height <= 0) continue;
+                        var dipAvoid = new Rect(
+                            (sr.Left - Monitor.Left) / scale,
+                            (sr.Top - Monitor.Top) / scale,
+                            sr.Width / scale,
+                            sr.Height / scale);
+                        sum += ComputeRectOverlapArea(candidate, dipAvoid);
+                    }
+                    return sum;
+                }
+
+                double defOverlap = TotalOverlap(new Rect(bestX, bestY, w, h));
+                if (defOverlap > 0.5)
+                {
+                    var cursorGuard = new Rect(cx - 6.0, cy - 6.0, 12.0, 12.0);
+                    double minScore = double.MaxValue;
+                    for (int c = 0; c < 4; c++)
+                    {
+                        double rawX = (c < 2) ? (cx + offset) : (cx - w - offset);
+                        double rawY = (c % 2 == 0) ? (cy + offset) : (cy - h - offset);
+                        double tx = Math.Max(margin, Math.Min(rawX, maxX));
+                        double ty = Math.Max(margin, Math.Min(rawY, maxY));
+                        var candRect = new Rect(tx, ty, w, h);
+                        double score = TotalOverlap(candRect);
+                        if (ComputeRectOverlapArea(candRect, cursorGuard) > 0.0)
+                        {
+                            score += 1e9;
+                        }
+                        if (score < minScore - 0.5)
+                        {
+                            minScore = score;
+                            bestX = tx;
+                            bestY = ty;
+                            if (minScore <= 0.5)
+                                break;
+                        }
+                    }
+                }
+            }
+
+            float fx = (float)Math.Round(bestX * scale) / (float)scale;
+            float fy = (float)Math.Round(bestY * scale) / (float)scale;
+            if (float.IsNaN(_lastColorPickerTransX) ||
+                Math.Abs(_lastColorPickerTransX - fx) >= 0.05f ||
+                Math.Abs(_lastColorPickerTransY - fy) >= 0.05f)
+            {
+                _lastColorPickerTransX = fx;
+                _lastColorPickerTransY = fy;
+                _colorPickerPresenter.Translation = new Vector3(fx, fy, 32.0f);
+            }
+        }
+
+        public void UpdateColorPickerOverlay(
+            System.Drawing.Point screenCursorPos,
+            SampledPixelInfo sample,
+            float[] linearGrid,
+            ImageColorInfo colorInfo,
+            DisplayColorState displayState,
+            ColorValueFormat formatMode,
+            SdrColorPeakMode peakMode,
+            bool previewSdrLayer,
+            bool showClickForDetailHint,
+            MagnifierSelectionBoundaryOverlay? selectionBoundary,
+            IReadOnlyList<System.Drawing.Rectangle> avoidScreenRects)
+        {
+            if (IsDisposed) return;
+            EnsureColorPickerVisual();
+
+            if (_lastColorPickerClickHint != showClickForDetailHint)
+            {
+                _lastColorPickerClickHint = showClickForDetailHint;
+                _colorPickerSizeDirty = true;
+            }
+            _colorPickerOverlay.SetClickForDetailHintVisible(showClickForDetailHint);
+            _colorPickerOverlay.UpdateSample(sample, linearGrid, colorInfo, displayState, formatMode, peakMode, previewSdrLayer: previewSdrLayer);
+            _colorPickerOverlay.UpdateSelectionBoundary(selectionBoundary);
+
+            bool wasVisible = _colorPickerPresenter.Visibility == Visibility.Visible;
+            if (!wasVisible)
+            {
+                _lastColorPickerTransX = float.NaN;
+                _lastColorPickerTransY = float.NaN;
+                _colorPickerPresenter.Visibility = Visibility.Visible;
+            }
+
+            UpdateColorPickerPositionFast(screenCursorPos, avoidScreenRects);
+        }
+
+        public void HideColorPickerOverlay()
+        {
+            if (_colorPickerPresenter != null && _colorPickerPresenter.Visibility != Visibility.Collapsed)
+            {
+                _colorPickerPresenter.Visibility = Visibility.Collapsed;
+                _lastColorPickerTransX = float.NaN;
+                _lastColorPickerTransY = float.NaN;
+            }
+        }
+
+        public void UpdateColorPickerFormatOnly(ColorValueFormat formatMode)
+        {
+            _colorPickerOverlay?.UpdateFormatOnly(formatMode);
         }
 
         /// <summary>
@@ -1295,6 +1611,9 @@ namespace MicroWinUI.Screenshot
                 _guideDashStrokeStyle = null;
                 _roundCapStrokeStyle?.Dispose();
                 _roundCapStrokeStyle = null;
+                _colorPickerOverlay?.DisposeResources();
+                _colorPickerOverlay = null;
+                _colorPickerPresenter = null;
                 Renderer.DetachPanel(_swapChainPanel);
                 Renderer.Dispose();
                 BaseSliceBitmap?.Dispose();
