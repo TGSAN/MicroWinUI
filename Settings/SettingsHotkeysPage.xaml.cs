@@ -223,29 +223,23 @@ namespace MicroWinUI.Settings
             var tokens = binding.GetKeyCapTokens();
             bool isConflictStyle = !large && conflict != null && conflict.HasConflict;
 
-            Color bgColor;
-            Color borderColor;
-            Color fgColor;
-            double borderThick;
+            Brush conflictBgBrush = null;
+            Brush conflictBorderBrush = null;
+            Brush conflictFgBrush = null;
+            Style accentButtonStyle = null;
 
             if (isConflictStyle)
             {
-                bgColor = dark ? Color.FromArgb(36, 252, 225, 0) : Color.FromArgb(30, 157, 93, 0);
-                borderColor = dark ? Color.FromArgb(255, 252, 225, 0) : Color.FromArgb(255, 157, 93, 0);
-                fgColor = dark ? Color.FromArgb(255, 252, 225, 0) : Color.FromArgb(255, 138, 79, 0);
-                borderThick = 1.5;
+                conflictBgBrush = new SolidColorBrush(dark ? Color.FromArgb(36, 252, 225, 0) : Color.FromArgb(30, 157, 93, 0));
+                conflictBorderBrush = new SolidColorBrush(dark ? Color.FromArgb(255, 252, 225, 0) : Color.FromArgb(255, 157, 93, 0));
+                conflictFgBrush = new SolidColorBrush(dark ? Color.FromArgb(255, 252, 225, 0) : Color.FromArgb(255, 138, 79, 0));
             }
-            else
+            else if (Windows.UI.Xaml.Application.Current?.Resources != null &&
+                     Windows.UI.Xaml.Application.Current.Resources.TryGetValue("AccentButtonStyle", out var styleObj) &&
+                     styleObj is Style resolvedStyle)
             {
-                bgColor = dark ? Color.FromArgb(255, 96, 205, 255) : Color.FromArgb(255, 0, 95, 184);
-                borderColor = bgColor;
-                fgColor = dark ? Color.FromArgb(255, 0, 26, 38) : Colors.White;
-                borderThick = 0;
+                accentButtonStyle = resolvedStyle;
             }
-
-            var bgBrush = new SolidColorBrush(bgColor);
-            var borderBrush = new SolidColorBrush(borderColor);
-            var fgBrush = new SolidColorBrush(fgColor);
 
             double minW = large ? 46 : 30;
             double height = large ? 42 : 28;
@@ -261,61 +255,99 @@ namespace MicroWinUI.Settings
                 {
                     double sq = large ? 6 : 4.5;
                     double gap = large ? 2 : 1.5;
-                    var g = new Grid { HorizontalAlignment = Windows.UI.Xaml.HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-                    g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                    g.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-                    g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    g.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
-                    g.RowSpacing = gap;
-                    g.ColumnSpacing = gap;
+                    double total = sq * 2 + gap;
+                    var group = new GeometryGroup();
                     for (int r = 0; r < 2; r++)
                     {
                         for (int c = 0; c < 2; c++)
                         {
-                            var rect = new Rectangle { Width = sq, Height = sq, Fill = fgBrush };
-                            Grid.SetRow(rect, r);
-                            Grid.SetColumn(rect, c);
-                            g.Children.Add(rect);
+                            group.Children.Add(new RectangleGeometry
+                            {
+                                Rect = new Windows.Foundation.Rect(c * (sq + gap), r * (sq + gap), sq, sq)
+                            });
                         }
                     }
-                    inner = g;
-                }
-                else if (tok.Kind == KeyCapKind.ShiftArrow)
-                {
-                    inner = new FontIcon
+
+                    var pathIcon = new PathIcon
                     {
-                        Glyph = "\uE752",
-                        FontSize = large ? 15 : 11,
-                        Foreground = fgBrush,
+                        Data = group,
+                        Width = total,
+                        Height = total,
                         HorizontalAlignment = Windows.UI.Xaml.HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center
                     };
+                    if (isConflictStyle)
+                    {
+                        pathIcon.Foreground = conflictFgBrush;
+                    }
+                    inner = pathIcon;
+                }
+                else if (tok.Kind == KeyCapKind.ShiftArrow)
+                {
+                    var fontIcon = new FontIcon
+                    {
+                        Glyph = "\uE752",
+                        FontSize = large ? 15 : 11,
+                        HorizontalAlignment = Windows.UI.Xaml.HorizontalAlignment.Center,
+                        VerticalAlignment = VerticalAlignment.Center
+                    };
+                    if (isConflictStyle)
+                    {
+                        fontIcon.Foreground = conflictFgBrush;
+                    }
+                    inner = fontIcon;
                 }
                 else
                 {
-                    inner = new TextBlock
+                    var textBlock = new TextBlock
                     {
                         Text = tok.Label,
                         FontSize = fontSize,
                         FontWeight = FontWeights.SemiBold,
-                        Foreground = fgBrush,
                         HorizontalAlignment = Windows.UI.Xaml.HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center
                     };
+                    if (isConflictStyle)
+                    {
+                        textBlock.Foreground = conflictFgBrush;
+                    }
+                    inner = textBlock;
                 }
 
-                var cap = new Border
+                if (isConflictStyle)
                 {
-                    MinWidth = minW,
-                    Height = height,
-                    Padding = new Thickness(padX, 0, padX, 0),
-                    CornerRadius = new CornerRadius(corner),
-                    Background = bgBrush,
-                    BorderBrush = borderBrush,
-                    BorderThickness = new Thickness(borderThick),
-                    Child = inner
-                };
-                panel.Children.Add(cap);
+                    var cap = new Border
+                    {
+                        MinWidth = minW,
+                        Height = height,
+                        Padding = new Thickness(padX, 0, padX, 0),
+                        CornerRadius = new CornerRadius(corner),
+                        Background = conflictBgBrush,
+                        BorderBrush = conflictBorderBrush,
+                        BorderThickness = new Thickness(1.5),
+                        Child = inner
+                    };
+                    panel.Children.Add(cap);
+                }
+                else
+                {
+                    var capButton = new Windows.UI.Xaml.Controls.Button
+                    {
+                        Style = accentButtonStyle,
+                        IsHitTestVisible = false,
+                        IsTabStop = false,
+                        AllowFocusOnInteraction = false,
+                        MinWidth = minW,
+                        MinHeight = 0,
+                        Height = height,
+                        Padding = new Thickness(padX, 0, padX, 0),
+                        CornerRadius = new CornerRadius(corner),
+                        HorizontalContentAlignment = Windows.UI.Xaml.HorizontalAlignment.Center,
+                        VerticalContentAlignment = VerticalAlignment.Center,
+                        Content = inner
+                    };
+                    panel.Children.Add(capButton);
+                }
             }
         }
 
