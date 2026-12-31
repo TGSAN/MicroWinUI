@@ -32,8 +32,6 @@ namespace MicroWinUI.Screenshot
         private const int WM_MOUSEACTIVATE = 0x0021;
         private const int MA_NOACTIVATE = 3;
         private const int DWMWCP_ROUND = 2;
-        private const double MinValidLogicalWidth = 226.0;
-        private const double MinValidLogicalHeight = 260.0;
 
         [DllImport("user32.dll")]
         private static extern uint GetDpiForWindow(IntPtr hwnd);
@@ -103,6 +101,8 @@ namespace MicroWinUI.Screenshot
                 _presenter.Padding = new Thickness(10);
                 _presenter.MinWidth = 0;
                 _presenter.MinHeight = 0;
+                _presenter.MaxWidth = 1200;
+                _presenter.MaxHeight = 1200;
                 _presenter.CornerRadius = new CornerRadius(8);
                 ScrollViewer.SetHorizontalScrollBarVisibility(_presenter, ScrollBarVisibility.Disabled);
                 ScrollViewer.SetVerticalScrollBarVisibility(_presenter, ScrollBarVisibility.Disabled);
@@ -110,7 +110,8 @@ namespace MicroWinUI.Screenshot
 
             _overlay.SizeChanged += (s, e) =>
             {
-                if (e.NewSize.Width >= 220.0 && e.NewSize.Height >= 240.0)
+                var metrics = _overlay.GetLayoutMetrics(_lastClickDetailHintVisible);
+                if (e.NewSize.Width >= metrics.ExpectedMinOverlayWidth && e.NewSize.Height >= metrics.ExpectedMinOverlayHeight)
                 {
                     _logicalSizeDirty = true;
                     if (_hasLastCursorPos && Visible)
@@ -122,7 +123,8 @@ namespace MicroWinUI.Screenshot
 
             _presenter.SizeChanged += (s, e) =>
             {
-                if (e.NewSize.Width >= MinValidLogicalWidth && e.NewSize.Height >= MinValidLogicalHeight)
+                var metrics = _overlay.GetLayoutMetrics(_lastClickDetailHintVisible);
+                if (e.NewSize.Width >= metrics.ExpectedMinOverlayWidth && e.NewSize.Height >= metrics.ExpectedMinOverlayHeight)
                 {
                     _cachedLogicalSize = e.NewSize;
                     _logicalSizeDirty = false;
@@ -240,9 +242,10 @@ namespace MicroWinUI.Screenshot
 
         private Windows.Foundation.Size MeasureDesiredLogicalSize()
         {
+            var metrics = _overlay.GetLayoutMetrics(_lastClickDetailHintVisible);
             if (!_logicalSizeDirty &&
-                _cachedLogicalSize.Width >= MinValidLogicalWidth &&
-                _cachedLogicalSize.Height >= MinValidLogicalHeight)
+                _cachedLogicalSize.Width >= metrics.ExpectedMinOverlayWidth &&
+                _cachedLogicalSize.Height >= metrics.ExpectedMinOverlayHeight)
             {
                 return _cachedLogicalSize;
             }
@@ -258,7 +261,7 @@ namespace MicroWinUI.Screenshot
             double w = Math.Max(_presenter.DesiredSize.Width, overlayW);
             double h = Math.Max(_presenter.DesiredSize.Height, overlayH);
 
-            if (w >= MinValidLogicalWidth && h >= MinValidLogicalHeight)
+            if (w >= metrics.ExpectedMinOverlayWidth && h >= metrics.ExpectedMinOverlayHeight)
             {
                 _cachedLogicalSize = new Windows.Foundation.Size(w, h);
                 _logicalSizeDirty = false;
@@ -267,10 +270,9 @@ namespace MicroWinUI.Screenshot
 
             // 模板尚未展开时保持脏标记，绝不缓存假尺寸
             _logicalSizeDirty = true;
-            double fallbackH = _lastClickDetailHintVisible ? 366.0 : 348.0;
             return new Windows.Foundation.Size(
-                w >= MinValidLogicalWidth ? w : 248.0,
-                h >= MinValidLogicalHeight ? h : fallbackH);
+                w >= metrics.ExpectedMinOverlayWidth ? w : metrics.FallbackPresenterWidth,
+                h >= metrics.ExpectedMinOverlayHeight ? h : metrics.FallbackPresenterHeight);
         }
 
         private void ApplyBoundsForCursor(Point screenCursorPos, bool showWindow, bool ensureTopMost = false)
@@ -284,9 +286,10 @@ namespace MicroWinUI.Screenshot
                 var mon = _topology?.FindMonitorAtScreenPoint(screenCursorPos.X, screenCursorPos.Y);
                 double scale = ResolveScale(mon);
                 _lastResolvedScale = scale;
+                var metrics = _overlay.GetLayoutMetrics(_lastClickDetailHintVisible);
                 var desired = MeasureDesiredLogicalSize();
-                int minW = Math.Max(100, (int)Math.Ceiling(MinValidLogicalWidth * scale));
-                int minH = Math.Max(100, (int)Math.Ceiling(MinValidLogicalHeight * scale));
+                int minW = Math.Max(100, (int)Math.Ceiling(metrics.ExpectedMinOverlayWidth * scale));
+                int minH = Math.Max(100, (int)Math.Ceiling(metrics.ExpectedMinOverlayHeight * scale));
                 int w = Math.Max(minW, (int)Math.Ceiling(desired.Width * scale));
                 int h = Math.Max(minH, (int)Math.Ceiling(desired.Height * scale));
                 int offset = (int)Math.Round(22 * scale);

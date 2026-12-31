@@ -2726,7 +2726,53 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             AssertNear(bOne.TopEdge.Y, 59.5, 1e-4, "14J-2 1x1 上缘");
             AssertNear(bOne.BottomEdge.Y, 74.5, 1e-4, "14J-2 1x1 下缘");
 
-            Console.WriteLine("  14A-14J 取色器格式轮换、双峰值模式、HDR/SDR/广色域浮点与亮度、HSV/HSL、15x9 放大镜、双色块及选区边界高亮全部通过。");
+            // 14K. 取色器放大镜动态倍率（8× / 14× / 20×）离线渲染尺寸、选区边界对齐与小窗口文字自适应排版验证
+            int[] testScales = { 8, 14, 20 };
+            for (int si = 0; si < testScales.Length; si++)
+            {
+                int sc = testScales[si];
+                int expectedW = ColorPickerMagnifierRenderer.ComputeCanvasWidth(sc);
+                int expectedH = ColorPickerMagnifierRenderer.ComputeCanvasHeight(sc);
+                int expectedStep = sc + ColorPickerMagnifierRenderer.GridLine;
+                using (var scaledRt = ColorPickerMagnifierRenderer.RenderMagnifierOffline(
+                    _device, linCenter, hdrInfo, hdrDisplay, DirectXPixelFormat.R16G16B16A16Float, previewSdrLayer: false, cellSize: sc))
+                {
+                    Assert((int)scaledRt.SizeInPixels.Width == expectedW && (int)scaledRt.SizeInPixels.Height == expectedH,
+                        $"14K {sc}× 放大镜尺寸应为 {expectedW}×{expectedH}，实际 {scaledRt.SizeInPixels.Width}×{scaledRt.SizeInPixels.Height}");
+                    float[] scaledOut = ColorMath.UnpackFp16PremulToLinearStraight(scaledRt.GetPixelBytes(), expectedW, expectedH);
+                    int centerOutX = ColorPickerMagnifierRenderer.GridLine + ColorSampler.MagnifierCenterCol * expectedStep + sc / 2;
+                    int centerOutY = ColorPickerMagnifierRenderer.GridLine + ColorSampler.MagnifierCenterRow * expectedStep + sc / 2;
+                    int centerOutIdx = (centerOutY * expectedW + centerOutX) * 4;
+                    Assert(scaledOut[centerOutIdx] > 4.0f && scaledOut[centerOutIdx + 3] > 0.99f,
+                        $"14K {sc}× 放大镜中心像素应保留 HDR 高光，实际 R={scaledOut[centerOutIdx]:F3}");
+                    Assert(scaledOut[3] < 0.01f, $"14K {sc}× 放大镜网格线 (0,0) 应保持透明");
+                }
+            }
+
+            var metrics8 = ColorPickerMagnifierRenderer.ComputeLayoutMetrics(8, includeClickDetailHint: true);
+            var metrics10 = ColorPickerMagnifierRenderer.ComputeLayoutMetrics(10, includeClickDetailHint: true);
+            var metrics14 = ColorPickerMagnifierRenderer.ComputeLayoutMetrics(14, includeClickDetailHint: true);
+            var metrics20 = ColorPickerMagnifierRenderer.ComputeLayoutMetrics(20, includeClickDetailHint: true);
+            Assert(metrics14.CanvasWidth == 226 && metrics14.CanvasHeight == 136 &&
+                   metrics14.CenterBorderLeft == 105 && metrics14.CenterBorderTop == 60 && metrics14.CenterBorderSize == 16 &&
+                   Math.Abs(metrics14.MainFontSize - 12.0) < 1e-6 && Math.Abs(metrics14.SubFontSize - 11.0) < 1e-6,
+                "14K 默认 14× 排版与中心准星尺寸应与原常量一致");
+            Assert(Math.Abs(metrics20.MainFontSize - 12.0) < 1e-6 && Math.Abs(metrics20.SubFontSize - 11.0) < 1e-6,
+                "14K 大倍率 20× 文字字号应保持标准 12/11");
+            Assert(metrics8.MainFontSize < metrics10.MainFontSize && metrics10.MainFontSize < 12.0 &&
+                   metrics8.SubFontSize < metrics10.SubFontSize && metrics10.SubFontSize < 11.0 &&
+                   metrics8.ExpectedMinOverlayHeight < metrics8.FallbackPresenterHeight,
+                "14K 小倍率 8×/10× 应自动缩小文字字号且尺寸门槛自洽");
+
+            var bScaled10 = ColorPickerMagnifierRenderer.ComputeSelectionBoundaryOverlay(
+                100, 100, new Rect(100, 100, 1, 1), 1000, 1000, lineThickness: 2.0, cellSize: 10);
+            Assert(bScaled10.HasLeft && bScaled10.HasRight && bScaled10.HasTop && bScaled10.HasBottom, "14K 10× 1x1 选区四边应全可见");
+            AssertNear(bScaled10.LeftEdge.X, metrics10.CenterBorderLeft - 0.5, 1e-4, "14K 10× 左边界应紧贴中心格左缘");
+            AssertNear(bScaled10.RightEdge.X, metrics10.CenterBorderLeft + metrics10.Step - 0.5, 1e-4, "14K 10× 右边界应紧贴中心格右缘");
+            AssertNear(bScaled10.TopEdge.Y, metrics10.CenterBorderTop - 0.5, 1e-4, "14K 10× 上边界应紧贴中心格上缘");
+            AssertNear(bScaled10.BottomEdge.Y, metrics10.CenterBorderTop + metrics10.Step - 0.5, 1e-4, "14K 10× 下边界应紧贴中心格下缘");
+
+            Console.WriteLine("  14A-14K 取色器格式轮换、双峰值模式、HDR/SDR/广色域浮点与亮度、HSV/HSL、15x9 放大镜、动态倍率排版、双色块及选区边界高亮全部通过。");
         }
 
         #endregion
@@ -5007,9 +5053,34 @@ hdrgm:HDRCapacityMin=""0"" hdrgm:HDRCapacityMax=""2"" hdrgm:BaseRenditionIsHDR="
             var legacyLoaded = new AppSettingsStore(legacyPath).GetSettingsSnapshot();
             Assert(legacyLoaded.ClipboardIncludeUltraHdrJpeg &&
                    legacyLoaded.CrossScreenSdrWhiteNormalizationMode == CrossScreenSdrWhiteNormalizationMode.PrimaryMonitorSdrWhite &&
-                   !legacyLoaded.CrossScreenNormalizeHdrMonitors, "21G 旧版 JSON 缺字段应自动补齐默认值");
+                   !legacyLoaded.CrossScreenNormalizeHdrMonitors &&
+                   legacyLoaded.ColorPickerMagnifierScale == AppUserSettings.DefaultColorPickerMagnifierScale,
+                   "21G 旧版 JSON 缺字段应自动补齐默认值");
 
-            Console.WriteLine("  21A-21G settings.json 结构、7 工具参数记忆、无填充/无描边、三种重置、快捷键冲突检测、损坏容错与跨屏白点归一化配置全部通过。");
+            // 21H. 取色器大小（放大镜倍率）设置持久化、越界钳制与重置恢复
+            string pickerScalePath = Path.Combine(_tempDir, "settings_picker_scale.json");
+            var pickerScaleStore = new AppSettingsStore(pickerScalePath);
+            Assert(pickerScaleStore.GetColorPickerMagnifierScale() == 10, "21H 默认取色器放大镜倍率应为 10");
+
+            pickerScaleStore.UpdateColorPickerMagnifierScale(20);
+            Assert(new AppSettingsStore(pickerScalePath).GetColorPickerMagnifierScale() == 20, "21H 20× 倍率持久化往返失败");
+
+            pickerScaleStore.UpdateColorPickerMagnifierScale(3);
+            Assert(new AppSettingsStore(pickerScalePath).GetColorPickerMagnifierScale() == AppUserSettings.MinColorPickerMagnifierScale,
+                "21H 过小倍率应钳制到最小值 8");
+
+            pickerScaleStore.UpdateColorPickerMagnifierScale(99);
+            Assert(new AppSettingsStore(pickerScalePath).GetColorPickerMagnifierScale() == AppUserSettings.MaxColorPickerMagnifierScale,
+                "21H 过大倍率应钳制到最大值 24");
+
+            pickerScaleStore.ResetSettingsOnly();
+            Assert(new AppSettingsStore(pickerScalePath).GetColorPickerMagnifierScale() == 10, "21H 重置设置项应恢复默认 10");
+
+            pickerScaleStore.UpdateColorPickerMagnifierScale(18);
+            pickerScaleStore.ResetAll();
+            Assert(new AppSettingsStore(pickerScalePath).GetColorPickerMagnifierScale() == 10, "21H 重置全部应恢复默认 10");
+
+            Console.WriteLine("  21A-21H settings.json 结构、7 工具参数记忆、无填充/无描边、三种重置、快捷键冲突检测、损坏容错、跨屏白点归一化与取色器大小配置全部通过。");
         }
 
         #endregion

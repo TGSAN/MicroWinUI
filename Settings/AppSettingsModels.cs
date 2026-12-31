@@ -514,6 +514,10 @@ namespace MicroWinUI.Settings
     [DataContract]
     public sealed class AppUserSettings
     {
+        public const int DefaultColorPickerMagnifierScale = 10;
+        public const int MinColorPickerMagnifierScale = 8;
+        public const int MaxColorPickerMagnifierScale = 24;
+
         [DataMember(Name = "screenshotHotkey", Order = 1)]
         public HotkeyBinding ScreenshotHotkey { get; set; } = HotkeyBinding.CreateDefaultScreenshot();
 
@@ -528,6 +532,17 @@ namespace MicroWinUI.Settings
 
         [DataMember(Name = "crossScreenNormalizeHdrMonitors", Order = 5)]
         public bool CrossScreenNormalizeHdrMonitors { get; set; } = false;
+
+        [DataMember(Name = "colorPickerMagnifierScale", Order = 6)]
+        public int ColorPickerMagnifierScale { get; set; } = DefaultColorPickerMagnifierScale;
+
+        public static int ClampColorPickerMagnifierScale(int scale)
+        {
+            if (scale == 0) return DefaultColorPickerMagnifierScale;
+            if (scale < MinColorPickerMagnifierScale) return MinColorPickerMagnifierScale;
+            if (scale > MaxColorPickerMagnifierScale) return MaxColorPickerMagnifierScale;
+            return scale;
+        }
 
         [IgnoreDataMember]
         public CrossScreenSdrWhiteNormalizationMode CrossScreenSdrWhiteNormalizationMode
@@ -574,7 +589,8 @@ namespace MicroWinUI.Settings
             PinHotkey = HotkeyBinding.CreateDefaultPin(),
             ClipboardIncludeUltraHdrJpeg = false,
             CrossScreenSdrWhiteNormalization = "primary",
-            CrossScreenNormalizeHdrMonitors = false
+            CrossScreenNormalizeHdrMonitors = false,
+            ColorPickerMagnifierScale = DefaultColorPickerMagnifierScale
         };
 
         public AppUserSettings Clone() => new AppUserSettings
@@ -583,7 +599,8 @@ namespace MicroWinUI.Settings
             PinHotkey = (PinHotkey ?? HotkeyBinding.CreateDefaultPin()).Clone(),
             ClipboardIncludeUltraHdrJpeg = ClipboardIncludeUltraHdrJpeg,
             CrossScreenSdrWhiteNormalization = ModeToConfigString(ParseNormalizationMode(CrossScreenSdrWhiteNormalization)),
-            CrossScreenNormalizeHdrMonitors = CrossScreenNormalizeHdrMonitors
+            CrossScreenNormalizeHdrMonitors = CrossScreenNormalizeHdrMonitors,
+            ColorPickerMagnifierScale = ClampColorPickerMagnifierScale(ColorPickerMagnifierScale)
         };
 
         public void EnsureDefaults()
@@ -591,6 +608,7 @@ namespace MicroWinUI.Settings
             if (ScreenshotHotkey == null) ScreenshotHotkey = HotkeyBinding.CreateDefaultScreenshot();
             if (PinHotkey == null) PinHotkey = HotkeyBinding.CreateDefaultPin();
             CrossScreenSdrWhiteNormalization = ModeToConfigString(ParseNormalizationMode(CrossScreenSdrWhiteNormalization));
+            ColorPickerMagnifierScale = ClampColorPickerMagnifierScale(ColorPickerMagnifierScale);
         }
     }
 

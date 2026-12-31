@@ -2598,6 +2598,7 @@ namespace MicroWinUI
                 _document.ColorInfo, _displayState, _document.PreviewSdrLayer);
 
             _lastSampledPixel = sample;
+            bool scaleChanged = colorPickerOverlay.SyncMagnifierScaleFromSettings();
             colorPickerOverlay.UpdateSample(
                 sample, linearGrid, _document.ColorInfo, _displayState,
                 ColorPickerPreferences.CurrentFormat, peakMode, _document.PreviewSdrLayer);
@@ -2606,15 +2607,16 @@ namespace MicroWinUI
                 ColorPickerPopup.IsOpen = true;
             }
 
-            // 将原生 FlyoutPresenter Popup 定位到鼠标附近（基于 RootPageGrid 坐标系，首次弹出主动 Measure 防跳动）
+            // 将原生 FlyoutPresenter Popup 定位到鼠标附近（基于 RootPageGrid 坐标系，首次弹出或倍率变更时主动 Measure 防跳动）
             var hostPos = e.GetCurrentPoint(RootPageGrid).Position;
             double overlayW = ColorPickerFlyoutPresenter.ActualWidth;
             double overlayH = ColorPickerFlyoutPresenter.ActualHeight;
-            if (overlayW < 10 || overlayH < 10)
+            if (scaleChanged || overlayW < 10 || overlayH < 10)
             {
+                var fallbackMetrics = colorPickerOverlay.GetLayoutMetrics(includeClickDetailHint: true);
                 ColorPickerFlyoutPresenter.Measure(new Windows.Foundation.Size(double.PositiveInfinity, double.PositiveInfinity));
-                overlayW = ColorPickerFlyoutPresenter.DesiredSize.Width > 10 ? ColorPickerFlyoutPresenter.DesiredSize.Width : 246;
-                overlayH = ColorPickerFlyoutPresenter.DesiredSize.Height > 10 ? ColorPickerFlyoutPresenter.DesiredSize.Height : 364;
+                overlayW = ColorPickerFlyoutPresenter.DesiredSize.Width > 10 ? ColorPickerFlyoutPresenter.DesiredSize.Width : fallbackMetrics.FallbackPresenterWidth;
+                overlayH = ColorPickerFlyoutPresenter.DesiredSize.Height > 10 ? ColorPickerFlyoutPresenter.DesiredSize.Height : fallbackMetrics.FallbackPresenterHeight;
             }
             double hostW = RootPageGrid.ActualWidth;
             double hostH = RootPageGrid.ActualHeight;
@@ -3119,6 +3121,18 @@ namespace MicroWinUI
                     Content = message,
                     CloseButtonText = "确定",
                     XamlRoot = this.XamlRoot
+                };
+                bool playedOpening = false;
+                dialog.Loaded += (ds, de) =>
+                {
+                    if (playedOpening) return;
+                    playedOpening = true;
+                    try
+                    {
+                        VisualStateManager.GoToState(dialog, "DialogHidden", false);
+                        VisualStateManager.GoToState(dialog, "DialogShowingWithoutSmokeLayer", true);
+                    }
+                    catch { }
                 };
                 await dialog.ShowAsync();
             }

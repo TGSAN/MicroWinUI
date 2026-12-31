@@ -2155,11 +2155,12 @@ namespace MicroWinUI.Screenshot
                     pinBottom = !pinTop;
                 }
 
+                int magScale = MicroWinUI.Settings.AppSettingsStore.Instance.GetColorPickerMagnifierScale();
                 ColorPickerMagnifierRenderer.ComputeSelectionResizeSamplePixel(
                     px, py, _selectionVirtualPx, imgW, imgH,
                     pinLeft, pinRight, pinTop, pinBottom, out px, out py);
                 selBoundary = ColorPickerMagnifierRenderer.ComputeSelectionBoundaryOverlay(
-                    px, py, _selectionVirtualPx, imgW, imgH);
+                    px, py, _selectionVirtualPx, imgW, imgH, lineThickness: 2.0, cellSize: magScale);
             }
 
             var analysis = _captured.Topology.AnalyzeSelectionRegion(new Rect(px, py, 1, 1));

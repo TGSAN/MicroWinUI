@@ -192,6 +192,33 @@ namespace MicroWinUI.Settings
             }
         }
 
+        public int GetColorPickerMagnifierScale()
+        {
+            lock (_syncLock)
+            {
+                return AppUserSettings.ClampColorPickerMagnifierScale(_document.Settings.ColorPickerMagnifierScale);
+            }
+        }
+
+        public void UpdateColorPickerMagnifierScale(int scale)
+        {
+            int clamped = AppUserSettings.ClampColorPickerMagnifierScale(scale);
+            bool changed = false;
+            lock (_syncLock)
+            {
+                if (_document.Settings.ColorPickerMagnifierScale != clamped)
+                {
+                    _document.Settings.ColorPickerMagnifierScale = clamped;
+                    SaveToDiskNoLock();
+                    changed = true;
+                }
+            }
+            if (changed)
+            {
+                SettingsChanged?.Invoke(this, EventArgs.Empty);
+            }
+        }
+
         public void ResetSettingsOnly()
         {
             lock (_syncLock)

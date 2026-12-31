@@ -35,10 +35,90 @@ namespace MicroWinUI
         private float _lastSwatchSdrWhite;
         private float _lastSwatchMaxLum;
         private bool _lastSwatchIsHdrDisplay;
+        private int _currentCellSize = MicroWinUI.Settings.AppUserSettings.DefaultColorPickerMagnifierScale;
+        private bool _hasAppliedLayoutOnce;
+
+        public int CurrentCellSize => _currentCellSize;
 
         public ColorPickerOverlay()
         {
             this.InitializeComponent();
+            SyncMagnifierScaleFromSettings();
+        }
+
+        public ColorPickerLayoutMetrics GetLayoutMetrics(bool includeClickDetailHint = true)
+        {
+            return ColorPickerMagnifierRenderer.ComputeLayoutMetrics(_currentCellSize, includeClickDetailHint);
+        }
+
+        public bool SyncMagnifierScaleFromSettings()
+        {
+            return ApplyMagnifierScale(MicroWinUI.Settings.AppSettingsStore.Instance.GetColorPickerMagnifierScale());
+        }
+
+        public bool ApplyMagnifierScale(int cellSize)
+        {
+            int cs = ColorPickerMagnifierRenderer.ClampCellSize(cellSize);
+            if (_hasAppliedLayoutOnce && cs == _currentCellSize)
+                return false;
+
+            bool includeDetail = ClickDetailHintText == null || ClickDetailHintText.Visibility == Windows.UI.Xaml.Visibility.Visible;
+            var m = ColorPickerMagnifierRenderer.ComputeLayoutMetrics(cs, includeDetail);
+            _currentCellSize = cs;
+            _hasAppliedLayoutOnce = true;
+
+            if (RootStackPanel != null) RootStackPanel.Spacing = m.StackSpacing;
+
+            if (MagnifierHostGrid != null)
+            {
+                MagnifierHostGrid.Width = m.CanvasWidth;
+                MagnifierHostGrid.Height = m.CanvasHeight;
+            }
+            if (MagnifierSwapChainPanel != null)
+            {
+                MagnifierSwapChainPanel.Width = m.CanvasWidth;
+                MagnifierSwapChainPanel.Height = m.CanvasHeight;
+            }
+            if (MagnifierOverlayCanvas != null)
+            {
+                MagnifierOverlayCanvas.Width = m.CanvasWidth;
+                MagnifierOverlayCanvas.Height = m.CanvasHeight;
+            }
+            if (CenterPixelBorder != null)
+            {
+                Canvas.SetLeft(CenterPixelBorder, m.CenterBorderLeft);
+                Canvas.SetTop(CenterPixelBorder, m.CenterBorderTop);
+                CenterPixelBorder.Width = m.CenterBorderSize;
+                CenterPixelBorder.Height = m.CenterBorderSize;
+            }
+            if (SwatchHostBorder != null)
+            {
+                SwatchHostBorder.Width = m.CanvasWidth;
+                SwatchHostBorder.Height = m.SwatchHeight;
+            }
+            if (SwatchSwapChainPanel != null)
+            {
+                SwatchSwapChainPanel.Width = System.Math.Max(12.0, m.CanvasWidth - 4.0);
+                SwatchSwapChainPanel.Height = System.Math.Max(10.0, m.SwatchHeight - 4.0);
+            }
+
+            if (CoordinateText != null) CoordinateText.FontSize = m.MainFontSize;
+            if (ColorValueText != null) ColorValueText.FontSize = m.MainFontSize;
+            if (LuminanceText != null) LuminanceText.FontSize = m.MainFontSize;
+            if (PeakModeText != null) PeakModeText.FontSize = m.SubFontSize;
+            if (HintText != null)
+            {
+                HintText.FontSize = m.SubFontSize;
+                HintText.LineHeight = m.HintLineHeight;
+            }
+            if (ClickDetailHintText != null)
+            {
+                ClickDetailHintText.FontSize = m.SubFontSize;
+                ClickDetailHintText.LineHeight = m.HintLineHeight;
+            }
+
+            _hasRenderedSwatchOnce = false;
+            return true;
         }
 
         /// <summary>
@@ -69,6 +149,7 @@ namespace MicroWinUI
             bool previewSdrLayer = false)
         {
             if (sample == null) return;
+            SyncMagnifierScaleFromSettings();
             _lastSample = sample;
             _lastColorInfo = colorInfo;
             _lastDisplayState = displayState;
@@ -89,7 +170,8 @@ namespace MicroWinUI
                     magnifierWorkingLinear15x9,
                     colorInfo,
                     displayState,
-                    previewSdrLayer);
+                    previewSdrLayer,
+                    _currentCellSize);
             }
 
             RenderSwatchIfChanged();

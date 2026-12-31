@@ -186,6 +186,17 @@ namespace MicroWinUICore
             UpdateCoreWindowPos();
         }
 
+        private static bool HasOpenContentDialog(System.Collections.Generic.IReadOnlyList<Windows.UI.Xaml.Controls.Primitives.Popup> popups)
+        {
+            if (popups == null) return false;
+            for (int i = 0; i < popups.Count; i++)
+            {
+                if (popups[i]?.Child is Windows.UI.Xaml.Controls.ContentDialog)
+                    return true;
+            }
+            return false;
+        }
+
         private void UpdateCoreWindowPos()
         {
             if (!ManageCoreWindowPosition)
@@ -197,9 +208,12 @@ namespace MicroWinUICore
                 if (xamlRoot != null)
                 {
                     var openPopups = VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot);
-                    foreach (var openPopup in openPopups)
+                    if (!HasOpenContentDialog(openPopups))
                     {
-                        openPopup.IsOpen = false;
+                        foreach (var openPopup in openPopups)
+                        {
+                            openPopup.IsOpen = false;
+                        }
                     }
                 }
 
@@ -462,9 +476,12 @@ namespace MicroWinUICore
                     if (xamlRoot != null)
                     {
                         var popups = VisualTreeHelper.GetOpenPopupsForXamlRoot(xamlRoot);
-                        foreach (var popup in popups)
+                        if (!HasOpenContentDialog(popups))
                         {
-                            popup.IsOpen = false;
+                            foreach (var popup in popups)
+                            {
+                                popup.IsOpen = false;
+                            }
                         }
                     }
                 }));

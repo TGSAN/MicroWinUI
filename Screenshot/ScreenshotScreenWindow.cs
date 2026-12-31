@@ -92,8 +92,6 @@ namespace MicroWinUI.Screenshot
         private float _lastColorPickerTransY = float.NaN;
         private System.Drawing.Point _lastColorPickerScreenPt;
         private bool _hasLastColorPickerScreenPt;
-        private const double MinValidPickerDipW = 226.0;
-        private const double MinValidPickerDipH = 260.0;
         private bool _isSyncingImeText = false;
         private bool _isPointerCaptured = false;
         private bool _isRightButtonCaptured = false;
@@ -467,6 +465,8 @@ namespace MicroWinUI.Screenshot
                 _colorPickerPresenter.Padding = new Thickness(10);
                 _colorPickerPresenter.MinWidth = 0;
                 _colorPickerPresenter.MinHeight = 0;
+                _colorPickerPresenter.MaxWidth = 1200;
+                _colorPickerPresenter.MaxHeight = 1200;
                 _colorPickerPresenter.CornerRadius = new CornerRadius(8);
                 ScrollViewer.SetHorizontalScrollBarVisibility(_colorPickerPresenter, ScrollBarVisibility.Disabled);
                 ScrollViewer.SetVerticalScrollBarVisibility(_colorPickerPresenter, ScrollBarVisibility.Disabled);
@@ -483,7 +483,8 @@ namespace MicroWinUI.Screenshot
 
             _colorPickerOverlay.SizeChanged += (s, e) =>
             {
-                if (e.NewSize.Width >= 220.0 && e.NewSize.Height >= 240.0)
+                var metrics = _colorPickerOverlay.GetLayoutMetrics(_lastColorPickerClickHint);
+                if (e.NewSize.Width >= metrics.ExpectedMinOverlayWidth && e.NewSize.Height >= metrics.ExpectedMinOverlayHeight)
                 {
                     _colorPickerSizeDirty = true;
                     if (_hasLastColorPickerScreenPt && IsColorPickerOverlayVisible)
@@ -495,7 +496,8 @@ namespace MicroWinUI.Screenshot
 
             _colorPickerPresenter.SizeChanged += (s, e) =>
             {
-                if (e.NewSize.Width >= MinValidPickerDipW && e.NewSize.Height >= MinValidPickerDipH)
+                var metrics = _colorPickerOverlay.GetLayoutMetrics(_lastColorPickerClickHint);
+                if (e.NewSize.Width >= metrics.ExpectedMinOverlayWidth && e.NewSize.Height >= metrics.ExpectedMinOverlayHeight)
                 {
                     _cachedColorPickerDipSize = e.NewSize;
                     _colorPickerSizeDirty = false;
@@ -537,9 +539,13 @@ namespace MicroWinUI.Screenshot
 
         private Windows.Foundation.Size MeasureColorPickerDipSize()
         {
+            var metrics = _colorPickerOverlay != null
+                ? _colorPickerOverlay.GetLayoutMetrics(_lastColorPickerClickHint)
+                : ColorPickerMagnifierRenderer.ComputeLayoutMetrics(MicroWinUI.Settings.AppSettingsStore.Instance.GetColorPickerMagnifierScale(), _lastColorPickerClickHint);
+
             if (!_colorPickerSizeDirty &&
-                _cachedColorPickerDipSize.Width >= MinValidPickerDipW &&
-                _cachedColorPickerDipSize.Height >= MinValidPickerDipH)
+                _cachedColorPickerDipSize.Width >= metrics.ExpectedMinOverlayWidth &&
+                _cachedColorPickerDipSize.Height >= metrics.ExpectedMinOverlayHeight)
             {
                 return _cachedColorPickerDipSize;
             }
@@ -547,8 +553,8 @@ namespace MicroWinUI.Screenshot
             if (_colorPickerPresenter != null && _colorPickerOverlay != null)
             {
                 if (!_colorPickerSizeDirty &&
-                    _colorPickerPresenter.ActualWidth >= MinValidPickerDipW &&
-                    _colorPickerPresenter.ActualHeight >= MinValidPickerDipH)
+                    _colorPickerPresenter.ActualWidth >= metrics.ExpectedMinOverlayWidth &&
+                    _colorPickerPresenter.ActualHeight >= metrics.ExpectedMinOverlayHeight)
                 {
                     _cachedColorPickerDipSize = new Windows.Foundation.Size(
                         _colorPickerPresenter.ActualWidth,
@@ -567,7 +573,7 @@ namespace MicroWinUI.Screenshot
                 double w = Math.Max(_colorPickerPresenter.DesiredSize.Width, ow);
                 double h = Math.Max(_colorPickerPresenter.DesiredSize.Height, oh);
 
-                if (w >= MinValidPickerDipW && h >= MinValidPickerDipH)
+                if (w >= metrics.ExpectedMinOverlayWidth && h >= metrics.ExpectedMinOverlayHeight)
                 {
                     _cachedColorPickerDipSize = new Windows.Foundation.Size(w, h);
                     _colorPickerSizeDirty = false;
@@ -576,7 +582,7 @@ namespace MicroWinUI.Screenshot
             }
 
             _colorPickerSizeDirty = true;
-            return new Windows.Foundation.Size(248.0, _lastColorPickerClickHint ? 366.0 : 348.0);
+            return new Windows.Foundation.Size(metrics.FallbackPresenterWidth, metrics.FallbackPresenterHeight);
         }
 
         private static double ComputeRectOverlapArea(Rect a, Rect b)
@@ -703,6 +709,10 @@ namespace MicroWinUI.Screenshot
             if (_lastColorPickerClickHint != showClickForDetailHint)
             {
                 _lastColorPickerClickHint = showClickForDetailHint;
+                _colorPickerSizeDirty = true;
+            }
+            if (_colorPickerOverlay.SyncMagnifierScaleFromSettings())
+            {
                 _colorPickerSizeDirty = true;
             }
             _colorPickerOverlay.SetClickForDetailHintVisible(showClickForDetailHint);

@@ -8,7 +8,7 @@
     mc:Ignorable="d"
     IsHitTestVisible="False">
 
-    <StackPanel Spacing="6" HorizontalAlignment="Center" IsHitTestVisible="False">
+    <StackPanel x:Name="RootStackPanel" Spacing="6" HorizontalAlignment="Center" IsHitTestVisible="False">
         <!-- 15x9 放大像素网格（Win2D FP16 HDR / SDR 自绘 + 1 DIP 灰色分隔线 + 中心 (8,5) 黑框+白内描边） -->
         <Grid x:Name="MagnifierHostGrid"
               Width="226"
@@ -24,7 +24,8 @@
                     Width="226"
                     Height="136"
                     IsHitTestVisible="False">
-                <Border Canvas.Left="105"
+                <Border x:Name="CenterPixelBorder"
+                        Canvas.Left="105"
                         Canvas.Top="60"
                         Width="16"
                         Height="16"

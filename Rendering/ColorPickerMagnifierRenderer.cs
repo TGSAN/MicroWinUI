@@ -29,6 +29,29 @@ namespace MicroWinUI.Rendering
     }
 
     /// <summary>
+    /// 取色器在不同放大镜倍率下的动态排版与尺寸度量
+    /// </summary>
+    public struct ColorPickerLayoutMetrics
+    {
+        public int CellSize;
+        public int Step;
+        public int CanvasWidth;
+        public int CanvasHeight;
+        public int CenterBorderLeft;
+        public int CenterBorderTop;
+        public int CenterBorderSize;
+        public double SwatchHeight;
+        public double StackSpacing;
+        public double MainFontSize;
+        public double SubFontSize;
+        public double HintLineHeight;
+        public double ExpectedMinOverlayWidth;
+        public double ExpectedMinOverlayHeight;
+        public double FallbackPresenterWidth;
+        public double FallbackPresenterHeight;
+    }
+
+    /// <summary>
     /// 取色器 15×9 放大镜真 HDR / WCG / SDR 自绘渲染器。
     /// 复用 Win2DImageRenderer.RenderToSession 色彩管理与 ToneMap 管线，
     /// 在 HDR 显示器上通过 FP16 SwapChainPanel 真实呈现 > 80 nits 的高光像素与广色域色彩。
@@ -36,10 +59,83 @@ namespace MicroWinUI.Rendering
     public sealed class ColorPickerMagnifierRenderer : IDisposable
     {
         public const int CellSize = 14;
+        public const int MinCellSize = 8;
+        public const int MaxCellSize = 24;
         public const int GridLine = 1;
         public const int Step = CellSize + GridLine; // 15 DIP
         public const int CanvasWidth = ColorSampler.MagnifierCols * Step + GridLine;   // 226
         public const int CanvasHeight = ColorSampler.MagnifierRows * Step + GridLine;  // 136
+
+        public static int ClampCellSize(int cellSize)
+        {
+            if (cellSize == 0) return CellSize;
+            if (cellSize < MinCellSize) return MinCellSize;
+            if (cellSize > MaxCellSize) return MaxCellSize;
+            return cellSize;
+        }
+
+        public static int ComputeStep(int cellSize) => ClampCellSize(cellSize) + GridLine;
+
+        public static int ComputeCanvasWidth(int cellSize) =>
+            ColorSampler.MagnifierCols * ComputeStep(cellSize) + GridLine;
+
+        public static int ComputeCanvasHeight(int cellSize) =>
+            ColorSampler.MagnifierRows * ComputeStep(cellSize) + GridLine;
+
+        public static ColorPickerLayoutMetrics ComputeLayoutMetrics(int cellSize, bool includeClickDetailHint = true)
+        {
+            int cs = ClampCellSize(cellSize);
+            int step = cs + GridLine;
+            int canvasW = ColorSampler.MagnifierCols * step + GridLine;
+            int canvasH = ColorSampler.MagnifierRows * step + GridLine;
+
+            const double FullTextReferenceWidth = 196.0;
+            double ratio = canvasW >= FullTextReferenceWidth ? 1.0 : (canvasW / FullTextReferenceWidth);
+
+            double mainFont;
+            double subFont;
+            double hintLineH;
+            double spacing;
+            double swatchH;
+            if (ratio >= 0.999)
+            {
+                mainFont = 12.0;
+                subFont = 11.0;
+                hintLineH = 16.0;
+                spacing = 6.0;
+                swatchH = 24.0;
+            }
+            else
+            {
+                mainFont = Math.Round(12.0 * ratio, 1);
+                subFont = Math.Round(11.0 * ratio, 1);
+                hintLineH = Math.Round(16.0 * ratio, 1);
+                spacing = Math.Max(3.5, Math.Round(6.0 * ratio, 1));
+                swatchH = Math.Max(16.0, Math.Round(24.0 * ratio));
+            }
+
+            double estTextH = spacing * 5.0 + mainFont * 4.4 + subFont * 1.5 + hintLineH * (includeClickDetailHint ? 5.0 : 4.0);
+
+            return new ColorPickerLayoutMetrics
+            {
+                CellSize = cs,
+                Step = step,
+                CanvasWidth = canvasW,
+                CanvasHeight = canvasH,
+                CenterBorderLeft = ColorSampler.MagnifierCenterCol * step,
+                CenterBorderTop = ColorSampler.MagnifierCenterRow * step,
+                CenterBorderSize = cs + 2 * GridLine,
+                SwatchHeight = swatchH,
+                StackSpacing = spacing,
+                MainFontSize = mainFont,
+                SubFontSize = subFont,
+                HintLineHeight = hintLineH,
+                ExpectedMinOverlayWidth = canvasW - 2.0,
+                ExpectedMinOverlayHeight = canvasH + swatchH + estTextH * 0.72,
+                FallbackPresenterWidth = canvasW + 22.0,
+                FallbackPresenterHeight = Math.Round(canvasH + swatchH + estTextH + 22.0)
+            };
+        }
 
         /// <summary>
         /// 按与 EditorDocumentSession.ExportSubRegion 一致的整数像素裁剪规则解析选区半开区间 [selL, selR) × [selT, selB)。
@@ -107,7 +203,7 @@ namespace MicroWinUI.Rendering
         }
 
         /// <summary>
-        /// 按与 EditorDocumentSession.ExportSubRegion 一致的整数像素边界，计算放大镜 226×136 网格中的强调色选区边界矩形。
+        /// 按与 EditorDocumentSession.ExportSubRegion 一致的整数像素边界，计算放大镜网格中的强调色选区边界矩形。
         /// </summary>
         public static MagnifierSelectionBoundaryOverlay ComputeSelectionBoundaryOverlay(
             int centerPx,
@@ -115,52 +211,58 @@ namespace MicroWinUI.Rendering
             Rect selectionVirtualPx,
             int imageWidth,
             int imageHeight,
-            double lineThickness = 2.0)
+            double lineThickness = 2.0,
+            int cellSize = CellSize)
         {
             var result = new MagnifierSelectionBoundaryOverlay();
             if (!ResolveSelectionPixelBounds(selectionVirtualPx, imageWidth, imageHeight, out int selL, out int selT, out int selR, out int selB))
                 return result;
 
+            int cs = ClampCellSize(cellSize);
+            int step = cs + GridLine;
+            int canvasW = ColorSampler.MagnifierCols * step + GridLine;
+            int canvasH = ColorSampler.MagnifierRows * step + GridLine;
+
             int originX = centerPx - ColorSampler.MagnifierCenterCol;
             int originY = centerPy - ColorSampler.MagnifierCenterRow;
 
-            double xL = (selL - originX) * Step;
-            double xR = (selR - originX) * Step;
-            double yT = (selT - originY) * Step;
-            double yB = (selB - originY) * Step;
+            double xL = (selL - originX) * step;
+            double xR = (selR - originX) * step;
+            double yT = (selT - originY) * step;
+            double yB = (selB - originY) * step;
 
             double t = Math.Max(1.0, lineThickness);
             double halfPad = (t - GridLine) * 0.5;
 
-            double spanX0 = Math.Max(0.0, Math.Min(CanvasWidth, xL - halfPad));
-            double spanX1 = Math.Max(0.0, Math.Min(CanvasWidth, xR + GridLine + halfPad));
-            double spanY0 = Math.Max(0.0, Math.Min(CanvasHeight, yT - halfPad));
-            double spanY1 = Math.Max(0.0, Math.Min(CanvasHeight, yB + GridLine + halfPad));
+            double spanX0 = Math.Max(0.0, Math.Min(canvasW, xL - halfPad));
+            double spanX1 = Math.Max(0.0, Math.Min(canvasW, xR + GridLine + halfPad));
+            double spanY0 = Math.Max(0.0, Math.Min(canvasH, yT - halfPad));
+            double spanY1 = Math.Max(0.0, Math.Min(canvasH, yB + GridLine + halfPad));
 
             if (spanX1 <= spanX0 || spanY1 <= spanY0)
                 return result;
 
-            if (xL >= 0 && xL <= CanvasWidth - GridLine)
+            if (xL >= 0 && xL <= canvasW - GridLine)
             {
-                double lx = Math.Max(0.0, Math.Min(CanvasWidth - t, xL - halfPad));
+                double lx = Math.Max(0.0, Math.Min(canvasW - t, xL - halfPad));
                 result.LeftEdge = new Rect(lx, spanY0, t, spanY1 - spanY0);
                 result.HasLeft = true;
             }
-            if (xR >= 0 && xR <= CanvasWidth - GridLine)
+            if (xR >= 0 && xR <= canvasW - GridLine)
             {
-                double rx = Math.Max(0.0, Math.Min(CanvasWidth - t, xR - halfPad));
+                double rx = Math.Max(0.0, Math.Min(canvasW - t, xR - halfPad));
                 result.RightEdge = new Rect(rx, spanY0, t, spanY1 - spanY0);
                 result.HasRight = true;
             }
-            if (yT >= 0 && yT <= CanvasHeight - GridLine)
+            if (yT >= 0 && yT <= canvasH - GridLine)
             {
-                double ty = Math.Max(0.0, Math.Min(CanvasHeight - t, yT - halfPad));
+                double ty = Math.Max(0.0, Math.Min(canvasH - t, yT - halfPad));
                 result.TopEdge = new Rect(spanX0, ty, spanX1 - spanX0, t);
                 result.HasTop = true;
             }
-            if (yB >= 0 && yB <= CanvasHeight - GridLine)
+            if (yB >= 0 && yB <= canvasH - GridLine)
             {
-                double by = Math.Max(0.0, Math.Min(CanvasHeight - t, yB - halfPad));
+                double by = Math.Max(0.0, Math.Min(canvasH - t, yB - halfPad));
                 result.BottomEdge = new Rect(spanX0, by, spanX1 - spanX0, t);
                 result.HasBottom = true;
             }
@@ -173,6 +275,7 @@ namespace MicroWinUI.Rendering
         private CanvasRenderTarget _managed15x9Rt;
         private CanvasSwapChain _swapChain;
         private DirectXPixelFormat _currentFormat;
+        private int _currentCellSize;
         private byte[] _fp16Buf;
         private ColorManagementProfile _scRgbProfile;
         private ColorManagementProfile _srgbProfile;
@@ -180,13 +283,18 @@ namespace MicroWinUI.Rendering
 
         private static readonly object GridGeomLock = new object();
         private static CanvasDevice _cachedCellsGeomDevice;
+        private static int _cachedCellsGeomCellSize;
         private static CanvasGeometry _cachedCellsGeometry;
 
-        private static CanvasGeometry GetOrCreateCellsGeometry(CanvasDevice device)
+        private static CanvasGeometry GetOrCreateCellsGeometry(CanvasDevice device, int cellSize)
         {
+            int cs = ClampCellSize(cellSize);
+            int step = cs + GridLine;
             lock (GridGeomLock)
             {
-                if (_cachedCellsGeometry != null && ReferenceEquals(_cachedCellsGeomDevice, device))
+                if (_cachedCellsGeometry != null &&
+                    ReferenceEquals(_cachedCellsGeomDevice, device) &&
+                    _cachedCellsGeomCellSize == cs)
                 {
                     return _cachedCellsGeometry;
                 }
@@ -200,7 +308,7 @@ namespace MicroWinUI.Rendering
                     {
                         rects[idx++] = CanvasGeometry.CreateRectangle(
                             device,
-                            new Rect(GridLine + col * Step, GridLine + row * Step, CellSize, CellSize));
+                            new Rect(GridLine + col * step, GridLine + row * step, cs, cs));
                     }
                 }
                 _cachedCellsGeometry = CanvasGeometry.CreateGroup(device, rects);
@@ -209,6 +317,7 @@ namespace MicroWinUI.Rendering
                     rects[i].Dispose();
                 }
                 _cachedCellsGeomDevice = device;
+                _cachedCellsGeomCellSize = cs;
                 return _cachedCellsGeometry;
             }
         }
@@ -253,17 +362,20 @@ namespace MicroWinUI.Rendering
         /// </summary>
         public static void DrawManagedMagnifierCells(
             CanvasDrawingSession ds,
-            CanvasBitmap managed15x9)
+            CanvasBitmap managed15x9,
+            int cellSize = CellSize)
         {
             if (ds == null || managed15x9 == null) return;
 
+            int cs = ClampCellSize(cellSize);
+            int step = cs + GridLine;
             ds.Clear(Colors.Transparent);
-            var cellsGeom = GetOrCreateCellsGeometry(ds.Device);
+            var cellsGeom = GetOrCreateCellsGeometry(ds.Device, cs);
             using (ds.CreateLayer(1.0f, cellsGeom))
             {
                 ds.DrawImage(
                     managed15x9,
-                    new Rect(0, 0, ColorSampler.MagnifierCols * Step, ColorSampler.MagnifierRows * Step),
+                    new Rect(0, 0, ColorSampler.MagnifierCols * step, ColorSampler.MagnifierRows * step),
                     new Rect(0, 0, ColorSampler.MagnifierCols, ColorSampler.MagnifierRows),
                     1.0f,
                     CanvasImageInterpolation.NearestNeighbor);
@@ -271,7 +383,7 @@ namespace MicroWinUI.Rendering
         }
 
         /// <summary>
-        /// 离线渲染放大镜 226×136 输出（供 MicroWinUI.SelfTest 定量验证 HDR 高光与透明分隔线）。
+        /// 离线渲染放大镜输出（供 MicroWinUI.SelfTest 定量验证 HDR 高光与透明分隔线）。
         /// 返回的 CanvasRenderTarget 由调用方释放。
         /// </summary>
         public static CanvasRenderTarget RenderMagnifierOffline(
@@ -280,11 +392,15 @@ namespace MicroWinUI.Rendering
             ImageColorInfo colorInfo,
             DisplayColorState display,
             DirectXPixelFormat targetFormat,
-            bool previewSdrLayer = false)
+            bool previewSdrLayer = false,
+            int cellSize = CellSize)
         {
             if (device == null) throw new ArgumentNullException(nameof(device));
             if (workingLinear15x9 == null) throw new ArgumentNullException(nameof(workingLinear15x9));
 
+            int cs = ClampCellSize(cellSize);
+            int canvasW = ComputeCanvasWidth(cs);
+            int canvasH = ComputeCanvasHeight(cs);
             int cols = ColorSampler.MagnifierCols;
             int rows = ColorSampler.MagnifierRows;
             byte[] fp16Bytes = ColorMath.PackLinearStraightToFp16Premul(workingLinear15x9, cols, rows);
@@ -305,10 +421,10 @@ namespace MicroWinUI.Rendering
                 }
 
                 var outputRt = new CanvasRenderTarget(
-                    device, CanvasWidth, CanvasHeight, 96.0f, targetFormat, CanvasAlphaMode.Premultiplied);
+                    device, canvasW, canvasH, 96.0f, targetFormat, CanvasAlphaMode.Premultiplied);
                 using (var dsOut = outputRt.CreateDrawingSession())
                 {
-                    DrawManagedMagnifierCells(dsOut, managedRt);
+                    DrawManagedMagnifierCells(dsOut, managedRt, cs);
                 }
                 return outputRt;
             }
@@ -322,11 +438,15 @@ namespace MicroWinUI.Rendering
             float[] workingLinear15x9,
             ImageColorInfo colorInfo,
             DisplayColorState display,
-            bool previewSdrLayer = false)
+            bool previewSdrLayer = false,
+            int cellSize = CellSize)
         {
             if (_disposed || panel == null || workingLinear15x9 == null)
                 return;
 
+            int cs = ClampCellSize(cellSize);
+            int canvasW = ComputeCanvasWidth(cs);
+            int canvasH = ComputeCanvasHeight(cs);
             int cols = ColorSampler.MagnifierCols;
             int rows = ColorSampler.MagnifierRows;
             DirectXPixelFormat targetFormat = SelectTargetPixelFormat(display);
@@ -348,7 +468,7 @@ namespace MicroWinUI.Rendering
                 _src15x9Bmp.SetPixelBytes(_fp16Buf);
             }
 
-            if (_managed15x9Rt == null || _swapChain == null || _currentFormat != targetFormat)
+            if (_managed15x9Rt == null || _swapChain == null || _currentFormat != targetFormat || _currentCellSize != cs)
             {
                 var oldManaged = _managed15x9Rt;
                 var oldSc = _swapChain;
@@ -356,8 +476,9 @@ namespace MicroWinUI.Rendering
                 _managed15x9Rt = new CanvasRenderTarget(
                     _device, cols, rows, 96.0f, targetFormat, CanvasAlphaMode.Premultiplied);
                 _swapChain = new CanvasSwapChain(
-                    _device, CanvasWidth, CanvasHeight, 96.0f, targetFormat, 2, CanvasAlphaMode.Premultiplied);
+                    _device, canvasW, canvasH, 96.0f, targetFormat, 2, CanvasAlphaMode.Premultiplied);
                 _currentFormat = targetFormat;
+                _currentCellSize = cs;
                 panel.SwapChain = _swapChain;
 
                 oldManaged?.Dispose();
@@ -386,7 +507,7 @@ namespace MicroWinUI.Rendering
 
             using (var dsOut = _swapChain.CreateDrawingSession(Colors.Transparent))
             {
-                DrawManagedMagnifierCells(dsOut, _managed15x9Rt);
+                DrawManagedMagnifierCells(dsOut, _managed15x9Rt, cs);
             }
 
             _swapChain.Present(0);
@@ -404,6 +525,7 @@ namespace MicroWinUI.Rendering
             _managed15x9Rt = null;
             _src15x9Bmp?.Dispose();
             _src15x9Bmp = null;
+            _currentCellSize = 0;
         }
 
         public void Dispose()
@@ -420,6 +542,7 @@ namespace MicroWinUI.Rendering
             _scRgbProfile = null;
             _srgbProfile?.Dispose();
             _srgbProfile = null;
+            _currentCellSize = 0;
         }
     }
 
